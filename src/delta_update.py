@@ -345,7 +345,10 @@ def _readonly_connection(path: Path) -> sqlite3.Connection:
 
 def _is_invalid_derived_master_db(path: Path) -> bool:
     """Reject corrupt/unvalidated derived CDB caches before Delta snapshotting."""
-    from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+    from .cdb_master_adapter import (
+        MASTER_CDB_PROVENANCE_FILENAME,
+        is_matching_adapter_contract,
+    )
     from .config import MASTER_CDB_DERIVED_FILENAME, MASTER_DB_SOURCE_OFFICIAL_CDB
     from .db_updater import DatabaseUpdater, MIN_DERIVED_TABLES
 
@@ -379,6 +382,8 @@ def _is_invalid_derived_master_db(path: Path) -> bool:
     if prov_data.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
         return True
     if recorded_filename and recorded_filename != path.name:
+        return True
+    if not is_matching_adapter_contract(prov_data):
         return True
 
     expected_sha = str(prov_data.get("derived_db_sha256") or "").strip().casefold()

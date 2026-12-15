@@ -766,6 +766,144 @@ class DatabaseUpdater:
                 digest.update(chunk)
         return digest.hexdigest()
 
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    @staticmethod
+    def _is_valid_hex(value: str, expected_length: int) -> bool:
+        return len(value) == expected_length and all(c in "0123456789abcdef" for c in value)
+
+    def _read_official_cdb_provenance(self) -> dict[str, object] | None:
+        from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+
+        prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
+        if not prov_path.is_file():
+            return None
+        try:
+            raw = json.loads(prov_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else None
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def _is_local_official_cdb_contract_current(
+        self,
+        local_validation: DatabaseValidation,
+    ) -> bool:
+        if not local_validation.valid:
+            return False
+        metadata = self.get_local_metadata()
+        if not metadata or metadata.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return False
+        from .cdb_master_adapter import is_matching_adapter_contract
+
+        if not is_matching_adapter_contract(metadata):
+            return False
+        expected_sha256 = str(metadata.get("sha256") or "").strip().casefold()
+        if not self._is_valid_hex(expected_sha256, 64):
+            return False
+        try:
+            actual_sha256 = self._file_sha256(self.db_path)
+        except OSError:
+            return False
+        if actual_sha256 != expected_sha256:
+            return False
+
+        prov = self._read_official_cdb_provenance()
+        if not prov or prov.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return False
+        recorded_filename = str(prov.get("derived_db_filename") or "").strip()
+        if recorded_filename and recorded_filename != self.db_path.name:
+            return False
+        prov_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
+        if prov_sha != expected_sha256:
+            return False
+        if not is_matching_adapter_contract(prov):
+            return False
+        if self.certificate_path is not None or self.tally_path is not None:
+            if (
+                str(metadata.get("rsa_signature_status") or "").strip() != "verified"
+                or str(prov.get("rsa_signature_status") or "").strip() != "verified"
+            ):
+                return False
+        return True
+
+    def _local_cdb_candidates(self) -> list[Path]:
+        candidates: list[Path] = [
+            self._cdb_cache_dir() / "a" / "masterdata_master_0003.cdb",
+            self._cdb_cache_dir() / "masterdata_master_0003.cdb",
+        ]
+        if self.settings is not None and hasattr(self.settings, "resolve_output_dir"):
+            try:
+                out_dir = Path(self.settings.resolve_output_dir())
+                candidates.append(out_dir / "a" / "masterdata_master_0003.cdb")
+            except Exception:
+                pass
+        return candidates
+
+    def _find_verified_local_cdb_for_offline_rebuild(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Path, RemoteDatabaseInfo, str | None] | None:
+        metadata = self.get_local_metadata()
+        prov = self._read_official_cdb_provenance() or {}
+
+        meta_sha = str(metadata.get("source_cdb_sha256") or "").strip().casefold()
+        prov_sha = str(prov.get("source_cdb_sha256") or "").strip().casefold()
+        if meta_sha and not self._is_valid_hex(meta_sha, 64):
+            return None
+        if prov_sha and not self._is_valid_hex(prov_sha, 64):
+            return None
+        if meta_sha and prov_sha and meta_sha != prov_sha:
+            return None
+        recorded_source_sha256 = prov_sha or meta_sha
+
+        raw_md5 = str(metadata.get("content_md5") or metadata.get("etag") or "").strip().casefold()
+        recorded_md5 = raw_md5 if self._is_valid_hex(raw_md5, 32) else ""
+
+        if not recorded_source_sha256 and not recorded_md5:
+            return None
+
+        seen: set[Path] = set()
+        for candidate in self._local_cdb_candidates():
+            _raise_if_cancelled(cancel_event)
+            try:
+                if candidate.is_symlink():
+                    continue
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved in seen or not resolved.is_file():
+                continue
+            seen.add(resolved)
+            try:
+                if recorded_source_sha256 and self._file_sha256(resolved) != recorded_source_sha256:
+                    continue
+                actual_md5 = self._file_md5(resolved)
+                if recorded_md5 and actual_md5 != recorded_md5:
+                    continue
+                size_bytes = resolved.stat().st_size
+            except OSError:
+                continue
+            offline_remote = RemoteDatabaseInfo(
+                url=str(metadata.get("download_url") or OFFICIAL_CDB_SOURCE_URL),
+                filename=str(metadata.get("filename") or resolved.name),
+                version=str(metadata.get("version") or prov.get("truth_version") or ""),
+                size_bytes=size_bytes,
+                etag=str(metadata.get("etag") or actual_md5),
+                content_md5=recorded_md5 or actual_md5,
+                pool_token=str(metadata.get("pool_token") or ""),
+                raw_path="a/masterdata_master_0003.cdb",
+                provider=MASTER_DB_SOURCE_OFFICIAL_CDB,
+            )
+            return resolved, offline_remote, (recorded_source_sha256 or None)
+        return None
+
     def _find_verified_local_cdb(
         self,
         expected_size: int,
@@ -860,52 +998,7 @@ class DatabaseUpdater:
             return True
         metadata = self.get_local_metadata()
         if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
-            if not metadata or metadata.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
-                return True
-            expected_sha256 = str(metadata.get("sha256") or "").strip().casefold()
-            if len(expected_sha256) != 64 or any(
-                character not in "0123456789abcdef" for character in expected_sha256
-            ):
-                return True
-            digest = hashlib.sha256()
-            try:
-                with self.db_path.open("rb") as database_file:
-                    for chunk in iter(lambda: database_file.read(1024 * 1024), b""):
-                        digest.update(chunk)
-            except OSError:
-                return True
-            if digest.hexdigest() != expected_sha256:
-                return True
-            from .cdb_master_adapter import (
-                MASTER_CDB_PROVENANCE_FILENAME,
-                current_master_adapter_contract_sha256,
-            )
-
-            prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
-            if not prov_path.is_file():
-                return True
-            try:
-                prov = json.loads(prov_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                return True
-            if not isinstance(prov, dict) or prov.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
-                return True
-            recorded_filename = str(prov.get("derived_db_filename") or "").strip()
-            if recorded_filename and recorded_filename != self.db_path.name:
-                return True
-            prov_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
-            if prov_sha != expected_sha256:
-                return True
-            recorded_contract = str(prov.get("adapter_contract_sha256") or "").strip().casefold()
-            if len(recorded_contract) != 64 or any(
-                character not in "0123456789abcdef" for character in recorded_contract
-            ):
-                return True
-            if recorded_contract != current_master_adapter_contract_sha256():
-                return True
-            if (self.certificate_path is not None or self.tally_path is not None) and (
-                str(metadata.get("rsa_signature_status") or "").strip() != "verified"
-            ):
+            if not self._is_local_official_cdb_contract_current(local_validation):
                 return True
             local_version = str(metadata.get("version") or "")
             local_md5 = str(metadata.get("content_md5") or metadata.get("etag") or "").casefold()
@@ -1058,6 +1151,38 @@ class DatabaseUpdater:
         except DatabaseUpdateError as exc:
             if cancel_event is not None and cancel_event.is_set():
                 raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
+            if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
+                if self._is_local_official_cdb_contract_current(local_validation):
+                    self._log(
+                        on_log,
+                        "warn",
+                        f"{self.source_name} could not be checked; using the validated local database. {exc}",
+                    )
+                    return self.db_path
+                offline_match = self._find_verified_local_cdb_for_offline_rebuild(
+                    cancel_event=cancel_event
+                )
+                if offline_match is not None:
+                    local_cdb_path, offline_remote, expected_source_sha256 = offline_match
+                    self._log(
+                        on_log,
+                        "warn",
+                        f"{self.source_name} could not be checked; rebuilding {self.db_path.name} "
+                        f"locally from verified {local_cdb_path.name} to match the current adapter contract. {exc}",
+                    )
+                    return self._install_official_cdb_from_local_locked(
+                        local_cdb_path,
+                        offline_remote,
+                        expected_sha256=expected_source_sha256,
+                        on_log=on_log,
+                        force=True,
+                        cancel_event=cancel_event,
+                    )
+                raise DatabaseUpdateError(
+                    f"Local {self.db_path.name} does not match the current Official CDB adapter contract, "
+                    f"no verified local masterdata_master_0003.cdb is available to rebuild it, "
+                    f"and {self.source_name} is unreachable. {exc}"
+                ) from exc
             if local_validation.valid:
                 self._log(
                     on_log,
@@ -1106,7 +1231,6 @@ class DatabaseUpdater:
         force: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> Path:
-        from .cdb_master_adapter import CdbMasterAdapterError, build_derived_master_db
         from .downloader import DownloadCancelledError, RobustDownloader
         from .files import CdbFile
 
@@ -1164,8 +1288,31 @@ class DatabaseUpdater:
                 dl.close()
             raw_cdb_path = cdb_item.path
 
+        return self._install_official_cdb_from_local_locked(
+            raw_cdb_path,
+            remote,
+            on_log=on_log,
+            force=force,
+            cancel_event=cancel_event,
+        )
+
+    def _install_official_cdb_from_local_locked(
+        self,
+        raw_cdb_path: Path,
+        remote: RemoteDatabaseInfo,
+        *,
+        expected_sha256: str | None = None,
+        on_log: Callable[[str, str], None] | None = None,
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> Path:
+        from .cdb_master_adapter import (
+            MASTER_CDB_PROVENANCE_FILENAME,
+            CdbMasterAdapterError,
+            build_derived_master_db,
+        )
+
         _raise_if_cancelled(cancel_event)
-        from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
 
         skip_signature = self.certificate_path is None and self.tally_path is None
         prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
@@ -1194,17 +1341,23 @@ class DatabaseUpdater:
                 )
                 shutil.copy2(prov_path, rollback_prov_backup)
 
+            build_kwargs: dict[str, object] = {
+                "truth_version": remote.version,
+                "certificate_path": self.certificate_path,
+                "tally_path": self.tally_path,
+                "skip_signature": skip_signature,
+                "expected_size": remote.size_bytes or None,
+                "expected_md5": remote.content_md5 or None,
+                "force": force,
+            }
+            if expected_sha256 is not None:
+                build_kwargs["expected_sha256"] = expected_sha256
+
             try:
                 derived = build_derived_master_db(
                     raw_cdb_path,
                     self.db_path,
-                    truth_version=remote.version,
-                    certificate_path=self.certificate_path,
-                    tally_path=self.tally_path,
-                    skip_signature=skip_signature,
-                    expected_size=remote.size_bytes or None,
-                    expected_md5=remote.content_md5 or None,
-                    force=force,
+                    **build_kwargs,
                 )
             except CdbMasterAdapterError as exc:
                 raise DatabaseUpdateError(

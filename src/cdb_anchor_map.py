@@ -1231,11 +1231,6 @@ OPTION_A_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
     ),
 )
 
-DEFAULT_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = (
-    _PHASE_C2_C3_ANCHOR_SPECS + OPTION_A_ANCHOR_SPECS
-)
-
-
 def _validate_unique_anchor_specs(
     anchor_specs: Sequence[TableAnchorSpec],
     *,
@@ -1255,6 +1250,12 @@ def _validate_unique_anchor_specs(
             f"Duplicate TableAnchorSpec logical_name(s): {', '.join(sorted(duplicates))}.",
         )
     return specs
+
+
+DEFAULT_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = _validate_unique_anchor_specs(
+    _PHASE_C2_C3_ANCHOR_SPECS + OPTION_A_ANCHOR_SPECS,
+    stage="anchor_resolution",
+)
 
 
 def _group_logical_tables_by_category(
@@ -1283,11 +1284,14 @@ def _canonical_pk_columns(
     )
     if (
         spec.pk_columns
+        and len(set(spec.pk_columns)) == len(spec.pk_columns)
+        and (spec.pk_arity <= 0 or len(spec.pk_columns) == spec.pk_arity)
         and all(pk in col_map for pk in spec.pk_columns)
         and (
             not raw_phys_pk_cols
             or (
                 len(mapped_raw_logical) == len(raw_phys_pk_cols)
+                and len(spec.pk_columns) == len(mapped_raw_logical)
                 and set(spec.pk_columns) == set(mapped_raw_logical)
             )
         )
@@ -1861,6 +1865,8 @@ def resolve_cdb_anchor_map(
         if required_tables is not None
         else {spec.logical_name for spec in scoped_specs if not spec.optional}
     )
+    scoped_names = {spec.logical_name for spec in scoped_specs}
+    missing_required_specs = sorted(required_set - scoped_names)
 
     connection, _ticks = _open_readonly_sqlite(path, limits)
     try:
@@ -1871,6 +1877,17 @@ def resolve_cdb_anchor_map(
         unresolved_tables: dict[str, dict[str, Any]] = {}
         table_statuses: dict[str, str] = {}
         warnings: list[str] = []
+
+        for missing_name in missing_required_specs:
+            unresolved_tables[missing_name] = {
+                "reason": "unconfigured_required_table",
+                "message": (
+                    f"Required table '{missing_name}' is not present in the active "
+                    f"scoped anchor_specs."
+                ),
+                "candidate_count": 0,
+            }
+            table_statuses[missing_name] = "failed"
 
         for spec in scoped_specs:
             is_required = spec.logical_name in required_set
@@ -2241,6 +2258,11 @@ def _export_categories_from_sqlite(
 
         for category in categories:
             table_names = grouped_tables.get(category, ())
+            if not table_names:
+                raise CdbError(
+                    "export_config",
+                    f"No anchor specs configured for requested category '{category}'.",
+                )
             active_tables = [tbl for tbl in table_names if tbl in resolved]
             cat_statuses: list[str] = []
             for missing_tbl in table_names:
@@ -2600,6 +2622,19 @@ def export_cdb_nonstory_texts(
         formats = _formats_for_mode(selected_format)
         report["requested_categories"] = list(selected_categories)
         report["export_format"] = selected_format
+        grouped_tables = _group_logical_tables_by_category(active_specs)
+        unconfigured_categories = [
+            category for category in selected_categories if not grouped_tables.get(category)
+        ]
+        if unconfigured_categories:
+            for category in unconfigured_categories:
+                report["category_statuses"][category] = "failed"
+            raise CdbError(
+                "export_config",
+                "No anchor specs configured for requested category(ies): "
+                + ", ".join(unconfigured_categories)
+                + ".",
+            )
 
         _reject_link_components(source)
         _validate_export_dir(dest_dir)
@@ -2794,7 +2829,7 @@ def export_cdb_nonstory_texts(
             report["outcome"] = "failed"
             report["exit_code"] = 1
             report["first_failed_stage"] = "anchor_resolution"
-            report["message"] = f"Failed to resolve required obfuscated table(s): {unresolved_names}."
+            report["message"] = f"Failed to resolve obfuscated table(s): {unresolved_names}."
             return report
 
         counts_summary, output_files = _export_categories_from_sqlite(

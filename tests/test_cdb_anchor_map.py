@@ -495,6 +495,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             report = cam.export_cdb_nonstory_texts(
                 sqlite_path,
                 export_dir,
+                categories=cam.EXPORT_CATEGORIES[:4],
                 export_format="all",
                 anchor_specs=specs,
             )
@@ -598,6 +599,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             rep_missing = cam.export_cdb_nonstory_texts(
                 missing_db,
                 export_missing,
+                categories=cam.EXPORT_CATEGORIES[:4],
                 anchor_specs=specs,
             )
             self.assertEqual(rep_missing["outcome"], "failed")
@@ -694,6 +696,7 @@ class CdbAnchorMapTests(unittest.TestCase):
                         "--export-cdb-text", str(cdb_path),
                         "--export-dir", str(out_partial),
                         "--export-format", "csv",
+                        "--export-categories", ",".join(cam.EXPORT_CATEGORIES[:4]),
                         "--cdb-skip-signature",
                     ])
                 self.assertEqual(ex2.exception.code, 2)
@@ -707,6 +710,7 @@ class CdbAnchorMapTests(unittest.TestCase):
                     cli_main([
                         "--export-cdb-text", str(cdb_path),
                         "--export-dir", str(out_failed),
+                        "--export-categories", "homescreen,guildhouse,skill,monster",
                     ])
                 self.assertEqual(ex1.exception.code, 1)
                 self.assertFalse((out_failed / "homescreen.csv").exists())
@@ -718,6 +722,7 @@ class CdbAnchorMapTests(unittest.TestCase):
                     cli_main([
                         "--export-cdb-text", str(cdb_0004),
                         "--export-dir", str(out_unsupported),
+                        "--export-categories", "homescreen,guildhouse,skill,monster",
                     ])
                 self.assertEqual(ex3.exception.code, 3)
                 self.assertFalse((out_unsupported / "homescreen.csv").exists())
@@ -1575,9 +1580,11 @@ class CdbAnchorMapTests(unittest.TestCase):
             sqlite_path, specs = self._build_synthetic_all_10_categories_db(tmp_path / "all10.sqlite")
             export_dir = tmp_path / "export_all10"
 
+            fixture_categories = cam.EXPORT_CATEGORIES[:10]
             report = cam.export_cdb_nonstory_texts(
                 sqlite_path,
                 export_dir,
+                categories=fixture_categories,
                 export_format="all",
                 anchor_specs=specs,
             )
@@ -1585,14 +1592,13 @@ class CdbAnchorMapTests(unittest.TestCase):
             self.assertEqual(report["exit_code"], 0)
             self.assertEqual(report["anchor_resolution"]["status"], "passed")
             self.assertEqual(len(report["exported_row_counts"]["by_table"]), 20)
-            fixture_categories = cam.EXPORT_CATEGORIES[:10]
             for cat in fixture_categories:
                 self.assertEqual(report["category_statuses"][cat], "resolved")
                 self.assertTrue((export_dir / f"{cat}.csv").is_file())
                 self.assertTrue((export_dir / f"{cat}.tsv").is_file())
                 self.assertTrue((export_dir / f"{cat}.json").is_file())
             for unconfigured_cat in cam.EXPORT_CATEGORIES[10:]:
-                self.assertEqual(report["category_statuses"][unconfigured_cat], "optional_missing")
+                self.assertNotIn(unconfigured_cat, report["category_statuses"])
                 self.assertFalse((export_dir / f"{unconfigured_cat}.csv").exists())
 
             # room_item_detail composite-PK uniqueness (room_item_id=1 repeated for level=1,2)
@@ -1639,6 +1645,7 @@ class CdbAnchorMapTests(unittest.TestCase):
                     report = cam.export_cdb_nonstory_texts(
                         sqlite_path,
                         export_dir,
+                        categories=cam.EXPORT_CATEGORIES[:10],
                         export_format="csv",
                         anchor_specs=specs,
                     )
@@ -1713,7 +1720,7 @@ class CdbAnchorMapTests(unittest.TestCase):
                     cli_main([
                         "--export-cdb-text", str(sqlite_path),
                         "--export-dir", str(out_all),
-                        "--export-categories", "all",
+                        "--export-categories", ",".join(cam.EXPORT_CATEGORIES[:10]),
                     ])
                 self.assertEqual(ex_all.exception.code, 0)
                 for cat in cam.EXPORT_CATEGORIES[:10]:
@@ -1832,7 +1839,7 @@ class CdbAnchorMapTests(unittest.TestCase):
                 export_format="csv",
                 anchor_specs=specs_without_cat,
             )
-            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(rep_custom["outcome"], "complete")
             self.assertEqual(rep_custom["category_statuses"]["ex_equipment"], "resolved")
             self.assertNotIn("ex_equipment_category", rep_custom["exported_row_counts"]["by_table"])
             self.assertEqual(
@@ -2185,6 +2192,311 @@ class CdbAnchorMapTests(unittest.TestCase):
             exported = json.loads((out_dir / "caravan.json").read_text(encoding="utf-8"))
             self.assertEqual(len(exported), 3)
             self.assertEqual(exported[0]["source_table"], "custom_caravan_extra")
+
+    def test_explicit_required_table_absent_from_scoped_specs_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, _ = _build_synthetic_obfuscated_sqlite(tmp_path / "req_absent.sqlite")
+
+            # Completely unknown required_tables entry must fail closed.
+            res_unknown = cam.resolve_cdb_anchor_map(
+                sqlite_path,
+                required_tables=["nonexistent_logical_table"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(res_unknown["status"], "failed")
+            self.assertEqual(res_unknown["table_statuses"]["nonexistent_logical_table"], "failed")
+            self.assertIn("nonexistent_logical_table", res_unknown["unresolved_tables"])
+            self.assertEqual(
+                res_unknown["unresolved_tables"]["nonexistent_logical_table"]["reason"],
+                "unconfigured_required_table",
+            )
+
+            # A table excluded by category scoping must also fail closed when explicitly required.
+            res_out_of_scope = cam.resolve_cdb_anchor_map(
+                sqlite_path,
+                categories=["homescreen"],
+                required_tables=["skill_data"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(res_out_of_scope["status"], "failed")
+            self.assertEqual(res_out_of_scope["table_statuses"]["skill_data"], "failed")
+            self.assertEqual(
+                res_out_of_scope["unresolved_tables"]["skill_data"]["reason"],
+                "unconfigured_required_table",
+            )
+
+    def test_unconfigured_requested_category_fails_closed_in_export_and_sqlite_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(tmp_path / "unconf_cat.sqlite")
+            out_dir = tmp_path / "out_unconf"
+
+            # Requesting a category with zero specs in active_specs must fail closed.
+            rep = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                out_dir,
+                categories=["talent_knight"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(rep["outcome"], "failed")
+            self.assertEqual(rep["exit_code"], 1)
+            self.assertEqual(rep["first_failed_stage"], "export_config")
+            self.assertEqual(rep["category_statuses"]["talent_knight"], "failed")
+            self.assertFalse((out_dir / "talent_knight.csv").exists())
+
+            # Requesting all 12 categories with only 10-category specs must fail closed.
+            rep_all = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                tmp_path / "out_unconf_all",
+                categories=None,
+                anchor_specs=specs,
+            )
+            self.assertEqual(rep_all["outcome"], "failed")
+            self.assertEqual(rep_all["exit_code"], 1)
+            self.assertEqual(rep_all["first_failed_stage"], "export_config")
+            for missing_cat in cam.EXPORT_CATEGORIES[10:]:
+                self.assertEqual(rep_all["category_statuses"][missing_cat], "failed")
+
+            # Direct _export_categories_from_sqlite call must also fail closed rather than optional_missing.
+            anchor_res = cam.resolve_cdb_anchor_map(
+                sqlite_path,
+                categories=cam.EXPORT_CATEGORIES[:10],
+                anchor_specs=specs,
+            )
+            self.assertEqual(anchor_res["status"], "passed")
+            direct_dir = tmp_path / "out_direct"
+            direct_dir.mkdir()
+            with self.assertRaises(cam.CdbError) as ctx:
+                cam._export_categories_from_sqlite(
+                    sqlite_path,
+                    direct_dir,
+                    categories=("abyss_deep",),
+                    formats=("csv",),
+                    anchor_result=anchor_res,
+                    anchor_specs=specs,
+                    overwrite=False,
+                    limits=cam.ReadLimits(),
+                )
+            self.assertEqual(ctx.exception.stage, "export_config")
+
+    def test_canonical_pk_columns_rejects_duplicates_and_arity_mismatch(self) -> None:
+        base_spec = cam.TableAnchorSpec(
+            logical_name="dup_pk_test",
+            category="furniture",
+            min_cols=3,
+            min_int_cols=2,
+            min_text_cols=1,
+            pk_arity=2,
+            key_column="room_item_id",
+            primary_anchor_key="room_item_id",
+            primary_anchor_text="item_detail",
+            pk_columns=("room_item_id", "room_item_id"),
+            export_fields=("item_detail",),
+            column_anchors={},
+        )
+        col_map = {"room_item_id": "p_id", "level": "p_lvl", "item_detail": "p_txt"}
+
+        # Duplicate names in spec.pk_columns must be rejected (fallback to mapped physical PKs).
+        dup_logical, dup_phys = cam._canonical_pk_columns(base_spec, col_map, ("p_id",))
+        self.assertEqual(dup_logical, ("room_item_id",))
+        self.assertEqual(dup_phys, ("p_id",))
+
+        # Arity mismatch against raw_phys_pk_cols (extra duplicate) must be rejected.
+        arity_spec = cam.TableAnchorSpec(
+            logical_name="arity_pk_test",
+            category="furniture",
+            min_cols=3,
+            min_int_cols=2,
+            min_text_cols=1,
+            pk_arity=2,
+            key_column="room_item_id",
+            primary_anchor_key="room_item_id",
+            primary_anchor_text="item_detail",
+            pk_columns=("room_item_id", "level", "room_item_id"),
+            export_fields=("item_detail",),
+            column_anchors={},
+        )
+        ar_logical, ar_phys = cam._canonical_pk_columns(arity_spec, col_map, ("p_lvl", "p_id"))
+        self.assertEqual(ar_logical, ("level", "room_item_id"))
+        self.assertEqual(ar_phys, ("p_lvl", "p_id"))
+
+        # Empty raw_phys_pk_cols with duplicate spec.pk_columns must also be rejected.
+        empty_logical, empty_phys = cam._canonical_pk_columns(base_spec, col_map, ())
+        self.assertEqual(empty_logical, ())
+        self.assertEqual(empty_phys, ())
+
+    def test_optional_table_failure_message_does_not_hardcode_required(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs = self._build_synthetic_all_10_categories_db(
+                tmp_path / "ambig_opt_msg.sqlite",
+                ambiguous_optional_caravan=True,
+            )
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                tmp_path / "out_ambig_opt_msg",
+                categories=["caravan"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "failed")
+            self.assertNotIn("required", report["message"].casefold())
+            self.assertIn("caravan_dish", report["message"])
+
+    def test_value_column_anchors_and_master_adapter_spec_digests_are_valid(self) -> None:
+        # Both DEFAULT_ANCHOR_SPECS and MASTER_ADAPTER_ANCHOR_SPECS have unique logical names and valid SHA-256 digests.
+        for registry_name, registry in (
+            ("DEFAULT_ANCHOR_SPECS", cam.DEFAULT_ANCHOR_SPECS),
+            ("MASTER_ADAPTER_ANCHOR_SPECS", cam.MASTER_ADAPTER_ANCHOR_SPECS),
+        ):
+            validated = cam._validate_unique_anchor_specs(registry, stage="anchor_resolution")
+            self.assertEqual(len(validated), len(registry), msg=registry_name)
+            for spec in validated:
+                for pairs in spec.column_anchors.values():
+                    for pair in pairs:
+                        self.assertEqual(len(pair.sha256), 64, msg=f"{registry_name}:{spec.logical_name}")
+                        self.assertTrue(all(c in "0123456789abcdef" for c in pair.sha256))
+                for pairs in spec.composite_column_anchors.values():
+                    for pair in pairs:
+                        self.assertEqual(len(pair.sha256), 64, msg=f"{registry_name}:{spec.logical_name}")
+                        self.assertTrue(all(c in "0123456789abcdef" for c in pair.sha256))
+                for pairs in spec.value_column_anchors.values():
+                    for pair in pairs:
+                        self.assertEqual(len(pair.sha256), 64, msg=f"{registry_name}:{spec.logical_name}")
+                        self.assertTrue(all(c in "0123456789abcdef" for c in pair.sha256))
+
+        # Verify value_column_anchors resolves non-text integer/float columns accurately.
+        val_rows = [
+            (100101, 100101, 1, "Alpha"),
+            (100201, 100201, 2, "Beta"),
+            (100301, 100301, 3, "Gamma"),
+        ]
+        val_spec = cam.TableAnchorSpec(
+            logical_name="unit_data",
+            category="enrichment",
+            min_cols=4,
+            min_int_cols=3,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="unit_id",
+            primary_anchor_key="unit_id",
+            primary_anchor_text="unit_name",
+            export_fields=(),
+            column_anchors={
+                ("unit_id", "unit_name"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest(r[0], r[3])) for r in val_rows
+                ),
+            },
+            value_column_anchors={
+                ("unit_id", "prefab_id"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest_value(r[0], r[1])) for r in val_rows
+                ),
+                ("unit_id", "motion_type"): tuple(
+                    cam.AnchorDigestPair(r[0], cam.anchor_digest_value(r[0], r[2])) for r in val_rows
+                ),
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "val_anchor.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("va1", "va2"):
+                    tname = "v1_" + _obfuscate_name(salt, "unit_data")
+                    c_uid = _obfuscate_name(salt, "unit_id")
+                    c_pref = _obfuscate_name(salt, "prefab_id")
+                    c_mot = _obfuscate_name(salt, "motion_type")
+                    c_name = _obfuscate_name(salt, "unit_name")
+                    conn.execute(
+                        f'CREATE TABLE "{tname}" ("{c_uid}" INTEGER PRIMARY KEY, '
+                        f'"{c_pref}" INTEGER NOT NULL, "{c_mot}" INTEGER NOT NULL, "{c_name}" TEXT NOT NULL)'
+                    )
+                    conn.executemany(
+                        f'INSERT INTO "{tname}" ("{c_uid}", "{c_pref}", "{c_mot}", "{c_name}") VALUES (?, ?, ?, ?)',
+                        val_rows,
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            res = cam.resolve_cdb_anchor_map(db_path, anchor_specs=(val_spec,))
+            self.assertEqual(res["status"], "passed")
+            cols = res["resolved_tables"]["unit_data"]["columns"]
+            self.assertIn("prefab_id", cols)
+            self.assertIn("motion_type", cols)
+
+    def test_cli_export_categories_talent_knight_and_abyss_deep(self) -> None:
+        tk_rows = [(1, "Fire Talent"), (2, "Water Talent"), (3, "Wind Talent")]
+        ad_rows = [(10, "Deep Abyss I"), (11, "Deep Abyss II"), (12, "Deep Abyss III")]
+        tk_spec = cam.TableAnchorSpec(
+            logical_name="talent",
+            category="talent_knight",
+            min_cols=2,
+            min_int_cols=1,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="talent_id",
+            primary_anchor_key="talent_id",
+            primary_anchor_text="talent_name",
+            export_fields=("talent_name",),
+            column_anchors={
+                ("talent_id", "talent_name"): tuple(
+                    cam.AnchorDigestPair(k, cam.anchor_digest(k, v)) for k, v in tk_rows
+                ),
+            },
+        )
+        ad_spec = cam.TableAnchorSpec(
+            logical_name="abyss_schedule",
+            category="abyss_deep",
+            min_cols=2,
+            min_int_cols=1,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="abyss_id",
+            primary_anchor_key="abyss_id",
+            primary_anchor_text="title",
+            export_fields=("title",),
+            column_anchors={
+                ("abyss_id", "title"): tuple(
+                    cam.AnchorDigestPair(k, cam.anchor_digest(k, v)) for k, v in ad_rows
+                ),
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "option_a_cli.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("oa1", "oa2"):
+                    t_tk = "v1_" + _obfuscate_name(salt, "talent")
+                    conn.execute(
+                        f'CREATE TABLE "{t_tk}" ("k" INTEGER PRIMARY KEY, "v" TEXT NOT NULL)'
+                    )
+                    conn.executemany(f'INSERT INTO "{t_tk}" ("k", "v") VALUES (?, ?)', tk_rows)
+
+                    t_ad = "v1_" + _obfuscate_name(salt, "abyss_schedule")
+                    conn.execute(
+                        f'CREATE TABLE "{t_ad}" ("k" INTEGER PRIMARY KEY, "v" TEXT NOT NULL)'
+                    )
+                    conn.executemany(f'INSERT INTO "{t_ad}" ("k", "v") VALUES (?, ?)', ad_rows)
+                conn.commit()
+            finally:
+                conn.close()
+
+            out_dir = tmp_path / "cli_option_a"
+            with (
+                patch.object(cam, "DEFAULT_ANCHOR_SPECS", (tk_spec, ad_spec)),
+                redirect_stdout(io.StringIO()),
+            ):
+                with self.assertRaises(SystemExit) as ex:
+                    cli_main([
+                        "--export-cdb-text", str(db_path),
+                        "--export-dir", str(out_dir),
+                        "--export-categories", "talent_knight,abyss_deep",
+                    ])
+                self.assertEqual(ex.exception.code, 0)
+            self.assertTrue((out_dir / "talent_knight.csv").is_file())
+            self.assertTrue((out_dir / "abyss_deep.csv").is_file())
+            self.assertFalse((out_dir / "homescreen.csv").exists())
 
 
 if __name__ == "__main__":

@@ -956,7 +956,8 @@ def build_download_right_panel(
         lambda _e: (
             "Extract non-Story text from decoded 0003.cdb using cryptographic anchor fingerprinting "
             "(Homescreen, Guildhouse, Skill, Monster, Item, Equipment, EX Equipment, "
-            "Furniture, Caravan, Profile / UI) into formula-hardened CSV/TSV/JSON."
+            "Furniture, Caravan, Profile / UI, Talent / Knight, Abyss / Deep) "
+            "into formula-hardened CSV/TSV/JSON."
         ),
     )
     bind_tooltip(
@@ -969,8 +970,9 @@ def build_download_right_panel(
     bind_tooltip(
         btn_cdb_local_run,
         lambda _e: (
-            "Run Phase C1 inspection and/or Phase C2 non-Story export on an already-downloaded "
-            "masterdata_master_0003.cdb in a background thread without blocking the GUI."
+            "Run read-only C1/C2/C3/M-04A inspection, decode, and non-Story export across all 12 "
+            "categories on an already-downloaded masterdata_master_0003.cdb in a background thread "
+            "without blocking the GUI."
         ),
     )
     bind_tooltip(

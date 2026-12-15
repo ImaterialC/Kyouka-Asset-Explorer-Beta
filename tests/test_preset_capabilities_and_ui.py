@@ -2362,7 +2362,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 self.assertEqual(resolution.total_targets, 1)
                 self.assertEqual(resolution.manifest_names, (manifest_name,))
 
-    def test_real_tk_cdb_panel_renders_10_categories_toggles_and_legacy_apply(self) -> None:
+    def test_real_tk_cdb_panel_renders_12_categories_toggles_and_legacy_apply(self) -> None:
         import tkinter as tk
         from tkinter import ttk
         from src.cdb_anchor_map import EXPORT_CATEGORIES
@@ -2385,6 +2385,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         try:
             container = ttk.Frame(root)
             container.pack(fill="both", expand=True)
+            tooltip_callbacks = {}
             panel = build_download_right_panel(
                 container,
                 colors={
@@ -2408,7 +2409,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 on_push_quick_settings=lambda: None,
                 on_run_delta=lambda: None,
                 on_run_cdb_local=lambda: None,
-                bind_tooltip=lambda _w, _fn: None,
+                bind_tooltip=lambda widget, callback: tooltip_callbacks.__setitem__(widget, callback),
             )
             panel.apply_capability(resolve_preset_capability(PRESETS[0]))
             root.update_idletasks()
@@ -2416,6 +2417,14 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertEqual(tuple(panel.cdb_category_checks.keys()), EXPORT_CATEGORIES)
             self.assertEqual(len(panel.cdb_category_checks), 12)
             self.assertIn("12 CDB Categories", str(panel.cdb_export_nonstory_check.cget("text")))
+            export_tip = tooltip_callbacks[panel.cdb_export_nonstory_check](None)
+            self.assertIn("Talent / Knight", export_tip)
+            self.assertIn("Abyss / Deep", export_tip)
+            self.assertNotIn("[optional]", export_tip)
+            local_run_tip = tooltip_callbacks[panel.btn_cdb_local_run](None)
+            self.assertIn("C1/C2/C3/M-04A", local_run_tip)
+            self.assertIn("all 12 categories", local_run_tip)
+            self.assertNotIn("Phase C2 non-Story export", local_run_tip)
             # Verify 4x3 grid coordinates (rows 1..3, cols 0..3)
             coords = [
                 (
