@@ -991,6 +991,8 @@ class CdbMasterAdapterTests(unittest.TestCase):
 
             validation = DatabaseUpdater.validate_database_file(derived_db)
             self.assertTrue(validation.valid, validation.message)
+            self.assertEqual(len(MASTER_ADAPTER_ANCHOR_SPECS), 34)
+            self.assertEqual(validation.table_count, 34)
             self.assertEqual(validation.table_count, len(MASTER_ADAPTER_ANCHOR_SPECS))
 
             conn = sqlite3.connect(derived_db)
@@ -1059,6 +1061,8 @@ class CdbMasterAdapterTests(unittest.TestCase):
             self.assertEqual(prov["rsa_signature_status"], "skipped_by_config")
             self.assertEqual(prov["aes_gcm_status"], "authenticated")
             self.assertEqual(prov["optional_missing_tables"], [])
+            self.assertEqual(prov["adapter_schema_version"], cma.ADAPTER_SCHEMA_VERSION)
+            self.assertEqual(prov["adapter_contract_sha256"], cma.current_master_adapter_contract_sha256())
 
     def test_stale_or_corrupt_cdb_provenance_does_not_invalidate_non_cdb_master_db(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1595,33 +1599,69 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 patch("src.version_finder.get_latest_version", return_value=10071800),
                 patch("src.manifests.AssetManifest", return_value=fake_asset_manifest),
                 patch("src.cdb_master_adapter.build_derived_master_db", side_effect=fake_build_derived),
+                patch.object(cma, "MASTER_ADAPTER_ANCHOR_SPECS", specs),
             ):
                 remote = updater.check_for_update()
                 updater.ensure_latest()
 
-            local_val = DatabaseUpdater.validate_database_file(derived_target)
-            self.assertTrue(local_val.valid)
-            self.assertFalse(updater._needs_update(remote, local_val))
+                local_val = DatabaseUpdater.validate_database_file(derived_target)
+                self.assertTrue(local_val.valid)
+                self.assertFalse(updater._needs_update(remote, local_val))
 
-            # Missing cdb_master_provenance.json must force update.
-            prov_path = derived_target.with_name(cma.MASTER_CDB_PROVENANCE_FILENAME)
-            orig_prov_bytes = prov_path.read_bytes()
-            prov_path.unlink()
-            self.assertTrue(updater._needs_update(remote, local_val))
+                # Missing cdb_master_provenance.json must force update.
+                prov_path = derived_target.with_name(cma.MASTER_CDB_PROVENANCE_FILENAME)
+                orig_prov_bytes = prov_path.read_bytes()
+                prov_path.unlink()
+                self.assertTrue(updater._needs_update(remote, local_val))
 
-            # Corrupt cdb_master_provenance.json must force update.
-            prov_path.write_text("{bad", encoding="utf-8")
-            self.assertTrue(updater._needs_update(remote, local_val))
-            prov_path.write_bytes(orig_prov_bytes)
-            self.assertFalse(updater._needs_update(remote, local_val))
+                # Corrupt cdb_master_provenance.json must force update.
+                prov_path.write_text("{bad", encoding="utf-8")
+                self.assertTrue(updater._needs_update(remote, local_val))
+                prov_path.write_bytes(orig_prov_bytes)
+                self.assertFalse(updater._needs_update(remote, local_val))
 
-            # Configuring certificate_path when local metadata is not RSA-verified must force update.
-            cert_updater = DatabaseUpdater.for_settings(
-                RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB),
-                derived_target,
-                certificate_path=root / "cert.pem",
-            )
-            self.assertTrue(cert_updater._needs_update(remote, local_val))
+                # Legacy provenance missing adapter_contract_sha256 must force rebuild on same TruthVersion.
+                legacy_prov = json.loads(orig_prov_bytes.decode("utf-8"))
+                legacy_prov.pop("adapter_contract_sha256", None)
+                prov_path.write_text(json.dumps(legacy_prov), encoding="utf-8")
+                self.assertTrue(updater._needs_update(remote, local_val))
+                prov_path.write_bytes(orig_prov_bytes)
+                self.assertFalse(updater._needs_update(remote, local_val))
+
+                # Spec/contract drift on same TruthVersion triggers rebuild from local verified CDB without CDN download.
+                drifted_specs = tuple(
+                    TableAnchorSpec(
+                        logical_name=s.logical_name,
+                        category=s.category,
+                        min_cols=s.min_cols + (1 if s.logical_name == "unit_comments" else 0),
+                        min_int_cols=s.min_int_cols,
+                        min_text_cols=s.min_text_cols,
+                        pk_arity=s.pk_arity,
+                        key_column=s.key_column,
+                        primary_anchor_key=s.primary_anchor_key,
+                        primary_anchor_text=s.primary_anchor_text,
+                        export_fields=s.export_fields,
+                        column_anchors=s.column_anchors,
+                        unit_id_column=s.unit_id_column,
+                        min_anchor_hits=s.min_anchor_hits,
+                        optional=s.optional,
+                        pk_columns=s.pk_columns,
+                        composite_column_anchors=s.composite_column_anchors,
+                        value_column_anchors=s.value_column_anchors,
+                    )
+                    for s in specs
+                )
+                with patch.object(cma, "MASTER_ADAPTER_ANCHOR_SPECS", drifted_specs):
+                    self.assertTrue(updater._needs_update(remote, local_val))
+                prov_path.write_bytes(orig_prov_bytes)
+
+                # Configuring certificate_path when local metadata is not RSA-verified must force update.
+                cert_updater = DatabaseUpdater.for_settings(
+                    RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB),
+                    derived_target,
+                    certificate_path=root / "cert.pem",
+                )
+                self.assertTrue(cert_updater._needs_update(remote, local_val))
 
             # Metadata replace failure must roll back BOTH derived DB and provenance sidecar.
             orig_db_bytes = derived_target.read_bytes()
@@ -1770,6 +1810,163 @@ class CdbMasterAdapterTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertIn(103601, payload["resolved_unit_ids"])
+
+    def test_adapter_contract_fingerprint_invalidates_cache_on_spec_change_and_legacy_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_0003.sqlite"
+            derived_db = root / "master_cdb_derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+
+            first = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                anchor_specs=specs,
+            )
+            self.assertFalse(first.reused)
+            self.assertEqual(first.provenance["adapter_schema_version"], cma.ADAPTER_SCHEMA_VERSION)
+            self.assertEqual(
+                first.provenance["adapter_contract_sha256"],
+                cma.compute_adapter_contract_sha256(specs),
+            )
+
+            # Exact same contract reuses cache.
+            reused = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                anchor_specs=specs,
+            )
+            self.assertTrue(reused.reused)
+
+            # Adding an optional spec or changing a spec invalidates reuse on the same TruthVersion.
+            extra_opt = TableAnchorSpec(
+                logical_name="optional_extra_table",
+                category="caravan",
+                min_cols=2,
+                min_int_cols=1,
+                min_text_cols=1,
+                pk_arity=1,
+                key_column="id",
+                primary_anchor_key="id",
+                primary_anchor_text="text",
+                optional=True,
+                export_fields=(),
+                column_anchors={("id", "text"): (AnchorDigestPair(1, "0" * 64), AnchorDigestPair(2, "1" * 64))},
+            )
+            changed = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                anchor_specs=(*specs, extra_opt),
+            )
+            self.assertFalse(changed.reused)
+            self.assertNotEqual(
+                changed.provenance["adapter_contract_sha256"],
+                first.provenance["adapter_contract_sha256"],
+            )
+
+            # Stripping legacy adapter_contract_sha256 forces rebuild.
+            prov = json.loads(changed.provenance_path.read_text(encoding="utf-8"))
+            prov.pop("adapter_contract_sha256", None)
+            changed.provenance_path.write_text(json.dumps(prov), encoding="utf-8")
+            rebuilt_legacy = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                anchor_specs=(*specs, extra_opt),
+            )
+            self.assertFalse(rebuilt_legacy.reused)
+
+    def test_adapter_canonicalizes_composite_pk_ddl_and_rejects_duplicate_specs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_swapped.sqlite"
+            derived_db = root / "master_cdb_derived.db"
+            base_specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+
+            # Add a composite-PK table with physical PK (mastery_id, slot_level)
+            # vs logical spec.pk_columns = ("slot_level", "mastery_id").
+            rows = [
+                (2, 10101, "Slot 2 Mastery 10101"),
+                (1, 10102, "Slot 1 Mastery 10102"),
+                (1, 10101, "Slot 1 Mastery 10101"),
+            ]
+            conn = sqlite3.connect(src_sqlite)
+            try:
+                for twin_prefix in ("v1_01_", "v1_02_"):
+                    tbl = f"{twin_prefix}comp_swap"
+                    conn.execute(
+                        f'CREATE TABLE "{tbl}" ('
+                        '"c_mast" INTEGER NOT NULL, "c_slot" INTEGER NOT NULL, '
+                        '"c_name" TEXT NOT NULL, "c_pad" INTEGER NOT NULL, '
+                        'PRIMARY KEY ("c_mast", "c_slot"))'
+                    )
+                    conn.executemany(
+                        f'INSERT INTO "{tbl}" ("c_slot", "c_mast", "c_name", "c_pad") VALUES (?, ?, ?, 0)',
+                        rows,
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            comp_spec = TableAnchorSpec(
+                logical_name="unit_role_mastery_slot_data",
+                category="talent_knight",
+                min_cols=4,
+                min_int_cols=3,
+                min_text_cols=1,
+                pk_arity=2,
+                key_column="slot_level",
+                primary_anchor_key="slot_level",
+                primary_anchor_text="name",
+                pk_columns=("slot_level", "mastery_id"),
+                export_fields=("name",),
+                column_anchors={},
+                composite_column_anchors={
+                    (("slot_level", "mastery_id"), "name"): tuple(
+                        CompositeAnchorDigestPair(
+                            (r[0], r[1]), anchor_digest_composite((r[0], r[1]), r[2])
+                        )
+                        for r in rows
+                    ),
+                },
+            )
+            full_specs = (*base_specs, comp_spec)
+
+            # Duplicate logical_name specs fail closed before modifying target DB.
+            with self.assertRaises(cma.CdbMasterAdapterError) as dup_ctx:
+                cma.build_derived_master_db(
+                    src_sqlite,
+                    derived_db,
+                    truth_version="10071800",
+                    anchor_specs=(*full_specs, comp_spec),
+                )
+            self.assertEqual(dup_ctx.exception.stage, "anchor_resolution")
+
+            res = cma.build_derived_master_db(
+                src_sqlite,
+                derived_db,
+                truth_version="10071800",
+                anchor_specs=full_specs,
+            )
+            self.assertEqual(
+                res.provenance["resolved_tables"]["unit_role_mastery_slot_data"]["pk_columns"],
+                ["slot_level", "mastery_id"],
+            )
+            dconn = sqlite3.connect(derived_db)
+            try:
+                pk_cols = [
+                    r[1]
+                    for r in sorted(
+                        (row for row in dconn.execute('PRAGMA table_info("unit_role_mastery_slot_data")') if row[5] > 0),
+                        key=lambda row: row[5],
+                    )
+                ]
+                self.assertEqual(pk_cols, ["slot_level", "mastery_id"])
+            finally:
+                dconn.close()
 
 
 if __name__ == "__main__":

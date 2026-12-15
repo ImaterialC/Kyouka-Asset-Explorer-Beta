@@ -38,6 +38,8 @@ _CDB_EXPORT_CATEGORIES = (
     "furniture",
     "caravan",
     "profile_ui",
+    "talent_knight",
+    "abyss_deep",
 )
 _CDB_EXPORT_FORMATS = frozenset({"csv", "tsv", "json", "all"})
 _CDB_PATH_KEYS = (

@@ -38,6 +38,8 @@ from . import __version__
 from .cdb_anchor_map import (
     MASTER_ADAPTER_ANCHOR_SPECS,
     TableAnchorSpec,
+    _canonical_pk_columns,
+    _validate_unique_anchor_specs,
     resolve_cdb_anchor_map,
 )
 from .coneshell_v3 import (
@@ -54,6 +56,7 @@ from .coneshell_v3 import (
 )
 
 MASTER_CDB_PROVENANCE_FILENAME = "cdb_master_provenance.json"
+ADAPTER_SCHEMA_VERSION = 2
 _BATCH_SIZE = 2000
 _CANONICAL_SQLITE_AFFINITIES = frozenset({"INTEGER", "TEXT", "BLOB", "REAL", "NUMERIC"})
 _DDL_CONSTRAINT_KEYWORDS = frozenset({
@@ -149,6 +152,55 @@ def _normalize_sqlite_type_affinity(declared_type: str | None) -> str:
 
 def _is_valid_hex_digest(value: str, expected_length: int) -> bool:
     return len(value) == expected_length and all(c in "0123456789abcdef" for c in value)
+
+
+def compute_adapter_contract_sha256(
+    anchor_specs: Sequence[TableAnchorSpec] = MASTER_ADAPTER_ANCHOR_SPECS,
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint of ``ADAPTER_SCHEMA_VERSION`` and ``anchor_specs``."""
+    payload = {
+        "adapter_schema_version": ADAPTER_SCHEMA_VERSION,
+        "specs": [
+            {
+                "logical_name": spec.logical_name,
+                "category": spec.category,
+                "min_cols": spec.min_cols,
+                "min_int_cols": spec.min_int_cols,
+                "min_text_cols": spec.min_text_cols,
+                "pk_arity": spec.pk_arity,
+                "key_column": spec.key_column,
+                "primary_anchor_key": spec.primary_anchor_key,
+                "primary_anchor_text": spec.primary_anchor_text,
+                "export_fields": list(spec.export_fields),
+                "unit_id_column": spec.unit_id_column,
+                "min_anchor_hits": spec.min_anchor_hits,
+                "optional": spec.optional,
+                "pk_columns": list(spec.pk_columns),
+                "column_anchors": [
+                    [k1, k2, [[p.key_value, p.sha256] for p in pairs]]
+                    for (k1, k2), pairs in sorted(spec.column_anchors.items())
+                ],
+                "composite_column_anchors": [
+                    [list(pks), txt, [[list(p.key_values), p.sha256] for p in pairs]]
+                    for (pks, txt), pairs in sorted(spec.composite_column_anchors.items())
+                ],
+                "value_column_anchors": [
+                    [k1, k2, [[p.key_value, p.sha256] for p in pairs]]
+                    for (k1, k2), pairs in sorted(spec.value_column_anchors.items())
+                ],
+            }
+            for spec in anchor_specs
+        ],
+    }
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def current_master_adapter_contract_sha256() -> str:
+    """Return the active contract SHA-256 for ``MASTER_ADAPTER_ANCHOR_SPECS``."""
+    return compute_adapter_contract_sha256(MASTER_ADAPTER_ANCHOR_SPECS)
 
 
 def _sha256_file(path: Path) -> str:
@@ -286,6 +338,7 @@ def _can_reuse_existing(
     truth_version: int | str | None,
     skip_signature: bool,
     force: bool,
+    expected_contract_sha256: str | None = None,
 ) -> dict[str, Any] | None:
     if force or not target_db.is_file():
         return None
@@ -296,6 +349,14 @@ def _can_reuse_existing(
         return None
     recorded_filename = str(prov.get("derived_db_filename") or "").strip()
     if recorded_filename and recorded_filename != target_db.name:
+        return None
+    expected_contract = (
+        expected_contract_sha256
+        if expected_contract_sha256 is not None
+        else current_master_adapter_contract_sha256()
+    )
+    recorded_contract = str(prov.get("adapter_contract_sha256") or "").strip().casefold()
+    if not _is_valid_hex_digest(recorded_contract, 64) or recorded_contract != expected_contract:
         return None
 
     decoded_sha = str(prov.get("decoded_sqlite_sha256") or "").strip().casefold()
@@ -347,6 +408,11 @@ def _copy_resolved_tables_to_derived(
     specs: Sequence[TableAnchorSpec],
     limits: ReadLimits,
 ) -> None:
+    try:
+        validated_specs = _validate_unique_anchor_specs(specs, stage="schema_build")
+    except CdbError as exc:
+        raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
+
     resolved_tables: dict[str, dict[str, Any]] = anchor_report["resolved_tables"]
     source_conn = _open_readonly_source(source_sqlite, limits)
     dest_conn = sqlite3.connect(staged_dest)
@@ -354,7 +420,7 @@ def _copy_resolved_tables_to_derived(
         dest_conn.execute("PRAGMA journal_mode = DELETE")
         dest_conn.execute("PRAGMA synchronous = NORMAL")
 
-        for spec in specs:
+        for spec in validated_specs:
             info = resolved_tables.get(spec.logical_name)
             if info is None:
                 continue
@@ -364,12 +430,11 @@ def _copy_resolved_tables_to_derived(
             col_types: dict[str, str] = dict(info.get("column_types") or {})
             phys_pk_cols: list[str] = list(info["pk_cols"])
 
-            phys_to_logical = {phys: logical for logical, phys in col_map.items()}
-            logical_pk_cols = [
-                phys_to_logical[phys_pk]
-                for phys_pk in phys_pk_cols
-                if phys_pk in phys_to_logical
-            ]
+            logical_pk_tuple, canonical_phys_pk_tuple = _canonical_pk_columns(
+                spec, col_map, phys_pk_cols
+            )
+            logical_pk_cols = list(logical_pk_tuple)
+            ordered_phys_pk_cols = list(canonical_phys_pk_tuple)
             if len(logical_pk_cols) != len(phys_pk_cols) or not logical_pk_cols:
                 raise CdbMasterAdapterError(
                     f"Resolved table '{spec.logical_name}' is missing declared PRIMARY KEY column mappings.",
@@ -394,7 +459,7 @@ def _copy_resolved_tables_to_derived(
             dest_conn.execute(create_sql)
 
             select_cols_sql = ", ".join(_quote_ident(c) for c in ordered_phys_cols)
-            order_cols_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in phys_pk_cols)
+            order_cols_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in ordered_phys_pk_cols)
             select_sql = (
                 f"SELECT {select_cols_sql} FROM {_quote_ident(canonical_phys)} "
                 f"ORDER BY {order_cols_sql}"
@@ -490,6 +555,12 @@ def build_derived_master_db(
     target_db = raw_target_db.resolve()
     prov_path = raw_prov_path.resolve()
 
+    try:
+        validated_specs = _validate_unique_anchor_specs(anchor_specs, stage="anchor_resolution")
+    except CdbError as exc:
+        raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
+    expected_contract_sha256 = compute_adapter_contract_sha256(validated_specs)
+
     source_kind = _detect_input_kind(source)
     input_sha256_before = _sha256_file(source)
 
@@ -532,6 +603,7 @@ def build_derived_master_db(
         truth_version=truth_version,
         skip_signature=skip_signature,
         force=force,
+        expected_contract_sha256=expected_contract_sha256,
     )
     if reused_prov is not None:
         return DerivedMasterDbResult(
@@ -607,7 +679,7 @@ def build_derived_master_db(
         try:
             anchor_report = resolve_cdb_anchor_map(
                 active_sqlite_path,
-                anchor_specs=anchor_specs,
+                anchor_specs=validated_specs,
                 limits=limits,
             )
         except CdbError as exc:
@@ -630,7 +702,7 @@ def build_derived_master_db(
             active_sqlite_path,
             staged_db,
             anchor_report=anchor_report,
-            specs=anchor_specs,
+            specs=validated_specs,
             limits=limits,
         )
 
@@ -651,17 +723,18 @@ def build_derived_master_db(
                 stage="input_immutability",
             )
 
+        specs_by_name = {spec.logical_name: spec for spec in validated_specs}
         resolved_summary = {
             name: {
                 "canonical_table": info["canonical_table"],
                 "twin_tables": list(info["twin_tables"]),
                 "row_count": int(info["row_count"]),
                 "columns": sorted(info["columns"].keys()),
-                "pk_columns": [
-                    {phys: log for log, phys in info["columns"].items()}[pk]
-                    for pk in info["pk_cols"]
-                    if pk in info["columns"].values()
-                ],
+                "pk_columns": list(
+                    _canonical_pk_columns(
+                        specs_by_name[name], info["columns"], info["pk_cols"]
+                    )[0]
+                ),
             }
             for name, info in sorted(anchor_report["resolved_tables"].items())
         }
@@ -672,6 +745,8 @@ def build_derived_master_db(
         )
         provenance = {
             "schema_version": 1,
+            "adapter_schema_version": ADAPTER_SCHEMA_VERSION,
+            "adapter_contract_sha256": expected_contract_sha256,
             "application_version": __version__,
             "provider": "official_cdb",
             "derived_db_filename": target_db.name,
@@ -746,8 +821,11 @@ def build_derived_master_db(
 
 
 __all__ = [
+    "ADAPTER_SCHEMA_VERSION",
     "CdbMasterAdapterError",
     "DerivedMasterDbResult",
     "MASTER_CDB_PROVENANCE_FILENAME",
     "build_derived_master_db",
+    "compute_adapter_contract_sha256",
+    "current_master_adapter_contract_sha256",
 ]

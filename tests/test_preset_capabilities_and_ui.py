@@ -2414,6 +2414,20 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             root.update_idletasks()
 
             self.assertEqual(tuple(panel.cdb_category_checks.keys()), EXPORT_CATEGORIES)
+            self.assertEqual(len(panel.cdb_category_checks), 12)
+            self.assertIn("12 CDB Categories", str(panel.cdb_export_nonstory_check.cget("text")))
+            # Verify 4x3 grid coordinates (rows 1..3, cols 0..3)
+            coords = [
+                (
+                    int(panel.cdb_category_checks[cat].grid_info()["row"]),
+                    int(panel.cdb_category_checks[cat].grid_info()["column"]),
+                )
+                for cat in EXPORT_CATEGORIES
+            ]
+            self.assertEqual(
+                coords,
+                [(1 + idx // 4, idx % 4) for idx in range(12)],
+            )
             self.assertEqual(len(panel.cdb_category_toggle_buttons), 2)
             self.assertEqual(
                 [str(btn.cget("text")) for btn in panel.cdb_category_toggle_buttons],
@@ -2465,6 +2479,34 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertEqual(
                 [k for k, v in panel.cdb_category_vars.items() if v.get()],
                 ["homescreen", "guildhouse", "skill", "monster"],
+            )
+
+            # Applying legacy 10-category recipe selects only those 10 categories (leaving Option A cats unchecked)
+            legacy_10_cats = [
+                "homescreen",
+                "guildhouse",
+                "skill",
+                "monster",
+                "item",
+                "equipment",
+                "ex_equipment",
+                "furniture",
+                "caravan",
+                "profile_ui",
+            ]
+            KyoukaAssetExplorerApp._apply_cdb_panel_fields(
+                app,
+                {
+                    "cdb_decode_sqlite": True,
+                    "cdb_export_nonstory": True,
+                    "cdb_export_categories": legacy_10_cats,
+                    "cdb_export_format": "csv",
+                    "cdb_skip_signature": True,
+                },
+            )
+            self.assertEqual(
+                [k for k, v in panel.cdb_category_vars.items() if v.get()],
+                legacy_10_cats,
             )
         finally:
             root.destroy()
@@ -2918,6 +2960,12 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             for table_name in CATEGORY_LOGICAL_TABLES["equipment"]:
                 self.assertIn(table_name, _CDB_CATEGORY_TOOLTIPS["equipment"])
             self.assertNotIn("craft recipes", _CDB_CATEGORY_TOOLTIPS["equipment"])
+            for table_name in CATEGORY_LOGICAL_TABLES["caravan"]:
+                self.assertIn(table_name, _CDB_CATEGORY_TOOLTIPS["caravan"])
+            for table_name in CATEGORY_LOGICAL_TABLES["talent_knight"]:
+                self.assertIn(table_name, _CDB_CATEGORY_TOOLTIPS["talent_knight"])
+            for table_name in CATEGORY_LOGICAL_TABLES["abyss_deep"]:
+                self.assertIn(table_name, _CDB_CATEGORY_TOOLTIPS["abyss_deep"])
 
             for w in (panel.cdb_tally_entry, panel.cdb_tally_browse_btn):
                 t_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, w).casefold()
@@ -2953,7 +3001,9 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertEqual(len(weak_app._explicit_widget_tooltips), 0)
 
             # Specific assertions on CDB buttons, Browse buttons, Entries, Combos, and Category checkboxes
-            _btn_all, btn_none = panel.cdb_category_toggle_buttons
+            btn_all, btn_none = panel.cdb_category_toggle_buttons
+            all_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, btn_all)
+            self.assertIn("12", all_tip)
             none_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, btn_none).casefold()
             self.assertIn("checkbox", none_tip)
             self.assertIn("stage a", none_tip)
@@ -2961,12 +3011,20 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
             ex_chk = panel.cdb_category_checks["ex_equipment"]
             caravan_chk = panel.cdb_category_checks["caravan"]
+            tk_chk = panel.cdb_category_checks["talent_knight"]
+            abyss_chk = panel.cdb_category_checks["abyss_deep"]
             ex_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, ex_chk)
             caravan_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, caravan_chk)
+            tk_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, tk_chk)
+            abyss_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, abyss_chk)
             self.assertIn("version-gated", ex_tip)
             self.assertIn("optional_missing", ex_tip)
             self.assertIn("version-gated", caravan_tip)
             self.assertIn("optional_missing", caravan_tip)
+            self.assertIn("version-gated", tk_tip)
+            self.assertIn("optional_missing", tk_tip)
+            self.assertIn("version-gated", abyss_tip)
+            self.assertIn("optional_missing", abyss_tip)
 
             # Renaming checkbox label does not break per-widget tooltip lookup
             ex_chk.configure(text="Renamed EX")

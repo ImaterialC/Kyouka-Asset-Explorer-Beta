@@ -876,7 +876,10 @@ class DatabaseUpdater:
                 return True
             if digest.hexdigest() != expected_sha256:
                 return True
-            from .cdb_master_adapter import MASTER_CDB_PROVENANCE_FILENAME
+            from .cdb_master_adapter import (
+                MASTER_CDB_PROVENANCE_FILENAME,
+                current_master_adapter_contract_sha256,
+            )
 
             prov_path = self.db_path.with_name(MASTER_CDB_PROVENANCE_FILENAME)
             if not prov_path.is_file():
@@ -892,6 +895,13 @@ class DatabaseUpdater:
                 return True
             prov_sha = str(prov.get("derived_db_sha256") or "").strip().casefold()
             if prov_sha != expected_sha256:
+                return True
+            recorded_contract = str(prov.get("adapter_contract_sha256") or "").strip().casefold()
+            if len(recorded_contract) != 64 or any(
+                character not in "0123456789abcdef" for character in recorded_contract
+            ):
+                return True
+            if recorded_contract != current_master_adapter_contract_sha256():
                 return True
             if (self.certificate_path is not None or self.tally_path is not None) and (
                 str(metadata.get("rsa_signature_status") or "").strip() != "verified"
@@ -1245,6 +1255,8 @@ class DatabaseUpdater:
                     "rsa_signature_status": derived.rsa_signature_status,
                     "aes_gcm_status": derived.aes_gcm_status,
                     "decryption_outcome": derived.provenance.get("decryption_outcome"),
+                    "adapter_schema_version": derived.provenance.get("adapter_schema_version"),
+                    "adapter_contract_sha256": derived.provenance.get("adapter_contract_sha256"),
                     "provenance_path": str(derived.provenance_path),
                     "table_count": derived.table_count,
                     "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

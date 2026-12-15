@@ -399,9 +399,14 @@ class CdbAnchorMapTests(unittest.TestCase):
                 "furniture",
                 "caravan",
                 "profile_ui",
+                "talent_knight",
+                "abyss_deep",
             ),
         )
         self.assertEqual(tuple(cam.CATEGORY_LOGICAL_TABLES.keys()), cam.EXPORT_CATEGORIES)
+        self.assertEqual(len(cam.DEFAULT_ANCHOR_SPECS), 39)
+        self.assertEqual(len(cam.OPTION_A_ANCHOR_SPECS), 18)
+        self.assertEqual(len({s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS}), 39)
         self.assertEqual(
             [s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS],
             [
@@ -426,8 +431,47 @@ class CdbAnchorMapTests(unittest.TestCase):
                 "quest_data",
                 "quest_area_data",
                 "daily_mission_data",
+                "talent",
+                "talent_quest_data",
+                "talent_quest_battle_effect",
+                "talent_quest_enemy_parameter",
+                "knight_mission_data",
+                "unit_role_type",
+                "unit_role_mastery_slot_data",
+                "abyss_schedule",
+                "abyss_quest_data",
+                "abyss_battle_effect",
+                "abyss_enemy_parameter",
+                "tdf_battle_effect",
+                "caravan_buddy",
+                "caravan_buff_disp",
+                "caravan_treasure",
+                "caravan_navi_comment",
+                "caravan_event_effect",
+                "caravan_rival_bonus",
             ],
         )
+        # Confirmed exclusions from M-04 Option A remain absent
+        default_names = {s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS}
+        self.assertNotIn("talent_quest_area_data", default_names)
+        self.assertNotIn("talent_skill_title", default_names)
+        # Option A single-PK specs keep pk_columns=(), composite spec pins canonical PK order
+        for opt_spec in cam.OPTION_A_ANCHOR_SPECS:
+            self.assertTrue(opt_spec.optional, msg=opt_spec.logical_name)
+            if opt_spec.logical_name == "unit_role_mastery_slot_data":
+                self.assertEqual(opt_spec.pk_columns, ("slot_level", "mastery_id"))
+            else:
+                self.assertEqual(opt_spec.pk_columns, (), msg=opt_spec.logical_name)
+        # Decoupled MASTER_ADAPTER_ANCHOR_SPECS stays lean at 34 unique tables and preserves caravan_navi_comment
+        self.assertEqual(len(cam.MASTER_ADAPTER_ANCHOR_SPECS), 34)
+        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 34)
+        adapter_by_name = {s.logical_name: s for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}
+        default_by_name = {s.logical_name: s for s in cam.DEFAULT_ANCHOR_SPECS}
+        self.assertFalse(adapter_by_name["caravan_navi_comment"].optional)
+        self.assertIn(("comment_id", "character_id"), adapter_by_name["caravan_navi_comment"].value_column_anchors)
+        self.assertIn(("comment_id", "voice_id"), adapter_by_name["caravan_navi_comment"].value_column_anchors)
+        self.assertTrue(default_by_name["caravan_navi_comment"].optional)
+        self.assertEqual(default_by_name["caravan_navi_comment"].export_fields, ("character_name", "description"))
         for spec in cam.DEFAULT_ANCHOR_SPECS:
             self.assertTrue(
                 bool(spec.column_anchors) or bool(spec.composite_column_anchors),
@@ -772,29 +816,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             self.assertEqual(report["warnings"], [])
 
             resolved = report["anchor_resolution"]["resolved_tables"]
-            expected_all_tables = (
-                "unit_comments",
-                "room_unit_comments",
-                "skill_data",
-                "skill_action",
-                "unit_enemy_data",
-                "enemy_comment_override",
-                "unit_data",
-                "item_data",
-                "equipment_data",
-                "unique_equipment_data",
-                "ex_equipment_data",
-                "ex_equipment_category",
-                "room_item",
-                "room_item_detail",
-                "caravan_dish",
-                "unit_profile",
-                "emblem_data",
-                "tips",
-                "quest_data",
-                "quest_area_data",
-                "daily_mission_data",
-            )
+            expected_all_tables = tuple(s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS)
             for logical in expected_all_tables:
                 self.assertIn(logical, resolved, msg=logical)
                 self.assertEqual(resolved[logical]["twin_count"], 2, msg=logical)
@@ -822,10 +844,53 @@ class CdbAnchorMapTests(unittest.TestCase):
                 "quest_data": 1385,
                 "quest_area_data": 187,
                 "daily_mission_data": 164,
+                "talent": 5,
+                "talent_quest_data": 500,
+                "talent_quest_battle_effect": 3487,
+                "talent_quest_enemy_parameter": 2568,
+                "knight_mission_data": 267,
+                "unit_role_type": 8,
+                "unit_role_mastery_slot_data": 320,
+                "abyss_schedule": 30,
+                "abyss_quest_data": 90,
+                "abyss_battle_effect": 3063,
+                "abyss_enemy_parameter": 1462,
+                "tdf_battle_effect": 614,
+                "caravan_buddy": 96,
+                "caravan_buff_disp": 156,
+                "caravan_treasure": 24,
+                "caravan_navi_comment": 57,
+                "caravan_event_effect": 11,
+                "caravan_rival_bonus": 36,
             }
+            self.assertEqual(len(expected_row_counts), 38)
             for tbl, expected_rows in expected_row_counts.items():
                 self.assertEqual(by_table[tbl]["table_rows"], expected_rows, msg=tbl)
                 self.assertGreater(by_table[tbl]["exported_entries"], 0, msg=tbl)
+
+            expected_option_a_and_caravan_entries = {
+                "talent": 5,
+                "talent_quest_data": 500,
+                "talent_quest_battle_effect": 6974,
+                "talent_quest_enemy_parameter": 2568,
+                "knight_mission_data": 267,
+                "unit_role_type": 8,
+                "unit_role_mastery_slot_data": 320,
+                "abyss_schedule": 30,
+                "abyss_quest_data": 90,
+                "abyss_battle_effect": 6126,
+                "abyss_enemy_parameter": 1462,
+                "tdf_battle_effect": 1228,
+                "caravan_dish": 235,
+                "caravan_buddy": 257,
+                "caravan_buff_disp": 156,
+                "caravan_treasure": 72,
+                "caravan_navi_comment": 114,
+                "caravan_event_effect": 11,
+                "caravan_rival_bonus": 12,
+            }
+            for tbl, expected_entries in expected_option_a_and_caravan_entries.items():
+                self.assertEqual(by_table[tbl]["exported_entries"], expected_entries, msg=tbl)
 
             for cat in cam.EXPORT_CATEGORIES:
                 self.assertEqual(report["category_statuses"][cat], "resolved", msg=cat)
@@ -834,6 +899,23 @@ class CdbAnchorMapTests(unittest.TestCase):
                     0,
                     msg=cat,
                 )
+
+            # Verify composite-PK canonical ordering (slot_level, mastery_id) on unit_role_mastery_slot_data
+            with (export_dir / "talent_knight.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                tk_rows = list(csv.DictReader(fh))
+            mastery_rows = [r for r in tk_rows if r["source_table"] == "unit_role_mastery_slot_data"]
+            self.assertEqual(len(mastery_rows), 320)
+            self.assertEqual(len({r["entry_id"] for r in mastery_rows}), 320)
+            self.assertEqual(len({r["record_key"] for r in mastery_rows}), 320)
+            self.assertTrue(mastery_rows[0]["record_key"].startswith("slot_level="))
+            self.assertIn(",mastery_id=", mastery_rows[0]["record_key"])
+
+            # Verify caravan_buddy unit_name enrichment (257/257 non-empty)
+            with (export_dir / "caravan.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                caravan_rows = list(csv.DictReader(fh))
+            buddy_rows = [r for r in caravan_rows if r["source_table"] == "caravan_buddy"]
+            self.assertEqual(len(buddy_rows), 257)
+            self.assertTrue(all(bool(r["unit_name"]) for r in buddy_rows))
 
             # Verify composite-PK uniqueness on room_item_detail in furniture.csv
             with (export_dir / "furniture.csv").open("r", encoding="utf-8-sig", newline="") as fh:
@@ -1503,11 +1585,15 @@ class CdbAnchorMapTests(unittest.TestCase):
             self.assertEqual(report["exit_code"], 0)
             self.assertEqual(report["anchor_resolution"]["status"], "passed")
             self.assertEqual(len(report["exported_row_counts"]["by_table"]), 20)
-            for cat in cam.EXPORT_CATEGORIES:
+            fixture_categories = cam.EXPORT_CATEGORIES[:10]
+            for cat in fixture_categories:
                 self.assertEqual(report["category_statuses"][cat], "resolved")
                 self.assertTrue((export_dir / f"{cat}.csv").is_file())
                 self.assertTrue((export_dir / f"{cat}.tsv").is_file())
                 self.assertTrue((export_dir / f"{cat}.json").is_file())
+            for unconfigured_cat in cam.EXPORT_CATEGORIES[10:]:
+                self.assertEqual(report["category_statuses"][unconfigured_cat], "optional_missing")
+                self.assertFalse((export_dir / f"{unconfigured_cat}.csv").exists())
 
             # room_item_detail composite-PK uniqueness (room_item_id=1 repeated for level=1,2)
             furn_json = json.loads((export_dir / "furniture.json").read_text(encoding="utf-8"))
@@ -1630,8 +1716,10 @@ class CdbAnchorMapTests(unittest.TestCase):
                         "--export-categories", "all",
                     ])
                 self.assertEqual(ex_all.exception.code, 0)
-                for cat in cam.EXPORT_CATEGORIES:
+                for cat in cam.EXPORT_CATEGORIES[:10]:
                     self.assertTrue((out_all / f"{cat}.csv").is_file(), msg=cat)
+                for unconfigured_cat in cam.EXPORT_CATEGORIES[10:]:
+                    self.assertFalse((out_all / f"{unconfigured_cat}.csv").exists(), msg=unconfigured_cat)
 
                 with self.assertRaises(SystemExit) as ex_sub:
                     cli_main([
@@ -1734,7 +1822,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             self.assertTrue(all(r["source_table"] == "ex_equipment_data" for r in rows))
             self.assertIn("ex_equipment [partial]", cam.format_cdb_export_summary(report))
 
-            # Custom anchor_specs omitting ex_equipment_category treats the omitted table as required -> failed consistently.
+            # Custom anchor_specs omitting ex_equipment_category groups active_specs dynamically -> resolved cleanly.
             specs_without_cat = tuple(s for s in specs if s.logical_name != "ex_equipment_category")
             out_custom = tmp_path / "out_custom_omitted"
             rep_custom = cam.export_cdb_nonstory_texts(
@@ -1744,15 +1832,32 @@ class CdbAnchorMapTests(unittest.TestCase):
                 export_format="csv",
                 anchor_specs=specs_without_cat,
             )
-            self.assertEqual(rep_custom["category_statuses"]["ex_equipment"], "failed")
-            self.assertEqual(
-                rep_custom["exported_row_counts"]["by_table"]["ex_equipment_category"]["status"],
-                "failed",
-            )
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(rep_custom["category_statuses"]["ex_equipment"], "resolved")
+            self.assertNotIn("ex_equipment_category", rep_custom["exported_row_counts"]["by_table"])
             self.assertEqual(
                 rep_custom["exported_row_counts"]["by_category"]["ex_equipment"]["status"],
-                "failed",
+                "resolved",
             )
+
+            # Making ex_equipment_category required while absent fails consistently across statuses and counts.
+            from dataclasses import replace
+
+            specs_required_cat = tuple(
+                replace(s, optional=False) if s.logical_name == "ex_equipment_category" else s
+                for s in specs
+            )
+            out_req_fail = tmp_path / "out_required_missing"
+            rep_req_fail = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                out_req_fail,
+                categories=["ex_equipment"],
+                export_format="csv",
+                anchor_specs=specs_required_cat,
+            )
+            self.assertEqual(rep_req_fail["outcome"], "failed")
+            self.assertEqual(rep_req_fail["category_statuses"]["ex_equipment"], "failed")
+            self.assertEqual(rep_req_fail["table_statuses"]["ex_equipment_category"], "failed")
 
     def test_secondary_composite_column_anchors_resolve_and_export_deterministically(self) -> None:
         rows = [
@@ -1850,6 +1955,236 @@ class CdbAnchorMapTests(unittest.TestCase):
                     ("description", "Desc Gamma"),
                 ],
             )
+
+    def test_duplicate_logical_name_specs_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, _ = _build_synthetic_obfuscated_sqlite(tmp_path / "dup_spec.sqlite")
+            dup_specs = (*specs, specs[0])
+            with self.assertRaises(cam.CdbError) as ctx:
+                cam.resolve_cdb_anchor_map(sqlite_path, anchor_specs=dup_specs)
+            self.assertEqual(ctx.exception.stage, "anchor_resolution")
+
+            rep = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                tmp_path / "out_dup",
+                categories=["homescreen"],
+                anchor_specs=dup_specs,
+            )
+            self.assertEqual(rep["outcome"], "failed")
+            self.assertEqual(rep["exit_code"], 1)
+            self.assertEqual(rep["first_failed_stage"], "export_config")
+            self.assertIn("Duplicate TableAnchorSpec", rep["message"])
+
+    def test_cross_spec_physical_table_collision_fails_closed(self) -> None:
+        rows = [
+            (1, "Alpha"),
+            (2, "Beta"),
+            (3, "Gamma"),
+        ]
+        spec_a = cam.TableAnchorSpec(
+            logical_name="collision_alpha",
+            category="talent_knight",
+            min_cols=2,
+            min_int_cols=1,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="id",
+            primary_anchor_key="id",
+            primary_anchor_text="name",
+            optional=True,
+            export_fields=("name",),
+            column_anchors={
+                ("id", "name"): tuple(cam.AnchorDigestPair(k, cam.anchor_digest(k, v)) for k, v in rows),
+            },
+        )
+        spec_b = cam.TableAnchorSpec(
+            logical_name="collision_beta",
+            category="abyss_deep",
+            min_cols=2,
+            min_int_cols=1,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="id",
+            primary_anchor_key="id",
+            primary_anchor_text="name",
+            optional=True,
+            export_fields=("name",),
+            column_anchors={
+                ("id", "name"): tuple(cam.AnchorDigestPair(k, cam.anchor_digest(k, v)) for k, v in rows),
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "collide.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("x1", "x2"):
+                    tname = "v1_" + _obfuscate_name(salt, "shared_phys")
+                    c_id = _obfuscate_name(salt, "id")
+                    c_name = _obfuscate_name(salt, "name")
+                    conn.execute(
+                        f'CREATE TABLE "{tname}" ("{c_id}" INTEGER NOT NULL, "{c_name}" TEXT NOT NULL, PRIMARY KEY("{c_id}"))'
+                    )
+                    conn.executemany(
+                        f'INSERT INTO "{tname}" ("{c_id}", "{c_name}") VALUES (?, ?)',
+                        rows,
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            res = cam.resolve_cdb_anchor_map(db_path, anchor_specs=(spec_a, spec_b))
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["resolved_tables"], {})
+            self.assertEqual(res["table_statuses"]["collision_alpha"], "failed")
+            self.assertEqual(res["table_statuses"]["collision_beta"], "failed")
+            self.assertEqual(
+                res["unresolved_tables"]["collision_alpha"]["reason"],
+                "physical_table_collision",
+            )
+            self.assertEqual(
+                res["unresolved_tables"]["collision_beta"]["reason"],
+                "physical_table_collision",
+            )
+
+    def test_composite_pk_canonical_ordering_ignores_swapped_physical_pk_order(self) -> None:
+        # Mirror unit_role_mastery_slot_data: logical PK (slot_level, mastery_id)
+        # vs decoded 0003.cdb physical PK (mastery_id, slot_level).
+        rows = [
+            (2, 10101, "Slot 2 Mastery 10101"),
+            (1, 10102, "Slot 1 Mastery 10102"),
+            (1, 10101, "Slot 1 Mastery 10101"),
+        ]
+        spec = cam.TableAnchorSpec(
+            logical_name="unit_role_mastery_slot_data",
+            category="talent_knight",
+            min_cols=4,
+            min_int_cols=3,
+            min_text_cols=1,
+            pk_arity=2,
+            key_column="slot_level",
+            primary_anchor_key="slot_level",
+            primary_anchor_text="name",
+            optional=True,
+            pk_columns=("slot_level", "mastery_id"),
+            export_fields=("name",),
+            column_anchors={},
+            composite_column_anchors={
+                (("slot_level", "mastery_id"), "name"): tuple(
+                    cam.CompositeAnchorDigestPair(
+                        (r[0], r[1]), cam.anchor_digest_composite((r[0], r[1]), r[2])
+                    )
+                    for r in rows
+                ),
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "swapped_pk.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("p1", "p2"):
+                    tname = "v1_" + _obfuscate_name(salt, "unit_role_mastery_slot_data")
+                    c_slot = _obfuscate_name(salt, "slot_level")
+                    c_mast = _obfuscate_name(salt, "mastery_id")
+                    c_name = _obfuscate_name(salt, "name")
+                    c_pad = _obfuscate_name(salt, "pad")
+                    conn.execute(
+                        f'CREATE TABLE "{tname}" ("{c_mast}" INTEGER NOT NULL, "{c_slot}" INTEGER NOT NULL, '
+                        f'"{c_name}" TEXT NOT NULL, "{c_pad}" INTEGER NOT NULL, '
+                        f'PRIMARY KEY("{c_mast}", "{c_slot}"))'
+                    )
+                    conn.executemany(
+                        f'INSERT INTO "{tname}" ("{c_slot}", "{c_mast}", "{c_name}", "{c_pad}") VALUES (?, ?, ?, 0)',
+                        rows,
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            out_dir = tmp_path / "out_swapped"
+            rep = cam.export_cdb_nonstory_texts(
+                db_path,
+                out_dir,
+                categories=["talent_knight"],
+                export_format="json",
+                anchor_specs=(spec,),
+            )
+            self.assertEqual(rep["outcome"], "complete")
+            entries = json.loads((out_dir / "talent_knight.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                [e["record_key"] for e in entries],
+                [
+                    "slot_level=1,mastery_id=10101",
+                    "slot_level=1,mastery_id=10102",
+                    "slot_level=2,mastery_id=10101",
+                ],
+            )
+            self.assertEqual(
+                [e["entry_id"] for e in entries],
+                [
+                    "unit_role_mastery_slot_data:1|10101:name",
+                    "unit_role_mastery_slot_data:1|10102:name",
+                    "unit_role_mastery_slot_data:2|10101:name",
+                ],
+            )
+
+    def test_export_groups_active_specs_dynamically_for_custom_category_specs(self) -> None:
+        custom_rows = [
+            (1, "Custom Caravan A"),
+            (2, "Custom Caravan B"),
+            (3, "Custom Caravan C"),
+        ]
+        custom_spec = cam.TableAnchorSpec(
+            logical_name="custom_caravan_extra",
+            category="caravan",
+            min_cols=2,
+            min_int_cols=1,
+            min_text_cols=1,
+            pk_arity=1,
+            key_column="id",
+            primary_anchor_key="id",
+            primary_anchor_text="text",
+            export_fields=("text",),
+            column_anchors={
+                ("id", "text"): tuple(cam.AnchorDigestPair(k, cam.anchor_digest(k, v)) for k, v in custom_rows),
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            db_path = tmp_path / "custom_group.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for salt in ("g1", "g2"):
+                    tname = "v1_" + _obfuscate_name(salt, "custom_caravan_extra")
+                    c_id = _obfuscate_name(salt, "id")
+                    c_txt = _obfuscate_name(salt, "text")
+                    conn.execute(
+                        f'CREATE TABLE "{tname}" ("{c_id}" INTEGER NOT NULL, "{c_txt}" TEXT NOT NULL, PRIMARY KEY("{c_id}"))'
+                    )
+                    conn.executemany(
+                        f'INSERT INTO "{tname}" ("{c_id}", "{c_txt}") VALUES (?, ?)',
+                        custom_rows,
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            out_dir = tmp_path / "out_custom_group"
+            rep = cam.export_cdb_nonstory_texts(
+                db_path,
+                out_dir,
+                categories=["caravan"],
+                export_format="json",
+                anchor_specs=(custom_spec,),
+            )
+            self.assertEqual(rep["outcome"], "complete")
+            self.assertEqual(rep["category_statuses"]["caravan"], "resolved")
+            self.assertEqual(rep["exported_row_counts"]["by_table"]["custom_caravan_extra"]["exported_entries"], 3)
+            exported = json.loads((out_dir / "caravan.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(exported), 3)
+            self.assertEqual(exported[0]["source_table"], "custom_caravan_extra")
 
 
 if __name__ == "__main__":

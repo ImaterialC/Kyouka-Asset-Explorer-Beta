@@ -28,6 +28,8 @@ CDB_EXPORT_CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
     ("furniture", "Furniture"),
     ("caravan", "Caravan"),
     ("profile_ui", "Profile / UI"),
+    ("talent_knight", "Talent / Knight"),
+    ("abyss_deep", "Abyss / Deep"),
 )
 _CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
     "homescreen": "Include Homescreen unit comments (unit_comments) in the non-Story CDB export.",
@@ -42,10 +44,21 @@ _CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
     ),
     "furniture": "Include Guildhouse furniture / room item names, descriptions, and level details (room_item, room_item_detail) in the non-Story CDB export.",
     "caravan": (
-        "Include Caravan dish names, descriptions, and effects (caravan_dish). "
-        "This table is version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+        "Include Caravan dishes, buddies, buffs, treasures, navigator comments, event effects, and rival bonuses "
+        "(caravan_dish, caravan_buddy, caravan_buff_disp, caravan_treasure, caravan_navi_comment, caravan_event_effect, caravan_rival_bonus). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
     ),
     "profile_ui": "Include Profile / UI text (unit profiles, emblems, tips, quests, quest areas, and daily missions: unit_profile, emblem_data, tips, quest_data, quest_area_data, daily_mission_data) in the non-Story CDB export.",
+    "talent_knight": (
+        "Include Princess Knight / Talent & Role Mastery text "
+        "(talent, talent_quest_data, talent_quest_battle_effect, talent_quest_enemy_parameter, knight_mission_data, unit_role_type, unit_role_mastery_slot_data). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "abyss_deep": (
+        "Include Abyss / Deep Quest & Shinen text "
+        "(abyss_schedule, abyss_quest_data, abyss_battle_effect, abyss_enemy_parameter, tdf_battle_effect). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
 }
 
 _QUICK_CONV_TOOLTIPS: dict[str, str] = {
@@ -767,7 +780,7 @@ def build_download_right_panel(
 
     cdb_export_nonstory_check = ttk.Checkbutton(
         cdb_c12_box,
-        text="Export Non-Story Text (10 CDB Categories)",
+        text="Export Non-Story Text (12 CDB Categories)",
         variable=cdb_export_nonstory_var,
     )
     cdb_export_nonstory_check.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 3))
@@ -976,7 +989,7 @@ def build_download_right_panel(
     )
     bind_tooltip(
         btn_cdb_cat_all,
-        lambda _e: "Select all 10 non-Story CDB export-category checkboxes.",
+        lambda _e: "Select all 12 non-Story CDB export-category checkboxes.",
     )
     bind_tooltip(
         btn_cdb_cat_none,

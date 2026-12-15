@@ -827,7 +827,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         metavar="LIST",
         help=(
             "Comma-separated subset of homescreen,guildhouse,skill,monster,item,equipment,"
-            "ex_equipment,furniture,caravan,profile_ui or 'all' (default: all 10)"
+            "ex_equipment,furniture,caravan,profile_ui,talent_knight,abyss_deep or 'all' (default: all 12)"
         ),
     )
     parser.add_argument(
