@@ -2188,7 +2188,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 # 2. End-to-end ensure_latest() contract-drift rebuild on same TruthVersion with ZERO CDN download.
                 with patch.object(cma, "MASTER_ADAPTER_ANCHOR_SPECS", drifted_specs):
                     rebuilt_path = updater.ensure_latest()
-                    self.assertEqual(rebuilt_path, derived_target)
+                    self.assertEqual(rebuilt_path, derived_target.resolve())
                     expected_drifted_hash = cma.compute_adapter_contract_sha256(drifted_specs)
                     prov_after = json.loads(
                         derived_target.with_name(cma.MASTER_CDB_PROVENANCE_FILENAME).read_text(encoding="utf-8")
@@ -2213,12 +2213,12 @@ class CdbMasterAdapterTests(unittest.TestCase):
             ):
                 # 3a. Contract-current local derived DB returns cleanly offline.
                 with patch.object(cma, "MASTER_ADAPTER_ANCHOR_SPECS", drifted_specs):
-                    self.assertEqual(updater.ensure_latest(), derived_target)
+                    self.assertEqual(updater.ensure_latest(), derived_target.resolve())
 
                 # 3b. Contract-stale local derived DB + verified local raw CDB rebuilds locally offline.
                 with patch.object(cma, "MASTER_ADAPTER_ANCHOR_SPECS", specs):
                     rebuilt_offline = updater.ensure_latest()
-                    self.assertEqual(rebuilt_offline, derived_target)
+                    self.assertEqual(rebuilt_offline, derived_target.resolve())
                     expected_base_hash = cma.compute_adapter_contract_sha256(specs)
                     prov_off = json.loads(
                         derived_target.with_name(cma.MASTER_CDB_PROVENANCE_FILENAME).read_text(encoding="utf-8")
