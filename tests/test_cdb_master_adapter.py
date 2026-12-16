@@ -564,8 +564,11 @@ class CdbMasterAdapterTests(unittest.TestCase):
             repo_root / "src" / "cli.py",
             repo_root / "src" / "gui.py",
             repo_root / "src" / "unity_text_export.py",
+            repo_root / "src" / "typetree_provider.py",
             repo_root / "tests" / "test_cdb_full_extract.py",
             repo_root / "tests" / "test_unity_text_export.py",
+            repo_root / "tests" / "test_typetree_provider.py",
+            repo_root / "tests" / "test_ui_text_extractors.py",
             Path(__file__),
         )
         forbidden_binary_exts = frozenset({

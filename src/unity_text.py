@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -267,6 +269,10 @@ def extract_text_asset_fields(
     return extract_text_asset_fields_detailed(value, bounds=bounds).fields
 
 
+class TypeTreeAlignmentError(ValueError):
+    """Raised when a generated MonoBehaviour TypeTree fails m_Script header alignment."""
+
+
 def _node_name(item: Any) -> str:
     if isinstance(item, Mapping):
         raw = item.get("m_Name")
@@ -296,25 +302,26 @@ def _node_level(item: Any) -> int | None:
         return None
 
 
+def _extract_child_nodes(nodes: Any) -> Sequence[Any] | None:
+    if isinstance(nodes, Sequence) and not isinstance(nodes, (str, bytes, bytearray, memoryview)):
+        return nodes
+    for attr_name in ("m_Nodes", "m_Children", "children"):
+        nested = getattr(nodes, attr_name, None)
+        if isinstance(nested, Sequence) and not isinstance(nested, (str, bytes, bytearray, memoryview)):
+            return nested
+    return None
+
+
 def _is_generic_monobehaviour_header_node(nodes: Any) -> bool:
     """Return True if a TypeTree node structure contains only the 4 Unity MonoBehaviour base fields."""
-    children: Sequence[Any] | None = None
-    if isinstance(nodes, Sequence) and not isinstance(nodes, (str, bytes, bytearray, memoryview)):
-        children = nodes
-    else:
-        nested = getattr(nodes, "m_Nodes", None)
-        if nested is None:
-            nested = getattr(nodes, "children", None)
-        if isinstance(nested, Sequence) and not isinstance(nested, (str, bytes, bytearray, memoryview)):
-            children = nested
-
+    children = _extract_child_nodes(nodes)
     if children is None:
         return False
     if not children:
         return True
 
     discovered_fields: set[str] = set()
-    saw_generic_root = False
+    saw_generic_root = _node_name(nodes) in _GENERIC_MONOBEHAVIOUR_ROOT_NAMES
     for item in children:
         name = _node_name(item)
         if not name:
@@ -332,6 +339,67 @@ def _is_generic_monobehaviour_header_node(nodes: Any) -> bool:
     if not discovered_fields:
         return saw_generic_root
     return discovered_fields.issubset(_GENERIC_MONOBEHAVIOUR_BASE_FIELDS)
+
+
+def _generated_tree_has_monobehaviour_header(nodes: Any) -> bool:
+    """Verify generated MonoBehaviour nodes define the m_Script header before custom fields."""
+    children = _extract_child_nodes(nodes)
+    if not children:
+        return False
+    top_level_names: list[str] = []
+    for item in children:
+        name = _node_name(item)
+        if not name:
+            continue
+        level = _node_level(item)
+        if level == 0 and name in _GENERIC_MONOBEHAVIOUR_ROOT_NAMES:
+            continue
+        if level is None or level == 1:
+            top_level_names.append(name)
+    saw_custom_field = False
+    for name in top_level_names:
+        if name == "m_Script":
+            return not saw_custom_field
+        if name not in _GENERIC_MONOBEHAVIOUR_BASE_FIELDS:
+            saw_custom_field = True
+    return False
+
+
+def resolve_generated_monobehaviour_nodes(
+    obj: Any,
+    environment: Any,
+    *,
+    script_name: str = "",
+    script_namespace: str = "",
+    script_assembly: str = "",
+) -> Any | None:
+    """Return provider-generated TypeTree nodes when obj lacks a game-specific embedded tree."""
+    serialized_type = getattr(obj, "serialized_type", None)
+    nodes = getattr(serialized_type, "node", None)
+    if nodes and not _is_generic_monobehaviour_header_node(nodes):
+        return None
+
+    clean_name = str(script_name or "").strip()
+    clean_ns = str(script_namespace or "").strip()
+    clean_assembly = str(script_assembly or "").strip()
+    if not clean_name or not clean_assembly:
+        return None
+
+    generator = getattr(environment, "typetree_generator", None)
+    get_nodes_up = getattr(generator, "get_nodes_up", None)
+    if not callable(get_nodes_up):
+        return None
+
+    full_name = f"{clean_ns}.{clean_name}" if clean_ns else clean_name
+    try:
+        generated = get_nodes_up(clean_assembly, full_name)
+    except Exception:
+        return None
+    if not generated or _is_generic_monobehaviour_header_node(generated):
+        return None
+    if not _generated_tree_has_monobehaviour_header(generated):
+        return None
+    return generated
 
 
 def has_game_specific_typetree(
@@ -352,24 +420,269 @@ def has_game_specific_typetree(
     nodes = getattr(serialized_type, "node", None)
     if nodes and not _is_generic_monobehaviour_header_node(nodes):
         return True
-
-    if not script_name:
-        return False
-    generator = getattr(environment, "typetree_generator", None)
-    get_nodes_up = getattr(generator, "get_nodes_up", None)
-    if not callable(get_nodes_up) or not script_assembly:
-        return False
-
-    full_name = (
-        f"{script_namespace}.{script_name}"
-        if script_namespace
-        else script_name
+    return (
+        resolve_generated_monobehaviour_nodes(
+            obj,
+            environment,
+            script_name=script_name,
+            script_namespace=script_namespace,
+            script_assembly=script_assembly,
+        )
+        is not None
     )
+
+
+def read_monobehaviour_header_safe(obj: Any) -> Any:
+    """Read the generic MonoBehaviour header without invoking generated TypeTrees."""
+    parse_head = getattr(obj, "parse_monobehaviour_head", None)
+    if callable(parse_head):
+        return parse_head()
+
+    assets_file = getattr(obj, "assets_file", None)
+    env = getattr(assets_file, "environment", None) if assets_file is not None else None
+    sentinel = object()
+    saved_ttg = getattr(env, "typetree_generator", sentinel) if env is not None else sentinel
+    cleared = False
+    if env is not None and saved_ttg is not sentinel and saved_ttg is not None:
+        try:
+            setattr(env, "typetree_generator", None)
+            cleared = True
+        except Exception:
+            cleared = False
     try:
-        generated = get_nodes_up(script_assembly, full_name)
-    except Exception:
-        return False
-    return bool(generated) and not _is_generic_monobehaviour_header_node(generated)
+        return obj.read(check_read=False)
+    finally:
+        if cleared and env is not None:
+            try:
+                setattr(env, "typetree_generator", saved_ttg)
+            except Exception:
+                pass
+
+
+def _extract_pptr_pair(pptr: Any) -> tuple[int, int] | None:
+    if pptr is None:
+        return None
+    if isinstance(pptr, Mapping):
+        raw_fid = pptr.get("m_FileID", pptr.get("file_id"))
+        raw_pid = pptr.get("m_PathID", pptr.get("path_id"))
+    else:
+        raw_fid = getattr(pptr, "m_FileID", getattr(pptr, "file_id", None))
+        raw_pid = getattr(pptr, "m_PathID", getattr(pptr, "path_id", None))
+    if raw_fid is None and raw_pid is None:
+        return None
+    if isinstance(raw_fid, bool) or isinstance(raw_pid, bool):
+        return None
+    try:
+        fid = int(raw_fid if raw_fid is not None else 0)
+        pid = int(raw_pid if raw_pid is not None else 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return (fid, pid)
+
+
+def _validate_generated_header_alignment(
+    base_data: Any,
+    parsed_tree: Mapping[str, Any],
+) -> None:
+    """Guard against UnityPy #388 misalignment by checking m_Script, m_GameObject, and m_Name headers."""
+    if base_data is None:
+        raise TypeTreeAlignmentError(
+            "MonoBehaviour header base_data is required to validate generated TypeTree alignment."
+        )
+    base_script = (
+        base_data.get("m_Script")
+        if isinstance(base_data, Mapping)
+        else getattr(base_data, "m_Script", None)
+    )
+    if base_script is not None:
+        if "m_Script" not in parsed_tree:
+            raise TypeTreeAlignmentError(
+                "Generated MonoBehaviour TypeTree omitted m_Script header."
+            )
+        base_script_pair = _extract_pptr_pair(base_script)
+        tree_script_pair = _extract_pptr_pair(parsed_tree.get("m_Script"))
+        if base_script_pair is not None:
+            if tree_script_pair is None or tree_script_pair != base_script_pair:
+                raise TypeTreeAlignmentError(
+                    "Generated MonoBehaviour TypeTree m_Script header misaligned "
+                    f"(expected {base_script_pair}, got {tree_script_pair})."
+                )
+
+    base_go = (
+        base_data.get("m_GameObject")
+        if isinstance(base_data, Mapping)
+        else getattr(base_data, "m_GameObject", None)
+    )
+    if base_go is not None:
+        base_go_pair = _extract_pptr_pair(base_go)
+        if base_go_pair is not None:
+            if "m_GameObject" not in parsed_tree:
+                raise TypeTreeAlignmentError(
+                    "Generated MonoBehaviour TypeTree omitted m_GameObject header."
+                )
+            tree_go_pair = _extract_pptr_pair(parsed_tree.get("m_GameObject"))
+            if tree_go_pair != base_go_pair:
+                raise TypeTreeAlignmentError(
+                    "Generated MonoBehaviour TypeTree m_GameObject header misaligned "
+                    f"(expected {base_go_pair}, got {tree_go_pair})."
+                )
+
+    has_base_name = (
+        "m_Name" in base_data
+        if isinstance(base_data, Mapping)
+        else hasattr(base_data, "m_Name")
+    )
+    if has_base_name:
+        base_name_raw = (
+            base_data.get("m_Name")
+            if isinstance(base_data, Mapping)
+            else getattr(base_data, "m_Name", None)
+        )
+        if base_name_raw is not None:
+            if "m_Name" not in parsed_tree:
+                raise TypeTreeAlignmentError(
+                    "Generated MonoBehaviour TypeTree omitted m_Name header."
+                )
+            tree_name_raw = parsed_tree.get("m_Name")
+            if str(tree_name_raw if tree_name_raw is not None else "") != str(base_name_raw):
+                raise TypeTreeAlignmentError(
+                    "Generated MonoBehaviour TypeTree m_Name header misaligned "
+                    f"(expected {base_name_raw!r}, got {tree_name_raw!r})."
+                )
+
+
+_READER_SIG_CACHE_LOCK = threading.RLock()
+_READER_SIG_CACHE: dict[tuple[Any, str], tuple[bool, bool]] = {}
+
+
+def _get_reader_capabilities(
+    method: Any,
+    node_param: str,
+) -> tuple[bool, bool]:
+    """Inspect and cache (accepts_node_param, accepts_check_read) via inspect.signature()."""
+    func_obj = getattr(method, "__func__", method)
+    cache_key: tuple[Any, str] | None = None
+    try:
+        hash(func_obj)
+        cache_key = (func_obj, node_param)
+    except TypeError:
+        cache_key = None
+
+    if cache_key is not None:
+        with _READER_SIG_CACHE_LOCK:
+            cached = _READER_SIG_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
+    try:
+        sig = inspect.signature(method)
+        params = sig.parameters
+        has_varkw = any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+        )
+        accepts_node = has_varkw or (node_param in params)
+        accepts_check_read = has_varkw or ("check_read" in params)
+    except (TypeError, ValueError):
+        accepts_node = False
+        accepts_check_read = False
+
+    result = (accepts_node, accepts_check_read)
+    if cache_key is not None:
+        with _READER_SIG_CACHE_LOCK:
+            if len(_READER_SIG_CACHE) >= 256 and cache_key not in _READER_SIG_CACHE:
+                _READER_SIG_CACHE.clear()
+            _READER_SIG_CACHE[cache_key] = result
+    return result
+
+
+def _read_typetree_with_optional_nodes(
+    obj: Any,
+    nodes: Any | None = None,
+    *,
+    strict_check_read: bool = False,
+) -> dict[str, Any]:
+    read_tree = getattr(obj, "read_typetree", None)
+    if callable(read_tree):
+        reader_fn = read_tree
+        node_param = "nodes"
+    else:
+        parse_tree = getattr(obj, "parse_as_dict", None)
+        if not callable(parse_tree):
+            raise RuntimeError("UnityPy object exposes no TypeTree reader.")
+        reader_fn = parse_tree
+        node_param = "node"
+
+    accepts_node, accepts_check_read = _get_reader_capabilities(reader_fn, node_param)
+    if strict_check_read:
+        if nodes is None or not accepts_node or not accepts_check_read:
+            raise TypeError(
+                f"UnityPy TypeTree reader {node_param!r} does not support explicit generated "
+                "nodes with strict check_read=True; failing closed."
+            )
+        tree = reader_fn(**{node_param: nodes, "check_read": True})
+    else:
+        kwargs: dict[str, Any] = {}
+        if nodes is not None and accepts_node:
+            kwargs[node_param] = nodes
+        if accepts_check_read:
+            kwargs["check_read"] = False
+        tree = reader_fn(**kwargs)
+
+    if not isinstance(tree, Mapping):
+        raise TypeError("MonoBehaviour TypeTree did not return a mapping.")
+    return dict(tree)
+
+
+def read_monobehaviour_typetree_checked(
+    obj: Any,
+    environment: Any,
+    *,
+    base_data: Any = None,
+    script_name: str = "",
+    script_namespace: str = "",
+    script_assembly: str = "",
+) -> dict[str, Any]:
+    """Read an embedded or generated MonoBehaviour TypeTree safely.
+
+    Embedded non-generic TypeTrees (present on ``obj.serialized_type.node``)
+    are read directly with those embedded nodes. Provider-generated TypeTrees
+    for MonoBehaviours require ``base_data``, enforce ``check_read=True``, and
+    validate ``m_Script``, ``m_GameObject`` (when present on ``base_data``), and
+    ``m_Name`` header alignment before returning custom fields.
+    """
+    serialized_type = getattr(obj, "serialized_type", None)
+    embedded_nodes = getattr(serialized_type, "node", None)
+    if embedded_nodes and not _is_generic_monobehaviour_header_node(embedded_nodes):
+        return _read_typetree_with_optional_nodes(
+            obj,
+            nodes=embedded_nodes,
+            strict_check_read=False,
+        )
+
+    if base_data is None:
+        raise TypeTreeAlignmentError(
+            "MonoBehaviour header base_data is required for generated TypeTree reads."
+        )
+
+    generated = resolve_generated_monobehaviour_nodes(
+        obj,
+        environment,
+        script_name=script_name,
+        script_namespace=script_namespace,
+        script_assembly=script_assembly,
+    )
+    if generated is None:
+        raise RuntimeError(
+            "No game-specific serialized TypeTree or generated class nodes are available."
+        )
+
+    tree = _read_typetree_with_optional_nodes(
+        obj,
+        nodes=generated,
+        strict_check_read=True,
+    )
+    _validate_generated_header_alignment(base_data, tree)
+    return tree
 
 
 def read_monoscript_metadata(data: Any) -> tuple[str, str, str]:
@@ -421,6 +734,7 @@ __all__ = [
     "PREVIEW_EXTRACTION_BOUNDS",
     "TextExtractionBounds",
     "TextExtractionResult",
+    "TypeTreeAlignmentError",
     "bounded_field_path",
     "decode_text_asset_payload",
     "extract_japanese_text_fields",
@@ -428,5 +742,8 @@ __all__ = [
     "extract_text_asset_fields",
     "extract_text_asset_fields_detailed",
     "has_game_specific_typetree",
+    "read_monobehaviour_header_safe",
+    "read_monobehaviour_typetree_checked",
     "read_monoscript_metadata",
+    "resolve_generated_monobehaviour_nodes",
 ]

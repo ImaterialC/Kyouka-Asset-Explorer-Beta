@@ -25,6 +25,7 @@ from .asset_inventory import (
     _local_file_integrity,
 )
 from .bundle_content_index import BundleContentIndex, BundleContentProfile, BundleContentSummary
+from .typetree_provider import load_typetree_provider
 from .config import (
     Config,
     DownloadMode,
@@ -205,6 +206,7 @@ def _preview_request_key(
         str(cdn_path_filter or "*").strip().casefold(),
         settings.asset_content_profile,
         settings.skip_unindexed_content_bundles,
+        str(getattr(settings, "typetree_path", "") or "").strip(),
         str(settings.resolve_output_dir()),
         settings.version,
         resolved_version,
@@ -339,7 +341,8 @@ def _failed_record_for_target(
 
 
 def _inspect_bundle_content_worker(
-    payload: tuple[str, str, str, str, int, str, int | None],
+    payload: tuple[str, str, str, str, int, str, int | None]
+    | tuple[str, str, str, str, int, str, int | None, str],
     *,
     cancel_event: Any | None = None,
 ) -> tuple[BundleContentSummary, list[dict[str, object]]]:
@@ -349,15 +352,32 @@ def _inspect_bundle_content_worker(
         if cancel_event is not None
         else _get_process_pool_cancel_event()
     )
-    (
-        local_path,
-        base_dir,
-        raw_path,
-        content_hash,
-        expected_size,
-        manifest_name,
-        truth_version,
-    ) = payload
+    if len(payload) == 7:
+        (
+            local_path,
+            base_dir,
+            raw_path,
+            content_hash,
+            expected_size,
+            manifest_name,
+            truth_version,
+        ) = payload
+        typetree_path = ""
+    elif len(payload) == 8:
+        (
+            local_path,
+            base_dir,
+            raw_path,
+            content_hash,
+            expected_size,
+            manifest_name,
+            truth_version,
+            typetree_path,
+        ) = payload
+    else:
+        raise ValueError(
+            f"Unsupported bundle inspection worker payload length: {len(payload)}"
+        )
     bundle = AssetBundle(
         raw_path,
         content_hash,
@@ -368,7 +388,10 @@ def _inspect_bundle_content_worker(
         truth_version=truth_version,
     )
     try:
-        summary, records = bundle.inspect_bundle_details(cancel_event=active_cancel)
+        summary, records = bundle.inspect_bundle_details(
+            typetree_path=typetree_path,
+            cancel_event=active_cancel,
+        )
         return summary, [
             {
                 "path_id": record.path_id,
@@ -1669,6 +1692,13 @@ class Dataminer:
             ):
                 index_path = run_settings.resolve_output_dir() / ".kyouka_bundle_index.json"
                 content_index = BundleContentIndex(index_path)
+                prefilter_tt_provider = load_typetree_provider(
+                    getattr(run_settings, "typetree_path", ""),
+                    strict=False,
+                )
+                for warn in prefilter_tt_provider.warnings:
+                    _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
+                prefilter_tt_fp = prefilter_tt_provider.typetree_fingerprint
                 kept_bundles: list[AssetBundle] = []
                 for bundle in bundles:
                     local_sha256 = ""
@@ -1687,6 +1717,7 @@ class Dataminer:
                         bundle.raw_path,
                         manifest_content_md5=bundle.content_md5,
                         local_sha256=local_sha256,
+                        typetree_fingerprint=prefilter_tt_fp,
                     )
                     if cached is None or not cached.matches(requested_content_profile):
                         if cached is None:
@@ -1854,6 +1885,15 @@ class Dataminer:
             if content_profile != BundleContentProfile.ALL.value
             else None
         )
+        preview_tt_fp = ""
+        if content_index is not None:
+            preview_tt_provider = load_typetree_provider(
+                getattr(active, "typetree_path", ""),
+                strict=False,
+            )
+            for warn in preview_tt_provider.warnings:
+                _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
+            preview_tt_fp = preview_tt_provider.typetree_fingerprint
         asset_inventory: AssetInventory | None = None
         if content_index is not None:
             try:
@@ -1945,6 +1985,7 @@ class Dataminer:
                                     bundle.raw_path,
                                     manifest_content_md5=bundle.content_md5,
                                     local_sha256=local_sha256,
+                                    typetree_fingerprint=preview_tt_fp,
                                 )
                                 inventory_contains = True
                                 if asset_inventory is not None:
@@ -1979,6 +2020,7 @@ class Dataminer:
                                             manifest_content_md5=bundle.content_md5,
                                             local_sha256=local_sha256,
                                             expected_size=bundle.size,
+                                            typetree_fingerprint=preview_tt_fp,
                                         )
                                     except Exception as inventory_exc:
                                         preview.asset_inventory_failures += 1
@@ -2018,7 +2060,9 @@ class Dataminer:
                                             callbacks,
                                             f"Inspecting cached bundle content: {bundle.name}",
                                         )
-                                        inspected_content, object_records = bundle.inspect_bundle_details()
+                                        inspected_content, object_records = bundle.inspect_bundle_details(
+                                            typetree_path=getattr(active, "typetree_path", ""),
+                                        )
                                         verified_integrity = _local_file_integrity(
                                             bundle.path,
                                             expected_size=bundle.size,
@@ -2042,6 +2086,7 @@ class Dataminer:
                                                 expected_local_sha256=verified_integrity[2],
                                                 text_scan_status=inspected_content.scan_status,
                                                 text_bounds_profile="preview",
+                                                typetree_fingerprint=preview_tt_fp,
                                             )
                                             preview.asset_inventory_indexed_bundles += 1
                                             preview.asset_inventory_indexed_objects += object_count
@@ -2060,6 +2105,7 @@ class Dataminer:
                                             inspected_content,
                                             manifest_content_md5=bundle.content_md5,
                                             local_sha256=verified_integrity[2],
+                                            typetree_fingerprint=preview_tt_fp,
                                             persist=False,
                                         )
                                         if content is None:
@@ -3076,6 +3122,11 @@ class Dataminer:
 
         scan_targets: list[AssetBundle] = []
         scan_integrity_by_identity: dict[str, tuple[int, str, str]] = {}
+        meta_tt_path = str(getattr(settings, "typetree_path", "") or "").strip()
+        meta_tt_provider = load_typetree_provider(meta_tt_path, strict=False)
+        for warn in meta_tt_provider.warnings:
+            _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
+        meta_tt_fp = meta_tt_provider.typetree_fingerprint
         for bundle in bundles:
             local_integrity = None
             if bundle.path.is_file():
@@ -3124,6 +3175,7 @@ class Dataminer:
                         manifest_content_md5=bundle.content_md5,
                         local_sha256=local_sha256,
                         expected_size=bundle.size,
+                        typetree_fingerprint=meta_tt_fp,
                     )
                 except Exception as exc:
                     summary.asset_inventory_failures += 1
@@ -3175,6 +3227,7 @@ class Dataminer:
                 bundle.size,
                 bundle.manifest_name,
                 bundle.truth_version or getattr(self, "_version", 0),
+                meta_tt_path,
             )
             for bundle in scan_targets
         ]
@@ -3228,6 +3281,7 @@ class Dataminer:
                         expected_local_sha256=before_integrity[2],
                         text_scan_status=_content_summary.scan_status,
                         text_bounds_profile="preview",
+                        typetree_fingerprint=meta_tt_fp,
                     )
                     summary.asset_inventory_indexed_bundles += 1
                     summary.asset_inventory_indexed_objects += object_count
@@ -3353,6 +3407,13 @@ class Dataminer:
         needs_stage2 = bool(
             bundles and (content_filtering_active or (index_asset_inventory and inventory is not None))
         )
+        pipeline_tt_fp = ""
+        if needs_stage2:
+            pipeline_tt_path = str(getattr(settings, "typetree_path", "") or "").strip()
+            pipeline_tt_provider = load_typetree_provider(pipeline_tt_path, strict=False)
+            for warn in pipeline_tt_provider.warnings:
+                _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
+            pipeline_tt_fp = pipeline_tt_provider.typetree_fingerprint
 
         cleanup = None
         if (
@@ -3703,6 +3764,7 @@ class Dataminer:
                     item.raw_path,
                     manifest_content_md5=item.content_md5,
                     local_sha256=local_sha256,
+                    typetree_fingerprint=pipeline_tt_fp,
                 )
                 if content_index is not None
                 else None
@@ -3730,6 +3792,7 @@ class Dataminer:
                             manifest_content_md5=item.content_md5,
                             local_sha256=local_sha256,
                             expected_size=item.size,
+                            typetree_fingerprint=pipeline_tt_fp,
                         )
                         if already_indexed
                         else False
@@ -3973,6 +4036,7 @@ class Dataminer:
                         expected_local_sha256=after_integrity[2],
                         text_scan_status=content_summary.scan_status,
                         text_bounds_profile="preview",
+                        typetree_fingerprint=pipeline_tt_fp,
                     )
                     summary.asset_inventory_indexed_bundles += 1
                     summary.asset_inventory_indexed_objects += object_count
@@ -4012,6 +4076,7 @@ class Dataminer:
                     content_summary,
                     manifest_content_md5=item.content_md5,
                     local_sha256=after_integrity[2],
+                    typetree_fingerprint=pipeline_tt_fp,
                     persist=False,
                 )
                 if cached_before is None:
@@ -4251,6 +4316,7 @@ class Dataminer:
                         b_item.size,
                         b_item.manifest_name,
                         b_item.truth_version or self.version,
+                        pipeline_tt_path,
                     )
                     if use_patched_iter:
                         try:

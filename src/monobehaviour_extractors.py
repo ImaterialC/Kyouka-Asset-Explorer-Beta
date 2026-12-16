@@ -34,18 +34,29 @@ from .derivative_layout import (
 )
 from .path_safety import resolve_output_path, validate_output_path_component
 from .translation_export import contains_japanese_text
-from .unity_text import has_game_specific_typetree, read_monoscript_metadata
+from .unity_text import (
+    has_game_specific_typetree,
+    read_monobehaviour_header_safe,
+    read_monobehaviour_typetree_checked,
+    read_monoscript_metadata,
+)
 
 UIATLAS_SCHEMA_VERSION = 1
 SUBTITLE_SCHEMA_VERSION = 1
 CONSTTEXT_SCHEMA_VERSION = 1
+UITEXT_SCHEMA_VERSION = 1
 
 MAX_ATLAS_SPRITES = 8192
 MAX_SUBTITLE_RECORDS = 10000
 MAX_CONSTTEXT_RECORDS = 100_000
+MAX_UITEXT_RECORDS = 100_000
+MAX_UITEXT_BUNDLE_RECORDS = MAX_UITEXT_RECORDS
+MAX_UITEXT_BUNDLE_TEXT_BYTES = 64 * 1024 * 1024
+MAX_UITEXT_HIERARCHY_DEPTH = 64
 MAX_ATLAS_STRING_LENGTH = 512
 MAX_SUBTITLE_TEXT_LENGTH = 20000
 MAX_CONSTTEXT_TEXT_LENGTH = 65_536
+MAX_UITEXT_TEXT_LENGTH = 65_536
 MAX_WARNING_LENGTH = 300
 
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -74,6 +85,69 @@ _CONSTTEXT_PROFILES = frozenset(
         BundleContentProfile.TEXT_ONLY.value,
     }
 )
+_UITEXT_PROFILES = _CONSTTEXT_PROFILES
+
+_UI_TEXT_NGUI_NAMES = frozenset({"UILabel", "CustomUILabel", "UIInput"})
+_UI_TEXT_TMPRO_NAMES = frozenset({"TextMeshPro", "TextMeshProUGUI", "TMP_Text", "TMP_InputField"})
+_UI_TEXT_UNITY_UI_NAMES = frozenset({"Text", "InputField", "Dropdown"})
+
+_UI_TEXT_FIELD_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "UILabel": ("mText", "m_Text", "text"),
+    "CustomUILabel": ("mText", "m_Text", "text"),
+    "UIInput": (
+        "mValue",
+        "m_Value",
+        "value",
+        "mDefaultText",
+        "m_DefaultText",
+        "defaultText",
+        "mText",
+        "m_Text",
+        "text",
+    ),
+    "TextMeshPro": ("m_text", "m_Text", "text"),
+    "TextMeshProUGUI": ("m_text", "m_Text", "text"),
+    "TMP_Text": ("m_text", "m_Text", "text"),
+    "TMP_InputField": ("m_Text", "m_text", "text"),
+    "UnityEngine.UI.Text": ("m_Text", "text"),
+    "UnityEngine.UI.InputField": ("m_Text", "text"),
+}
+
+
+@dataclass(frozen=True)
+class UiComponentTextResult:
+    """Pure read-only extraction result for one supported UI text component."""
+
+    fields: tuple[tuple[str, str], ...]
+    oversized_text_count: int
+    truncated: bool
+    truncation_reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class HierarchyResolution:
+    """Cycle-safe, SerializedFile-scoped GameObject/Transform hierarchy path."""
+
+    path: str
+    root_name: str
+    root_key: tuple[str, int] | None
+    gameobject_path_id: int | None
+    container: str | None
+    cycle_detected: bool = False
+    depth_truncated: bool = False
+
+
+@dataclass(frozen=True)
+class _GameObjectHierarchyNode:
+    name: str
+    container: str | None
+    transform_key: tuple[str, int] | None
+
+
+@dataclass(frozen=True)
+class _TransformHierarchyNode:
+    gameobject_key: tuple[str, int] | None
+    father_key: tuple[str, int] | None
 
 
 @dataclass(frozen=True)
@@ -352,7 +426,7 @@ def _read_linked_gameobject_meta(
 
 def _split_compound_ext(filename: str) -> tuple[str, str]:
     lower = filename.casefold()
-    for compound in (".atlas.json", ".subtitle.json", ".consttext.json"):
+    for compound in (".atlas.json", ".subtitle.json", ".consttext.json", ".uitext.json"):
         if lower.endswith(compound):
             return filename[: -len(compound)], filename[len(filename) - len(compound) :]
     idx = filename.rfind(".")
@@ -488,6 +562,321 @@ def _is_consttext_enabled(
     if settings is None:
         return True
     return bool(settings.enable_convert and settings.convert_text)
+
+
+def _is_uitext_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _UITEXT_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(settings.enable_convert and settings.convert_text)
+
+
+def classify_ui_text_component(
+    script_name: str,
+    script_namespace: str = "",
+) -> str | None:
+    """Return canonical UI text component name or None for non-UI/unknown scripts."""
+    name = str(script_name or "").strip()
+    ns = str(script_namespace or "").strip()
+    if not name:
+        return None
+    if ns == "UnityEngine.UI" and name in _UI_TEXT_UNITY_UI_NAMES:
+        return f"UnityEngine.UI.{name}"
+    if name in _UI_TEXT_TMPRO_NAMES and ns in {"", "TMPro"}:
+        return name
+    if name in _UI_TEXT_NGUI_NAMES and ns in {"", "Elements", "NGUI"}:
+        return name
+    return None
+
+
+def extract_ui_component_texts(
+    component_type: str,
+    tree: Mapping[str, Any],
+    *,
+    max_text_length: int = MAX_UITEXT_TEXT_LENGTH,
+) -> UiComponentTextResult:
+    """Pure read-only extraction of text fields from an explicitly supported UI component."""
+    text_limit = max(1, int(max_text_length))
+    extracted: list[tuple[str, str]] = []
+    oversized = 0
+    reasons: set[str] = set()
+
+    def _record(field_path: str, raw_val: Any) -> bool:
+        nonlocal oversized
+        if not isinstance(raw_val, str) or not raw_val:
+            return True
+        if len(raw_val) > text_limit:
+            oversized += 1
+            reasons.add("max_uitext_length")
+            return True
+        if len(extracted) >= MAX_UITEXT_RECORDS:
+            reasons.add("max_uitext_records")
+            return False
+        extracted.append((field_path, raw_val))
+        return True
+
+    if component_type == "UnityEngine.UI.Dropdown":
+        options_root = tree.get("m_Options")
+        option_list: Any = None
+        prefix = "m_Options.m_Options"
+        if isinstance(options_root, Mapping):
+            option_list = options_root.get("m_Options")
+            if option_list is None:
+                option_list = options_root.get("options")
+                prefix = "m_Options.options"
+        elif isinstance(options_root, Sequence) and not isinstance(
+            options_root, (str, bytes, bytearray, memoryview)
+        ):
+            option_list = options_root
+            prefix = "m_Options"
+        if isinstance(option_list, Sequence) and not isinstance(
+            option_list, (str, bytes, bytearray, memoryview)
+        ):
+            for idx, item in enumerate(option_list):
+                if len(extracted) >= MAX_UITEXT_RECORDS:
+                    reasons.add("max_uitext_records")
+                    break
+                if not isinstance(item, Mapping):
+                    continue
+                if "m_Text" in item:
+                    if not _record(f"{prefix}[{idx}].m_Text", item.get("m_Text")):
+                        break
+                elif "text" in item:
+                    if not _record(f"{prefix}[{idx}].text", item.get("text")):
+                        break
+    else:
+        for field_name in _UI_TEXT_FIELD_CANDIDATES.get(component_type, ()):
+            if field_name in tree:
+                if not _record(field_name, tree.get(field_name)):
+                    break
+
+    return UiComponentTextResult(
+        fields=tuple(extracted),
+        oversized_text_count=oversized,
+        truncated=bool(reasons),
+        truncation_reasons=tuple(sorted(reasons)),
+    )
+
+
+def _sf_pptr_key(pptr: Any, sf_name: str) -> tuple[str, int] | None:
+    """Resolve a same-SerializedFile PPtr strictly within ``sf_name``."""
+    if pptr is None:
+        return None
+    file_id = _safe_int(
+        _mapping_or_attr(pptr, "m_FileID", _mapping_or_attr(pptr, "file_id", 0)),
+        -1,
+    )
+    path_id = _safe_int(
+        _mapping_or_attr(pptr, "m_PathID", _mapping_or_attr(pptr, "path_id", 0)),
+        0,
+    )
+    if file_id != 0 or path_id == 0:
+        return None
+    return (sf_name, path_id)
+
+
+def _sanitize_hierarchy_segment(name: str, path_id: int) -> str:
+    cleaned = str(name or "").replace("/", "_").replace("\x00", "").strip()
+    return cleaned or f"GameObject_{path_id}"
+
+
+class UnityHierarchyResolver:
+    """Lazy, cycle-safe, SerializedFile-scoped GameObject/Transform hierarchy resolver."""
+
+    def __init__(self, objects: Sequence[Any] | None = None) -> None:
+        self._gameobjects: dict[tuple[str, int], Any] = {}
+        self._transforms: dict[tuple[str, int], Any] = {}
+        self._go_cache: dict[tuple[str, int], _GameObjectHierarchyNode | None] = {}
+        self._tf_cache: dict[tuple[str, int], _TransformHierarchyNode | None] = {}
+        self._tf_by_go: dict[tuple[str, int], tuple[str, int]] = {}
+        self._tf_index_built = False
+        if objects is not None:
+            for obj in objects:
+                self.register_object(obj)
+
+    def register_object(self, obj: Any) -> None:
+        obj_type = str(getattr(getattr(obj, "type", None), "name", "") or "")
+        if obj_type not in {"GameObject", "Transform", "RectTransform"}:
+            return
+        sf_name = _object_sf_name(obj)
+        path_id = _object_path_id(obj)
+        if not path_id:
+            return
+        key = (sf_name, path_id)
+        if obj_type == "GameObject":
+            self._gameobjects[key] = obj
+        else:
+            self._transforms[key] = obj
+
+    def clear(self) -> None:
+        """Release cached UnityPy object references and index maps."""
+        self._gameobjects.clear()
+        self._transforms.clear()
+        self._go_cache.clear()
+        self._tf_cache.clear()
+        self._tf_by_go.clear()
+        self._tf_index_built = False
+
+    def _read_transform(self, tf_key: tuple[str, int]) -> _TransformHierarchyNode | None:
+        if tf_key in self._tf_cache:
+            return self._tf_cache[tf_key]
+        tf_obj = self._transforms.get(tf_key)
+        if tf_obj is None:
+            self._tf_cache[tf_key] = None
+            return None
+        sf_name = tf_key[0]
+        go_key: tuple[str, int] | None = None
+        father_key: tuple[str, int] | None = None
+        try:
+            data = tf_obj.read()
+            go_key = _sf_pptr_key(_mapping_or_attr(data, "m_GameObject", None), sf_name)
+            father_key = _sf_pptr_key(_mapping_or_attr(data, "m_Father", None), sf_name)
+        except Exception:
+            self._tf_cache[tf_key] = None
+            return None
+        node = _TransformHierarchyNode(gameobject_key=go_key, father_key=father_key)
+        self._tf_cache[tf_key] = node
+        if go_key is not None and go_key not in self._tf_by_go:
+            self._tf_by_go[go_key] = tf_key
+        return node
+
+    def _ensure_transform_index(self) -> None:
+        if self._tf_index_built:
+            return
+        self._tf_index_built = True
+        for tf_key in self._transforms:
+            self._read_transform(tf_key)
+
+    def _read_gameobject(self, go_key: tuple[str, int]) -> _GameObjectHierarchyNode | None:
+        if go_key in self._go_cache:
+            return self._go_cache[go_key]
+        go_obj = self._gameobjects.get(go_key)
+        if go_obj is None:
+            self._go_cache[go_key] = None
+            return None
+        sf_name = go_key[0]
+        container = _object_container(go_obj)
+        name = ""
+        tf_key: tuple[str, int] | None = None
+        try:
+            data = go_obj.read()
+            name = _bounded_str(_mapping_or_attr(data, "m_Name", ""), MAX_ATLAS_STRING_LENGTH).strip()
+            tf_pptr = _mapping_or_attr(data, "m_Transform", None)
+            if tf_pptr is not None:
+                candidate = _sf_pptr_key(tf_pptr, sf_name)
+                if candidate is not None and candidate in self._transforms:
+                    tf_key = candidate
+            if tf_key is None:
+                comps = _mapping_or_attr(data, "m_Component", None)
+                if isinstance(comps, Sequence) and not isinstance(comps, (str, bytes, bytearray, memoryview)):
+                    for entry in comps:
+                        comp_pptr = None
+                        if isinstance(entry, Sequence) and len(entry) == 2:
+                            comp_pptr = entry[1]
+                        elif isinstance(entry, Mapping):
+                            comp_pptr = entry.get("component")
+                        else:
+                            comp_pptr = getattr(entry, "component", entry)
+                        candidate = _sf_pptr_key(comp_pptr, sf_name)
+                        if candidate is not None and candidate in self._transforms:
+                            tf_key = candidate
+                            break
+        except Exception:
+            pass
+        if tf_key is None:
+            self._ensure_transform_index()
+            tf_key = self._tf_by_go.get(go_key)
+        node = _GameObjectHierarchyNode(name=name, container=container, transform_key=tf_key)
+        self._go_cache[go_key] = node
+        return node
+
+    def resolve_component_hierarchy(
+        self,
+        sf_name: str,
+        component_data: Any,
+        *,
+        max_depth: int = MAX_UITEXT_HIERARCHY_DEPTH,
+    ) -> HierarchyResolution:
+        go_pptr = _mapping_or_attr(component_data, "m_GameObject", None)
+        go_key = _sf_pptr_key(go_pptr, sf_name)
+        if go_key is None:
+            return HierarchyResolution(
+                path="",
+                root_name="",
+                root_key=None,
+                gameobject_path_id=None,
+                container=None,
+                cycle_detected=False,
+                depth_truncated=False,
+            )
+
+        depth_cap = max(1, int(max_depth))
+        visited_go: set[tuple[str, int]] = set()
+        visited_tf: set[tuple[str, int]] = set()
+        segments: list[str] = []
+        current_go: tuple[str, int] | None = go_key
+        root_key: tuple[str, int] = go_key
+        root_container: str | None = None
+        cycle_detected = False
+        depth_truncated = False
+
+        while current_go is not None:
+            if current_go in visited_go:
+                cycle_detected = True
+                break
+            visited_go.add(current_go)
+            go_node = self._read_gameobject(current_go)
+            if go_node is None:
+                if not segments:
+                    segments.append(f"GameObject_{current_go[1]}")
+                    root_key = current_go
+                break
+            if len(segments) >= depth_cap:
+                depth_truncated = True
+                break
+            root_key = current_go
+            if go_node.container:
+                root_container = go_node.container
+            segments.append(_sanitize_hierarchy_segment(go_node.name, current_go[1]))
+
+            tf_key = go_node.transform_key
+            if tf_key is None:
+                break
+            if tf_key in visited_tf:
+                cycle_detected = True
+                break
+            visited_tf.add(tf_key)
+            tf_node = self._read_transform(tf_key)
+            if tf_node is None or tf_node.father_key is None:
+                break
+            father_tf_key = tf_node.father_key
+            if father_tf_key in visited_tf:
+                cycle_detected = True
+                break
+            father_tf_node = self._read_transform(father_tf_key)
+            if father_tf_node is None or father_tf_node.gameobject_key is None:
+                break
+            if father_tf_node.gameobject_key in visited_go:
+                cycle_detected = True
+                break
+            current_go = father_tf_node.gameobject_key
+
+        segments.reverse()
+        full_path = "/".join(segments)
+        root_name = segments[0] if segments else ""
+        return HierarchyResolution(
+            path=full_path,
+            root_name=root_name,
+            root_key=root_key,
+            gameobject_path_id=go_key[1],
+            container=root_container,
+            cycle_detected=cycle_detected,
+            depth_truncated=depth_truncated,
+        )
 
 
 def _matches_consttext_data_array(data_array: Any) -> bool:
@@ -1155,6 +1544,7 @@ def extract_monobehaviour_structures(
     monobehaviours: list[tuple[int, Any]] = []
     raw_objects: dict[tuple[str, int], Any] = {}
     texture_objects: list[Any] = []
+    hierarchy_resolver = UnityHierarchyResolver()
 
     inspected = 0
     for obj in objects:
@@ -1179,6 +1569,8 @@ def extract_monobehaviour_structures(
             monobehaviours.append((inspected, obj))
         elif obj_type == "Texture2D":
             texture_objects.append(obj)
+        elif obj_type in {"GameObject", "Transform", "RectTransform"}:
+            hierarchy_resolver.register_object(obj)
 
     if not monobehaviours:
         return 0, 0, errors
@@ -1207,6 +1599,12 @@ def extract_monobehaviour_structures(
     seen_skipped_atlases: set[tuple[str, str]] = set()
     emitted_paths_in_bundle: set[str] = set()
     pending_outputs: list[_PendingMonoBehaviourOutput] = []
+    uitext_groups: dict[tuple[str, int, str, int, int], dict[str, Any]] = {}
+    bundle_uitext_record_cap = max(1, int(MAX_UITEXT_BUNDLE_RECORDS))
+    bundle_uitext_byte_cap = max(1, int(MAX_UITEXT_BUNDLE_TEXT_BYTES))
+    total_uitext_records = 0
+    total_uitext_text_bytes = 0
+    uitext_budget_exhausted = False
 
     for obj_index, obj in monobehaviours:
         if cancel_event is not None and cancel_event.is_set():
@@ -1216,7 +1614,7 @@ def extract_monobehaviour_structures(
         sf_or_idx = f"{sf_name}:{obj_index}" if sf_name else str(obj_index)
 
         try:
-            data = obj.read(check_read=False)
+            data = read_monobehaviour_header_safe(obj)
         except Exception as exc:
             veto_cleanup()
             _emit_log(
@@ -1234,37 +1632,78 @@ def extract_monobehaviour_structures(
             script_namespace == "Elements"
             and script_name == "ConstTextScriptableObject"
         )
-        if not is_uiatlas and not is_subtitle and not is_consttext:
-            continue
-
-        if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
-            skipped += 1
-            continue
-        if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
-            skipped += 1
-            continue
-        if is_consttext and not _is_consttext_enabled(settings, content_profile):
-            skipped += 1
-            continue
-
-        if not has_game_specific_typetree(
-            obj,
-            env,
-            script_name=script_name,
-            script_namespace=script_namespace,
-            script_assembly=script_assembly,
+        uitext_component_type = classify_ui_text_component(script_name, script_namespace)
+        if (
+            not is_uiatlas
+            and not is_subtitle
+            and not is_consttext
+            and uitext_component_type is None
         ):
-            veto_cleanup()
-            _emit_log(
-                on_log,
-                "warn",
-                f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
-                "skipping structured export cleanly.",
-            )
             continue
+
+        if uitext_component_type is not None:
+            has_ui_tree = has_game_specific_typetree(
+                obj,
+                env,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
+            )
+            if not has_ui_tree:
+                if getattr(env, "typetree_generator", None) is None:
+                    # Default mode (typetree_path=""): preserve v1.0.120 parity by
+                    # skipping stripped UI text components silently.
+                    continue
+                if not _is_uitext_enabled(settings, content_profile):
+                    skipped += 1
+                    continue
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                    "skipping structured export cleanly.",
+                )
+                continue
+            if not _is_uitext_enabled(settings, content_profile):
+                skipped += 1
+                continue
+        else:
+            if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_consttext and not _is_consttext_enabled(settings, content_profile):
+                skipped += 1
+                continue
+
+            if not has_game_specific_typetree(
+                obj,
+                env,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
+            ):
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                    "skipping structured export cleanly.",
+                )
+                continue
 
         try:
-            tree = _read_typetree_safe(obj)
+            tree = read_monobehaviour_typetree_checked(
+                obj,
+                env,
+                base_data=data,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
+            )
         except Exception as exc:
             veto_cleanup()
             _emit_log(
@@ -1441,6 +1880,185 @@ def extract_monobehaviour_structures(
                     payload=payload,
                 )
             )
+            continue
+
+        if uitext_component_type is not None:
+            ui_res = extract_ui_component_texts(uitext_component_type, tree)
+            if not ui_res.fields and not ui_res.truncated:
+                continue
+            if uitext_budget_exhausted:
+                veto_cleanup()
+                continue
+            hierarchy = hierarchy_resolver.resolve_component_hierarchy(sf_name, data)
+            if hierarchy.cycle_detected or hierarchy.depth_truncated or ui_res.truncated:
+                veto_cleanup()
+            if hierarchy.root_key is not None:
+                group_key = (
+                    sf_name,
+                    0,
+                    hierarchy.root_key[0],
+                    int(hierarchy.root_key[1]),
+                    0,
+                )
+                root_tag = str(hierarchy.root_key[1])
+            else:
+                group_key = (
+                    sf_name,
+                    1,
+                    sf_name,
+                    int(path_id),
+                    int(obj_index),
+                )
+                root_tag = f"unattached_{path_id}_{obj_index}"
+
+            group = uitext_groups.get(group_key)
+            if group is None:
+                root_name = (
+                    hierarchy.root_name
+                    or _bounded_str(
+                        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+                        MAX_ATLAS_STRING_LENGTH,
+                    ).strip()
+                    or sanitize_bundle_stem(bundle_name)
+                )
+                group = {
+                    "sf_name": sf_name,
+                    "root_name": root_name,
+                    "root_tag": root_tag,
+                    "container": mb_container or hierarchy.container,
+                    "sf_or_idx": sf_or_idx,
+                    "cycles": 0,
+                    "depth_truncated": 0,
+                    "oversized": 0,
+                    "truncated": False,
+                    "truncation_reasons": set(),
+                    "records": [],
+                }
+                uitext_groups[group_key] = group
+            elif not group["container"] and (mb_container or hierarchy.container):
+                group["container"] = mb_container or hierarchy.container
+            if hierarchy.cycle_detected:
+                group["cycles"] += 1
+            if hierarchy.depth_truncated:
+                group["depth_truncated"] += 1
+            if hierarchy.cycle_detected or hierarchy.depth_truncated:
+                group["truncated"] = True
+                group["truncation_reasons"].add("uitext_hierarchy_bounded")
+            if ui_res.oversized_text_count:
+                group["oversized"] += ui_res.oversized_text_count
+            if ui_res.truncated:
+                group["truncated"] = True
+                if ui_res.truncation_reasons:
+                    group["truncation_reasons"].update(ui_res.truncation_reasons)
+                else:
+                    group["truncation_reasons"].add("max_uitext_length")
+
+            effective_path = (
+                hierarchy.path
+                or _bounded_str(
+                    tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+                    MAX_ATLAS_STRING_LENGTH,
+                ).strip()
+                or f"MonoBehaviour_{path_id}"
+            )
+            for field_path, text_val in ui_res.fields:
+                if (
+                    len(group["records"]) >= MAX_UITEXT_RECORDS
+                    or total_uitext_records >= bundle_uitext_record_cap
+                ):
+                    group["truncated"] = True
+                    group["truncation_reasons"].add("max_uitext_records")
+                    veto_cleanup()
+                    if total_uitext_records >= bundle_uitext_record_cap and not uitext_budget_exhausted:
+                        uitext_budget_exhausted = True
+                        _emit_log(
+                            on_log,
+                            "warn",
+                            f"{bundle_name}: Bundle UI text record budget ({bundle_uitext_record_cap}) "
+                            "reached; remaining UI records were truncated.",
+                        )
+                    break
+                text_bytes = len(text_val.encode("utf-8", errors="replace"))
+                if total_uitext_text_bytes + text_bytes > bundle_uitext_byte_cap:
+                    group["truncated"] = True
+                    group["truncation_reasons"].add("max_uitext_bundle_text_bytes")
+                    veto_cleanup()
+                    if not uitext_budget_exhausted:
+                        uitext_budget_exhausted = True
+                        _emit_log(
+                            on_log,
+                            "warn",
+                            f"{bundle_name}: Bundle UI text byte budget ({bundle_uitext_byte_cap}) "
+                            "reached; remaining UI records were truncated.",
+                        )
+                    break
+                identity = f"{sf_name}::{effective_path}#{path_id}.{field_path}"
+                group["records"].append(
+                    {
+                        "identity": identity,
+                        "serialized_file": sf_name,
+                        "path_id": path_id,
+                        "gameobject_path_id": hierarchy.gameobject_path_id,
+                        "hierarchy_path": effective_path,
+                        "hierarchy_truncated": hierarchy.depth_truncated,
+                        "hierarchy_cycle": hierarchy.cycle_detected,
+                        "component_type": uitext_component_type,
+                        "script_name": script_name,
+                        "script_namespace": script_namespace,
+                        "script_assembly": script_assembly,
+                        "field_path": field_path,
+                        "text": text_val,
+                    }
+                )
+                total_uitext_records += 1
+                total_uitext_text_bytes += text_bytes
+
+    for group_key, group in sorted(uitext_groups.items(), key=lambda item: item[0]):
+        sf_name_key = group_key[0]
+        records = list(group["records"])
+        if not records and not group["truncated"]:
+            continue
+        records.sort(
+            key=lambda rec: (
+                str(rec["hierarchy_path"]),
+                int(rec["path_id"]),
+                str(rec["field_path"]),
+            )
+        )
+        root_name = str(group["root_name"])
+        out_filename = f"{_sanitize_filename(root_name)}.uitext.json"
+        if regex is not None and not regex.search(out_filename):
+            continue
+        jp_count = sum(1 for rec in records if contains_japanese_text(str(rec["text"])))
+        root_tag = str(group["root_tag"])
+        payload = {
+            "schema_version": UITEXT_SCHEMA_VERSION,
+            "source_type": "Unity.UIText",
+            "name": root_name,
+            "source_bundle": bundle_name,
+            "serialized_file": sf_name_key,
+            "record_count": len(records),
+            "japanese_record_count": jp_count,
+            "hierarchy_cycles_detected": group["cycles"],
+            "hierarchy_depth_truncated": group["depth_truncated"],
+            "oversized_text_count": group["oversized"],
+            "truncated": bool(group["truncated"]),
+            "truncation_reasons": sorted(group["truncation_reasons"]),
+            "records": records,
+        }
+        pending_outputs.append(
+            _PendingMonoBehaviourOutput(
+                out_filename=out_filename,
+                container_for_path=group["container"],
+                source_identity=f"monobehaviour|{bundle_raw_path}|{sf_name_key}|{root_tag}|UIText",
+                sf_or_idx=str(group["sf_or_idx"]),
+                payload=payload,
+            )
+        )
+
+    hierarchy_resolver.clear()
+    uitext_groups.clear()
+    raw_objects.clear()
 
     if not pending_outputs:
         return extracted, skipped, errors
@@ -1553,16 +2171,27 @@ def extract_monobehaviour_structures(
 __all__ = [
     "CONSTTEXT_SCHEMA_VERSION",
     "ConstTextExtractionResult",
+    "HierarchyResolution",
     "MAX_ATLAS_SPRITES",
     "MAX_ATLAS_STRING_LENGTH",
     "MAX_CONSTTEXT_RECORDS",
     "MAX_CONSTTEXT_TEXT_LENGTH",
     "MAX_SUBTITLE_RECORDS",
     "MAX_SUBTITLE_TEXT_LENGTH",
+    "MAX_UITEXT_BUNDLE_RECORDS",
+    "MAX_UITEXT_BUNDLE_TEXT_BYTES",
+    "MAX_UITEXT_HIERARCHY_DEPTH",
+    "MAX_UITEXT_RECORDS",
+    "MAX_UITEXT_TEXT_LENGTH",
     "SUBTITLE_SCHEMA_VERSION",
     "SubtitleExtractionResult",
     "UIATLAS_SCHEMA_VERSION",
+    "UITEXT_SCHEMA_VERSION",
+    "UiComponentTextResult",
+    "UnityHierarchyResolver",
+    "classify_ui_text_component",
     "extract_consttext_records",
     "extract_monobehaviour_structures",
     "extract_subtitle_records",
+    "extract_ui_component_texts",
 ]

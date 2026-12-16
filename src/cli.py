@@ -827,6 +827,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Include non-Japanese decoded strings in --export-unity-text outputs",
     )
     parser.add_argument(
+        "--typetree-path",
+        metavar="PATH",
+        help=(
+            "Optional read-only TypeTree JSON file/folder or DummyDll folder/file "
+            "for stripped MonoBehaviour inspection/extraction"
+        ),
+    )
+    parser.add_argument(
         "--export-dir",
         metavar="PATH",
         help="Destination directory for --export-cdb-text or --export-unity-text outputs and coverage JSON",
@@ -943,6 +951,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
             overwrite=bool(getattr(args, "unity_overwrite", False)),
             max_objects=min(1_000_000, max(1, int(getattr(args, "max_objects", 100_000)))),
             report_json_path=getattr(args, "report_json", None),
+            typetree_path=getattr(args, "typetree_path", None),
         )
         print(format_unity_export_summary(report))
         return int(report.get("exit_code", 1))
@@ -1024,6 +1033,7 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
                 skip_signature=bool(getattr(args, "cdb_skip_signature", False)),
                 output_sqlite_path=getattr(args, "cdb_output", None),
                 overwrite=bool(getattr(args, "cdb_overwrite", False)),
+                typetree_path=getattr(args, "typetree_path", None),
             )
             print(format_parser_lab_summary(report))
             report_json = getattr(args, "report_json", None)
@@ -1104,6 +1114,8 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
         settings.asset_content_profile = args.content_profile
     if args.skip_unindexed_content_bundles:
         settings.skip_unindexed_content_bundles = True
+    if getattr(args, "typetree_path", None) is not None:
+        settings.typetree_path = args.typetree_path
 
     dm = Dataminer(version=settings.version, settings=settings)
 
@@ -1282,6 +1294,15 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--export-scope requires --export-cdb-text")
     if not has_export_unity and (args.unity_overwrite or args.include_non_japanese):
         parser.error("--unity-overwrite and --include-non-japanese require --export-unity-text")
+    if getattr(args, "typetree_path", None) and not (
+        args.validate_sample
+        or has_export_unity
+        or args.manifest is not None
+        or args.retry_failed
+    ):
+        parser.error(
+            "--typetree-path requires --validate-sample, --export-unity-text, --manifest, or --retry-failed"
+        )
     if (
         args.export_scope == "full_jp"
         and args.export_categories is not None

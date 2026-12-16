@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 
-INDEX_FORMAT_VERSION = 5
+INDEX_FORMAT_VERSION = 6
 VALID_SCAN_STATUSES = frozenset({"complete", "partial", "failed"})
 _BASE64_BYTES = frozenset(
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
@@ -351,10 +351,12 @@ class BundleContentIndex:
         *,
         manifest_content_md5: str = "",
         local_sha256: str = "",
+        typetree_fingerprint: str = "",
     ) -> str | None:
         normalized_path = str(raw_path).replace("\\", "/").casefold()
         normalized_md5 = str(manifest_content_md5 or "").strip().casefold()
         normalized_sha256 = str(local_sha256 or "").strip().casefold()
+        normalized_fp = str(typetree_fingerprint or "").strip()
         if normalized_md5:
             if len(normalized_md5) != 32 or any(
                 character not in "0123456789abcdef" for character in normalized_md5
@@ -370,11 +372,14 @@ class BundleContentIndex:
         else:
             # Pool tokens and file sizes are not byte-level content identity.
             return None
-        return (
+        key = (
             "sha:" + str(bundle_hash or "").casefold()
             + "|path:" + normalized_path
             + "|" + freshness
         )
+        if normalized_fp:
+            key += "|tt:" + normalized_fp
+        return key
 
     def _read_persisted_bundles(self) -> dict[str, dict[str, Any]]:
         """Read the latest usable on-disk snapshot, treating damage as a cache miss."""
@@ -408,12 +413,15 @@ class BundleContentIndex:
         *,
         manifest_content_md5: str = "",
         local_sha256: str = "",
+        typetree_fingerprint: str = "",
     ) -> BundleContentSummary | None:
+        normalized_fp = str(typetree_fingerprint or "").strip()
         key = self._key(
             bundle_hash,
             raw_path,
             manifest_content_md5=manifest_content_md5,
             local_sha256=local_sha256,
+            typetree_fingerprint=normalized_fp,
         )
         if key is None:
             return None
@@ -429,6 +437,8 @@ class BundleContentIndex:
             if not normalized_md5 and str(entry.get("local_sha256", "")).strip().casefold() != str(
                 local_sha256 or ""
             ).strip().casefold():
+                return None
+            if str(entry.get("typetree_fingerprint", "") or "").strip() != normalized_fp:
                 return None
             counts = entry["content"]
             raw_val = counts.get("scan_status")
@@ -462,13 +472,16 @@ class BundleContentIndex:
         *,
         manifest_content_md5: str = "",
         local_sha256: str = "",
+        typetree_fingerprint: str = "",
         persist: bool = True,
     ) -> None:
+        normalized_fp = str(typetree_fingerprint or "").strip()
         key = self._key(
             bundle_hash,
             raw_path,
             manifest_content_md5=manifest_content_md5,
             local_sha256=local_sha256,
+            typetree_fingerprint=normalized_fp,
         )
         if key is None:
             return
@@ -483,6 +496,7 @@ class BundleContentIndex:
             "name": bundle_name,
             "manifest_content_md5": str(manifest_content_md5 or "").strip().casefold(),
             "local_sha256": str(local_sha256 or "").strip().casefold(),
+            "typetree_fingerprint": normalized_fp,
             "scan_status": scan_status,
             "content": content_dict,
         }

@@ -13,7 +13,7 @@ from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 7
+INVENTORY_SCHEMA_VERSION = 8
 UNITY_TEXT_SCAN_VERSION = 3
 LEGACY_MIGRATION_BATCH_SIZE = 512
 MAX_INVENTORY_TEXT_FIELDS_PER_OBJECT = 100_000
@@ -183,7 +183,7 @@ class AssetInventory:
                     return
 
             # Run all schema creation, legacy table migrations, index creation,
-            # and PRAGMA user_version = 7 in a single atomic transaction.
+            # and PRAGMA user_version = 8 in a single atomic transaction.
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
@@ -204,6 +204,7 @@ class AssetInventory:
                     text_scan_version INTEGER NOT NULL DEFAULT 0,
                     text_scan_status TEXT NOT NULL DEFAULT 'complete',
                     text_bounds_profile TEXT NOT NULL DEFAULT 'preview',
+                    typetree_fingerprint TEXT NOT NULL DEFAULT '',
                     UNIQUE (truth_version, manifest_name, raw_path, pool_token)
                 )
                 """
@@ -275,6 +276,8 @@ class AssetInventory:
                 bundle_migrations.append(("add", "text_scan_status TEXT NOT NULL DEFAULT 'complete'"))
             if "text_bounds_profile" not in bundle_columns:
                 bundle_migrations.append(("add", "text_bounds_profile TEXT NOT NULL DEFAULT 'preview'"))
+            if "typetree_fingerprint" not in bundle_columns:
+                bundle_migrations.append(("add", "typetree_fingerprint TEXT NOT NULL DEFAULT ''"))
             for operation, declaration in bundle_migrations:
                 if operation == "rename_content_hash":
                     connection.execute(
@@ -602,6 +605,7 @@ class AssetInventory:
         expected_local_sha256: str | None = None,
         text_scan_status: str | None = None,
         text_bounds_profile: str = "preview",
+        typetree_fingerprint: str = "",
     ) -> int:
         """Atomically index a bundle with separate CDN and local-file provenance.
 
@@ -625,6 +629,7 @@ class AssetInventory:
         version = max(0, int(truth_version or 0))
         size = max(0, int(expected_size or 0))
         normalized_bounds_profile = str(text_bounds_profile or "preview").strip().casefold()
+        normalized_typetree_fp = str(typetree_fingerprint or "").strip()
         if normalized_bounds_profile not in VALID_TEXT_BOUNDS_PROFILES:
             raise ValueError(
                 f"Invalid text_bounds_profile {text_bounds_profile!r}; "
@@ -669,9 +674,10 @@ class AssetInventory:
                     truth_version, manifest_name, raw_path, original_name,
                     pool_token, manifest_content_md5, expected_size, actual_size,
                     local_md5, local_sha256, local_path, indexed_at,
-                    text_scan_version, text_scan_status, text_bounds_profile
+                    text_scan_version, text_scan_status, text_bounds_profile,
+                    typetree_fingerprint
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (truth_version, manifest_name, raw_path, pool_token)
                 DO UPDATE SET
                     original_name = excluded.original_name,
@@ -684,7 +690,8 @@ class AssetInventory:
                     indexed_at = excluded.indexed_at,
                     text_scan_version = excluded.text_scan_version,
                     text_scan_status = excluded.text_scan_status,
-                    text_bounds_profile = excluded.text_bounds_profile
+                    text_bounds_profile = excluded.text_bounds_profile,
+                    typetree_fingerprint = excluded.typetree_fingerprint
                 """,
                 (
                     version,
@@ -702,6 +709,7 @@ class AssetInventory:
                     UNITY_TEXT_SCAN_VERSION,
                     resolved_scan_status,
                     normalized_bounds_profile,
+                    normalized_typetree_fp,
                 ),
             )
             bundle_row = connection.execute(
@@ -823,6 +831,7 @@ class AssetInventory:
         manifest_content_md5: str = "",
         local_sha256: str | None = None,
         required_bounds_profile: str = "preview",
+        typetree_fingerprint: str = "",
     ) -> bool:
         """Return whether this CDN identity has a current, complete scan for the required bounds."""
         required_profile = str(required_bounds_profile or "preview").strip().casefold()
@@ -831,9 +840,10 @@ class AssetInventory:
                 f"Invalid required_bounds_profile {required_bounds_profile!r}; "
                 f"expected one of {sorted(VALID_TEXT_BOUNDS_PROFILES)}."
             )
+        expected_typetree_fp = str(typetree_fingerprint or "").strip()
         resolved_pool_token = pool_token if pool_token is not None else content_hash
         sql = """
-            SELECT text_scan_version, text_scan_status, text_bounds_profile FROM bundles
+            SELECT text_scan_version, text_scan_status, text_bounds_profile, typetree_fingerprint FROM bundles
             WHERE truth_version = ?
               AND manifest_name = ?
               AND raw_path = ?
@@ -869,6 +879,9 @@ class AssetInventory:
             return False
         bounds_profile = str(row["text_bounds_profile"] or "preview").strip().casefold()
         if required_profile == "corpus" and bounds_profile != "corpus":
+            return False
+        stored_typetree_fp = str(row["typetree_fingerprint"] or "").strip()
+        if stored_typetree_fp != expected_typetree_fp:
             return False
         return True
 

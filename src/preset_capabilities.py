@@ -232,6 +232,12 @@ def sanitize_settings_for_capability(
     if force_all_bundle_content or not profile.show_bundle_content_filter:
         updates["asset_content_profile"] = "all"
         updates["skip_unindexed_content_bundles"] = False
+    if profile.kind in {
+        PresetCapabilityKind.CDB,
+        PresetCapabilityKind.SOUND,
+        PresetCapabilityKind.MOVIE,
+    }:
+        updates["typetree_path"] = ""
 
     allowed = set(profile.allowed_conversion_fields)
     if not allowed or profile.kind == PresetCapabilityKind.DELTA:

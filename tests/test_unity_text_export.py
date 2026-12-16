@@ -341,7 +341,12 @@ class UnityTextBoundsAndTypeTreeTests(unittest.TestCase):
 
     def test_has_game_specific_typetree_rejects_generic_header_and_empty_assembly(self) -> None:
         env = SimpleNamespace(
-            typetree_generator=SimpleNamespace(get_nodes_up=lambda asm, name: [{"m_Name": "custom"}])
+            typetree_generator=SimpleNamespace(
+                get_nodes_up=lambda asm, name: [
+                    {"m_Name": "m_Script", "m_Level": 1},
+                    {"m_Name": "custom", "m_Level": 1},
+                ]
+            )
         )
         header_only = _make_fake_object(
             obj_type="MonoBehaviour",
@@ -425,7 +430,7 @@ class InventoryV7AndIndexV5Tests(unittest.TestCase):
             try:
                 user_ver = verify_conn.execute("PRAGMA user_version").fetchone()[0]
                 self.assertEqual(user_ver, INVENTORY_SCHEMA_VERSION)
-                self.assertEqual(user_ver, 7)
+                self.assertEqual(user_ver, 8)
                 b_cols = {r[1] for r in verify_conn.execute("PRAGMA table_info(bundles)")}
                 o_cols = {r[1] for r in verify_conn.execute("PRAGMA table_info(unity_objects)")}
                 self.assertTrue({"text_scan_status", "text_bounds_profile"}.issubset(b_cols))
@@ -518,7 +523,7 @@ class InventoryV7AndIndexV5Tests(unittest.TestCase):
             )
 
     def test_bundle_content_index_v5_partial_never_excludes(self) -> None:
-        self.assertEqual(INDEX_FORMAT_VERSION, 5)
+        self.assertEqual(INDEX_FORMAT_VERSION, 6)
         partial_summary = BundleContentSummary(image_assets=1, scan_status="partial")
         # Even though story_assets==0, partial summary MUST conservatively retain bundle
         self.assertTrue(partial_summary.matches(BundleContentProfile.STORY_ONLY.value))
