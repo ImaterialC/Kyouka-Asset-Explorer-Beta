@@ -206,6 +206,7 @@ def _preview_request_key(
         str(cdn_path_filter or "*").strip().casefold(),
         settings.asset_content_profile,
         settings.skip_unindexed_content_bundles,
+        str(getattr(settings, "typetree_path", "") or "").strip(),
         str(settings.resolve_output_dir()),
         settings.version,
         resolved_version,
@@ -1884,13 +1885,15 @@ class Dataminer:
             if content_profile != BundleContentProfile.ALL.value
             else None
         )
-        preview_tt_provider = load_typetree_provider(
-            getattr(active, "typetree_path", ""),
-            strict=False,
-        )
-        for warn in preview_tt_provider.warnings:
-            _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
-        preview_tt_fp = preview_tt_provider.typetree_fingerprint
+        preview_tt_fp = ""
+        if content_index is not None:
+            preview_tt_provider = load_typetree_provider(
+                getattr(active, "typetree_path", ""),
+                strict=False,
+            )
+            for warn in preview_tt_provider.warnings:
+                _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
+            preview_tt_fp = preview_tt_provider.typetree_fingerprint
         asset_inventory: AssetInventory | None = None
         if content_index is not None:
             try:
@@ -3370,11 +3373,6 @@ class Dataminer:
 
         content_filtering_active = content_profile != BundleContentProfile.ALL.value
         output_dir = settings.resolve_output_dir()
-        pipeline_tt_path = str(getattr(settings, "typetree_path", "") or "").strip()
-        pipeline_tt_provider = load_typetree_provider(pipeline_tt_path, strict=False)
-        for warn in pipeline_tt_provider.warnings:
-            _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
-        pipeline_tt_fp = pipeline_tt_provider.typetree_fingerprint
 
         content_index: BundleContentIndex | None = (
             BundleContentIndex(output_dir / ".kyouka_bundle_index.json")
@@ -3409,6 +3407,13 @@ class Dataminer:
         needs_stage2 = bool(
             bundles and (content_filtering_active or (index_asset_inventory and inventory is not None))
         )
+        pipeline_tt_fp = ""
+        if needs_stage2:
+            pipeline_tt_path = str(getattr(settings, "typetree_path", "") or "").strip()
+            pipeline_tt_provider = load_typetree_provider(pipeline_tt_path, strict=False)
+            for warn in pipeline_tt_provider.warnings:
+                _emit_log(callbacks, "warn", f"[TYPETREE] {warn}")
+            pipeline_tt_fp = pipeline_tt_provider.typetree_fingerprint
 
         cleanup = None
         if (

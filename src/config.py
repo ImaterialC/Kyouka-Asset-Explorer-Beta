@@ -16,6 +16,7 @@ from .bundle_content_index import BundleContentProfile
 
 _UNITYPY_CONFIG_LOCK = threading.Lock()
 _UNITYPY_CONFIGURED = False
+DEFAULT_FALLBACK_UNITY_VERSION = "6000.0.58f2"
 
 # Check package availability without importing heavy UnityPy C-extensions at startup.
 HAS_UNITYPY = importlib.util.find_spec("UnityPy") is not None
@@ -32,7 +33,7 @@ def configure_unitypy() -> bool:
         try:
             import UnityPy.config  # type: ignore[import]
 
-            UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.58f2"
+            UnityPy.config.FALLBACK_UNITY_VERSION = DEFAULT_FALLBACK_UNITY_VERSION
             warnings.filterwarnings("ignore", module="UnityPy")
             HAS_UNITYPY = True
         except ImportError:

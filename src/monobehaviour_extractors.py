@@ -50,6 +50,8 @@ MAX_ATLAS_SPRITES = 8192
 MAX_SUBTITLE_RECORDS = 10000
 MAX_CONSTTEXT_RECORDS = 100_000
 MAX_UITEXT_RECORDS = 100_000
+MAX_UITEXT_BUNDLE_RECORDS = MAX_UITEXT_RECORDS
+MAX_UITEXT_BUNDLE_TEXT_BYTES = 64 * 1024 * 1024
 MAX_UITEXT_HIERARCHY_DEPTH = 64
 MAX_ATLAS_STRING_LENGTH = 512
 MAX_SUBTITLE_TEXT_LENGTH = 20000
@@ -119,6 +121,7 @@ class UiComponentTextResult:
     fields: tuple[tuple[str, str], ...]
     oversized_text_count: int
     truncated: bool
+    truncation_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -600,17 +603,21 @@ def extract_ui_component_texts(
     text_limit = max(1, int(max_text_length))
     extracted: list[tuple[str, str]] = []
     oversized = 0
-    truncated = False
+    reasons: set[str] = set()
 
-    def _record(field_path: str, raw_val: Any) -> None:
-        nonlocal oversized, truncated
+    def _record(field_path: str, raw_val: Any) -> bool:
+        nonlocal oversized
         if not isinstance(raw_val, str) or not raw_val:
-            return
+            return True
         if len(raw_val) > text_limit:
             oversized += 1
-            truncated = True
-            return
+            reasons.add("max_uitext_length")
+            return True
+        if len(extracted) >= MAX_UITEXT_RECORDS:
+            reasons.add("max_uitext_records")
+            return False
         extracted.append((field_path, raw_val))
+        return True
 
     if component_type == "UnityEngine.UI.Dropdown":
         options_root = tree.get("m_Options")
@@ -631,23 +638,27 @@ def extract_ui_component_texts(
         ):
             for idx, item in enumerate(option_list):
                 if len(extracted) >= MAX_UITEXT_RECORDS:
-                    truncated = True
+                    reasons.add("max_uitext_records")
                     break
                 if not isinstance(item, Mapping):
                     continue
                 if "m_Text" in item:
-                    _record(f"{prefix}[{idx}].m_Text", item.get("m_Text"))
+                    if not _record(f"{prefix}[{idx}].m_Text", item.get("m_Text")):
+                        break
                 elif "text" in item:
-                    _record(f"{prefix}[{idx}].text", item.get("text"))
+                    if not _record(f"{prefix}[{idx}].text", item.get("text")):
+                        break
     else:
         for field_name in _UI_TEXT_FIELD_CANDIDATES.get(component_type, ()):
             if field_name in tree:
-                _record(field_name, tree.get(field_name))
+                if not _record(field_name, tree.get(field_name)):
+                    break
 
     return UiComponentTextResult(
         fields=tuple(extracted),
         oversized_text_count=oversized,
-        truncated=truncated,
+        truncated=bool(reasons),
+        truncation_reasons=tuple(sorted(reasons)),
     )
 
 
@@ -700,6 +711,15 @@ class UnityHierarchyResolver:
             self._gameobjects[key] = obj
         else:
             self._transforms[key] = obj
+
+    def clear(self) -> None:
+        """Release cached UnityPy object references and index maps."""
+        self._gameobjects.clear()
+        self._transforms.clear()
+        self._go_cache.clear()
+        self._tf_cache.clear()
+        self._tf_by_go.clear()
+        self._tf_index_built = False
 
     def _read_transform(self, tf_key: tuple[str, int]) -> _TransformHierarchyNode | None:
         if tf_key in self._tf_cache:
@@ -1579,7 +1599,12 @@ def extract_monobehaviour_structures(
     seen_skipped_atlases: set[tuple[str, str]] = set()
     emitted_paths_in_bundle: set[str] = set()
     pending_outputs: list[_PendingMonoBehaviourOutput] = []
-    uitext_groups: dict[tuple[str, tuple[str, int] | None], dict[str, Any]] = {}
+    uitext_groups: dict[tuple[str, int, str, int, int], dict[str, Any]] = {}
+    bundle_uitext_record_cap = max(1, int(MAX_UITEXT_BUNDLE_RECORDS))
+    bundle_uitext_byte_cap = max(1, int(MAX_UITEXT_BUNDLE_TEXT_BYTES))
+    total_uitext_records = 0
+    total_uitext_text_bytes = 0
+    uitext_budget_exhausted = False
 
     for obj_index, obj in monobehaviours:
         if cancel_event is not None and cancel_event.is_set():
@@ -1616,36 +1641,59 @@ def extract_monobehaviour_structures(
         ):
             continue
 
-        if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
-            skipped += 1
-            continue
-        if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
-            skipped += 1
-            continue
-        if is_consttext and not _is_consttext_enabled(settings, content_profile):
-            skipped += 1
-            continue
-        if uitext_component_type is not None and not _is_uitext_enabled(
-            settings, content_profile
-        ):
-            skipped += 1
-            continue
-
-        if not has_game_specific_typetree(
-            obj,
-            env,
-            script_name=script_name,
-            script_namespace=script_namespace,
-            script_assembly=script_assembly,
-        ):
-            veto_cleanup()
-            _emit_log(
-                on_log,
-                "warn",
-                f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
-                "skipping structured export cleanly.",
+        if uitext_component_type is not None:
+            has_ui_tree = has_game_specific_typetree(
+                obj,
+                env,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
             )
-            continue
+            if not has_ui_tree:
+                if getattr(env, "typetree_generator", None) is None:
+                    # Default mode (typetree_path=""): preserve v1.0.120 parity by
+                    # skipping stripped UI text components silently.
+                    continue
+                if not _is_uitext_enabled(settings, content_profile):
+                    skipped += 1
+                    continue
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                    "skipping structured export cleanly.",
+                )
+                continue
+            if not _is_uitext_enabled(settings, content_profile):
+                skipped += 1
+                continue
+        else:
+            if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_consttext and not _is_consttext_enabled(settings, content_profile):
+                skipped += 1
+                continue
+
+            if not has_game_specific_typetree(
+                obj,
+                env,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
+            ):
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                    "skipping structured export cleanly.",
+                )
+                continue
 
         try:
             tree = read_monobehaviour_typetree_checked(
@@ -1838,10 +1886,31 @@ def extract_monobehaviour_structures(
             ui_res = extract_ui_component_texts(uitext_component_type, tree)
             if not ui_res.fields and not ui_res.truncated:
                 continue
+            if uitext_budget_exhausted:
+                veto_cleanup()
+                continue
             hierarchy = hierarchy_resolver.resolve_component_hierarchy(sf_name, data)
             if hierarchy.cycle_detected or hierarchy.depth_truncated or ui_res.truncated:
                 veto_cleanup()
-            group_key = (sf_name, hierarchy.root_key)
+            if hierarchy.root_key is not None:
+                group_key = (
+                    sf_name,
+                    0,
+                    hierarchy.root_key[0],
+                    int(hierarchy.root_key[1]),
+                    0,
+                )
+                root_tag = str(hierarchy.root_key[1])
+            else:
+                group_key = (
+                    sf_name,
+                    1,
+                    sf_name,
+                    int(path_id),
+                    int(obj_index),
+                )
+                root_tag = f"unattached_{path_id}_{obj_index}"
+
             group = uitext_groups.get(group_key)
             if group is None:
                 root_name = (
@@ -1855,12 +1924,14 @@ def extract_monobehaviour_structures(
                 group = {
                     "sf_name": sf_name,
                     "root_name": root_name,
+                    "root_tag": root_tag,
                     "container": mb_container or hierarchy.container,
                     "sf_or_idx": sf_or_idx,
                     "cycles": 0,
                     "depth_truncated": 0,
                     "oversized": 0,
                     "truncated": False,
+                    "truncation_reasons": set(),
                     "records": [],
                 }
                 uitext_groups[group_key] = group
@@ -1870,10 +1941,17 @@ def extract_monobehaviour_structures(
                 group["cycles"] += 1
             if hierarchy.depth_truncated:
                 group["depth_truncated"] += 1
+            if hierarchy.cycle_detected or hierarchy.depth_truncated:
+                group["truncated"] = True
+                group["truncation_reasons"].add("uitext_hierarchy_bounded")
             if ui_res.oversized_text_count:
                 group["oversized"] += ui_res.oversized_text_count
             if ui_res.truncated:
                 group["truncated"] = True
+                if ui_res.truncation_reasons:
+                    group["truncation_reasons"].update(ui_res.truncation_reasons)
+                else:
+                    group["truncation_reasons"].add("max_uitext_length")
 
             effective_path = (
                 hierarchy.path
@@ -1884,9 +1962,35 @@ def extract_monobehaviour_structures(
                 or f"MonoBehaviour_{path_id}"
             )
             for field_path, text_val in ui_res.fields:
-                if len(group["records"]) >= MAX_UITEXT_RECORDS:
+                if (
+                    len(group["records"]) >= MAX_UITEXT_RECORDS
+                    or total_uitext_records >= bundle_uitext_record_cap
+                ):
                     group["truncated"] = True
+                    group["truncation_reasons"].add("max_uitext_records")
                     veto_cleanup()
+                    if total_uitext_records >= bundle_uitext_record_cap and not uitext_budget_exhausted:
+                        uitext_budget_exhausted = True
+                        _emit_log(
+                            on_log,
+                            "warn",
+                            f"{bundle_name}: Bundle UI text record budget ({bundle_uitext_record_cap}) "
+                            "reached; remaining UI records were truncated.",
+                        )
+                    break
+                text_bytes = len(text_val.encode("utf-8", errors="replace"))
+                if total_uitext_text_bytes + text_bytes > bundle_uitext_byte_cap:
+                    group["truncated"] = True
+                    group["truncation_reasons"].add("max_uitext_bundle_text_bytes")
+                    veto_cleanup()
+                    if not uitext_budget_exhausted:
+                        uitext_budget_exhausted = True
+                        _emit_log(
+                            on_log,
+                            "warn",
+                            f"{bundle_name}: Bundle UI text byte budget ({bundle_uitext_byte_cap}) "
+                            "reached; remaining UI records were truncated.",
+                        )
                     break
                 identity = f"{sf_name}::{effective_path}#{path_id}.{field_path}"
                 group["records"].append(
@@ -1906,11 +2010,11 @@ def extract_monobehaviour_structures(
                         "text": text_val,
                     }
                 )
+                total_uitext_records += 1
+                total_uitext_text_bytes += text_bytes
 
-    for (sf_name_key, root_key), group in sorted(
-        uitext_groups.items(),
-        key=lambda item: (item[0][0], item[0][1][1] if item[0][1] is not None else -1),
-    ):
+    for group_key, group in sorted(uitext_groups.items(), key=lambda item: item[0]):
+        sf_name_key = group_key[0]
         records = list(group["records"])
         if not records and not group["truncated"]:
             continue
@@ -1926,7 +2030,7 @@ def extract_monobehaviour_structures(
         if regex is not None and not regex.search(out_filename):
             continue
         jp_count = sum(1 for rec in records if contains_japanese_text(str(rec["text"])))
-        root_tag = str(root_key[1]) if root_key is not None else "unattached"
+        root_tag = str(group["root_tag"])
         payload = {
             "schema_version": UITEXT_SCHEMA_VERSION,
             "source_type": "Unity.UIText",
@@ -1939,6 +2043,7 @@ def extract_monobehaviour_structures(
             "hierarchy_depth_truncated": group["depth_truncated"],
             "oversized_text_count": group["oversized"],
             "truncated": bool(group["truncated"]),
+            "truncation_reasons": sorted(group["truncation_reasons"]),
             "records": records,
         }
         pending_outputs.append(
@@ -1950,6 +2055,10 @@ def extract_monobehaviour_structures(
                 payload=payload,
             )
         )
+
+    hierarchy_resolver.clear()
+    uitext_groups.clear()
+    raw_objects.clear()
 
     if not pending_outputs:
         return extracted, skipped, errors
@@ -2069,6 +2178,8 @@ __all__ = [
     "MAX_CONSTTEXT_TEXT_LENGTH",
     "MAX_SUBTITLE_RECORDS",
     "MAX_SUBTITLE_TEXT_LENGTH",
+    "MAX_UITEXT_BUNDLE_RECORDS",
+    "MAX_UITEXT_BUNDLE_TEXT_BYTES",
     "MAX_UITEXT_HIERARCHY_DEPTH",
     "MAX_UITEXT_RECORDS",
     "MAX_UITEXT_TEXT_LENGTH",

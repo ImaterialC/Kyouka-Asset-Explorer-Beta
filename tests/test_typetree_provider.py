@@ -1,10 +1,12 @@
 """Fast synthetic unit tests for opt-in TypeTree provider, migrations, CLI, worker, and Settings UI."""
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import tkinter as tk
 import unittest
@@ -28,14 +30,23 @@ from src.bundle_content_index import (
 from src.cli import _build_arg_parser, main as cli_main
 from src.config import RuntimeSettings
 from src.dataminer import (
+    DatamineCallbacks,
+    Dataminer,
     _StreamingStagePool,
     _inspect_bundle_content_worker,
 )
 from src.gui import KyoukaAssetExplorerApp
+from src.preset_capabilities import (
+    PresetCapabilityKind,
+    capability_profile_for_kind,
+    sanitize_settings_for_capability,
+)
 from src.typetree_provider import (
     DISABLED_TYPETREE_PROVIDER,
     TypeTreeProviderError,
+    clear_typetree_caches,
     load_typetree_provider,
+    preflight_typetree_path,
 )
 from src.unity_text import (
     TypeTreeAlignmentError,
@@ -265,6 +276,113 @@ class TypeTreeProviderTests(unittest.TestCase):
                 self.assertEqual(loaded_bytes, [b"DLL-A", b"DLL-B"])
                 self.assertIsNone(gen.get_nodes_up("", "Ns.Cls"))
                 self.assertIsNotNone(gen.get_nodes_up("A.dll", "Ns.Cls"))
+
+    def test_dummydll_digest_mutation_rejection_per_dll_isolation_case_lookup_and_reuse(self) -> None:
+        clear_typetree_caches()
+        with tempfile.TemporaryDirectory() as td:
+            dll_dir = Path(td) / "DummyDll"
+            dll_dir.mkdir()
+            dll_a = dll_dir / "Assembly-CSharp.dll"
+            dll_b = dll_dir / "Corrupt.dll"
+            dll_a.write_bytes(b"DLL-GOOD-A")
+            dll_b.write_bytes(b"DLL-CORRUPT-B")
+
+            load_calls: list[bytes] = []
+            init_count = 0
+
+            class SelectiveGenerator:
+                def __init__(self, unity_version: str) -> None:
+                    nonlocal init_count
+                    init_count += 1
+                    self.unity_version = unity_version
+                    self.queried_assemblies: list[str] = []
+
+                def load_dll(self, raw: bytes) -> None:
+                    load_calls.append(raw)
+                    if raw == b"DLL-CORRUPT-B":
+                        raise RuntimeError("corrupt PE header")
+
+                def get_nodes_up(self, assembly: str, fullname: str):
+                    self.queried_assemblies.append(assembly)
+                    # Case-sensitive exact assembly name (no .dll suffix or lowercase)
+                    if assembly == "Assembly-CSharp" and fullname == "Elements.Label":
+                        return _sample_nodes("mText")
+                    return None
+
+            caps = {
+                "unitypy_installed": True,
+                "unitypy_version": "1.25.0",
+                "fallback_unity_version": "6000.0.58f2",
+                "has_env_typetree_generator": True,
+                "has_typetree_generator_cls": True,
+                "has_get_nodes_up": True,
+                "has_load_dll": True,
+                "has_typetree_node_from_list": True,
+                "has_typetree_generator_api": True,
+            }
+            with (
+                patch.object(ttp, "_detect_unitypy_capabilities", return_value=caps),
+                patch(
+                    "UnityPy.helpers.TypeTreeGenerator.TypeTreeGenerator",
+                    SelectiveGenerator,
+                ),
+            ):
+                prov = load_typetree_provider(dll_dir, strict=False)
+                self.assertEqual(prov.status, "ready")
+
+                # 1) Generator reuse across bundles + per-DLL failure isolation + case-preserving lookup
+                env1 = SimpleNamespace(assets=[SimpleNamespace(unity_version="2022.3.10f1")])
+                env2 = SimpleNamespace(assets=[SimpleNamespace(unity_version="2022.3.10f1")])
+                warnings1: list[str] = []
+                gen1 = prov.attach_to_environment(env1, warnings_out=warnings1)
+                gen2 = prov.attach_to_environment(env2)
+                self.assertIsNotNone(gen1)
+                self.assertIs(gen1, gen2)
+                self.assertEqual(init_count, 1)
+                self.assertEqual(len(load_calls), 2)
+                self.assertTrue(any("Corrupt.dll" in w for w in warnings1))
+
+                assert gen1 is not None
+                self.assertIsNotNone(gen1.get_nodes_up("Assembly-CSharp.dll", "Elements.Label"))
+                self.assertIsNone(gen1.get_nodes_up("assembly-csharp.dll", "Elements.Label"))
+
+                # 2) Digest-mutation rejection on reopen in create_generator()
+                dll_a.write_bytes(b"DLL-MUTATED-AFTER-FINGERPRINT")
+                with self.assertRaises(TypeTreeProviderError):
+                    prov.create_generator("2022.3.10f1")
+
+    def test_preflight_typetree_path_does_zero_reads_and_zero_unitypy_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            json_file = root / "types.json"
+            json_file.write_text("NOT_EVEN_READ_BY_PREFLIGHT", encoding="utf-8")
+            dll_dir = root / "DummyDll"
+            dll_dir.mkdir()
+            (dll_dir / "A.dll").write_bytes(b"MZ")
+
+            saved_unitypy = sys.modules.pop("UnityPy", None)
+            try:
+                with (
+                    patch("pathlib.Path.open", side_effect=AssertionError("preflight must not open files")),
+                    patch("os.open", side_effect=AssertionError("preflight must not os.open files")),
+                    patch.object(
+                        importlib.util,
+                        "find_spec",
+                        side_effect=lambda name: object() if name in {"UnityPy", "TypeTreeGeneratorAPI"} else None,
+                    ),
+                ):
+                    res_json = preflight_typetree_path(json_file)
+                    self.assertEqual(res_json.mode, "json")
+                    self.assertEqual(res_json.status, "ready")
+
+                    res_dll = preflight_typetree_path(dll_dir)
+                    self.assertEqual(res_dll.mode, "dummydll")
+                    self.assertEqual(res_dll.status, "ready")
+
+                    self.assertNotIn("UnityPy", sys.modules)
+            finally:
+                if saved_unitypy is not None:
+                    sys.modules["UnityPy"] = saved_unitypy
 
 
 class UnityTextAlignmentAndNodeCheckTests(unittest.TestCase):
@@ -601,6 +719,140 @@ class ConfigWorkerCliAndSettingsUiTests(unittest.TestCase):
         with patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
             cli_main(["--explain", "storydata_1001", "--typetree-path", "tt.json"])
 
+    def test_settings_save_clear_reset_and_explorer_preservation_headless(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root_dir = Path(td)
+            json_tt = root_dir / "types.json"
+            json_tt.write_text(
+                json.dumps(
+                    {
+                        "assembly": "Assembly-CSharp.dll",
+                        "fullname": "Elements.CustomUILabel",
+                        "nodes": _sample_nodes("mText"),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg_file = root_dir / "kyouka_config.json"
+
+            class FakeVar:
+                def __init__(self, value: object) -> None:
+                    self._value = value
+
+                def get(self) -> object:
+                    return self._value
+
+                def set(self, value: object) -> None:
+                    self._value = value
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.settings = RuntimeSettings(output_dir=str(root_dir))
+            app._auto_detected_codec_paths = {}
+            app._dm_lock = __import__("threading").Lock()
+            app._dm = None
+            app._startup_truth_version = None
+            app._append_log = Mock()
+            app._clear_raw_consent = Mock()
+            app._sync_truth_version_label = Mock()
+            app._invalidate_download_preview = Mock()
+            app._render_download_workspace = Mock()
+            app._invalidate_explorer_alias_cache = Mock()
+            app._refresh_tool_badges = Mock()
+            app._refresh_master_db_status = Mock()
+            app._sync_settings_to_widgets = Mock()
+            app._explorer_tab_widgets = SimpleNamespace(reset_tree=Mock())
+            app._last_preview = object()
+            app._last_preview_key = ("old",)
+
+            app.set_output_dir = FakeVar(str(root_dir))
+            app.set_vgm_path = FakeVar("")
+            app.set_usm_path = FakeVar("")
+            app.set_typetree_path = FakeVar(str(json_tt))
+            app.set_workers = FakeVar(4)
+            app.set_convert_workers = FakeVar(1)
+            app.set_conn_timeout = FakeVar(15)
+            app.set_read_timeout = FakeVar(45)
+            app.set_retries = FakeVar(4)
+            app.set_conv_timeout = FakeVar(180)
+            app.set_version = FakeVar("auto")
+            app.set_master_db_source = FakeVar("Official Direct CDN (0003.cdb)")
+            app.set_master_db_custom_url = FakeVar("")
+            app.set_mode = FakeVar("skip")
+            app.set_img_fmt = FakeVar(".png")
+            app.set_enable_conv = FakeVar(False)
+            app.set_conv_img = FakeVar(True)
+            app.set_conv_story = FakeVar(True)
+            app.set_conv_text = FakeVar(True)
+            app.set_conv_spine = FakeVar(False)
+            app.set_conv_audio = FakeVar(False)
+            app.set_conv_video = FakeVar(False)
+            app.set_minimize_to_tray_on_close = FakeVar(False)
+            app.set_bring_to_front_on_finish = FakeVar(False)
+
+            with (
+                patch("src.config.SETTINGS_PATH", cfg_file),
+                patch("src.gui.SETTINGS_PATH", cfg_file),
+                patch("src.gui.messagebox.showinfo"),
+                patch("src.gui.DatabaseUpdater.for_settings"),
+                patch("src.gui.preflight_typetree_path", wraps=preflight_typetree_path) as mock_preflight,
+            ):
+                KyoukaAssetExplorerApp._save_settings_from_tab(app)
+                mock_preflight.assert_called_once()
+                self.assertEqual(app.settings.typetree_path, str(json_tt))
+                self.assertEqual(RuntimeSettings.load(cfg_file).typetree_path, str(json_tt))
+                app._invalidate_download_preview.assert_called_once()
+                app._render_download_workspace.assert_called_once()
+                # Changing typetree_path must NOT wipe the loaded CDN Explorer tree.
+                app._explorer_tab_widgets.reset_tree.assert_not_called()
+
+                # Reset to Defaults clears typetree_path and invalidates preview without wiping Explorer when output_dir/version unchanged.
+                app._invalidate_download_preview.reset_mock()
+                app._render_download_workspace.reset_mock()
+                app.settings = RuntimeSettings(output_dir=str(RuntimeSettings().resolve_output_dir()), typetree_path=str(json_tt))
+                KyoukaAssetExplorerApp._reset_settings_to_default(app)
+                self.assertEqual(app.settings.typetree_path, "")
+                app._invalidate_download_preview.assert_called_once()
+                app._render_download_workspace.assert_called_once()
+                app._explorer_tab_widgets.reset_tree.assert_not_called()
+
+            # Capability sanitization clears typetree_path for CDB, SOUND, MOVIE.
+            for kind in (PresetCapabilityKind.CDB, PresetCapabilityKind.SOUND, PresetCapabilityKind.MOVIE):
+                sanitized = sanitize_settings_for_capability(
+                    RuntimeSettings(typetree_path=str(json_tt)),
+                    capability_profile_for_kind(kind),
+                )
+                self.assertEqual(sanitized.typetree_path, "")
+
+    def test_dataminer_lazy_provider_gating_skips_typetree_when_all_or_media_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root_dir = Path(td)
+            settings = RuntimeSettings(
+                output_dir=str(root_dir),
+                asset_content_profile="all",
+                typetree_path=str(root_dir / "types.json"),
+            )
+            dm = Dataminer(settings=settings, version=100)
+            with (
+                patch("src.dataminer.load_typetree_provider", side_effect=AssertionError("must stay lazy")) as mock_load,
+                patch.object(Dataminer, "get_manifests", return_value=[]),
+            ):
+                preview = dm.preview_targets(manifest_filter="manifest_assetmanifest", settings=settings)
+                self.assertEqual(preview.total_files, 0)
+                mock_load.assert_not_called()
+
+                summary = dm._run_pipeline(
+                    bundles=[],
+                    sounds=[],
+                    movies=[],
+                    file_filter="",
+                    literal=False,
+                    settings=settings,
+                    workers=1,
+                    callbacks=DatamineCallbacks(),
+                )
+                self.assertEqual(summary.total_targets, 0)
+                mock_load.assert_not_called()
+
     def test_settings_ui_typetree_row_tooltips_save_clear_and_980x680_scaling_2(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root_dir = Path(td)
@@ -617,7 +869,12 @@ class ConfigWorkerCliAndSettingsUiTests(unittest.TestCase):
             )
             cfg_file = root_dir / "kyouka_config.json"
 
-            root = tk.Tk()
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                self.skipTest(f"Tk unavailable on headless host: {exc}")
+                return
+            original_scaling = root.tk.call("tk", "scaling")
             try:
                 root.tk.call("tk", "scaling", 2.0)
                 root.geometry("980x680+9000+9000")
@@ -669,8 +926,9 @@ class ConfigWorkerCliAndSettingsUiTests(unittest.TestCase):
                     self.assertIn(widget, app._explicit_widget_tooltips)
                     self.assertTrue(app._explicit_widget_tooltips[widget])
                     self.assertIn(widget, app._settings_tab_widgets)
+                    self.assertNotIn("v1.0.120", app._explicit_widget_tooltips[widget])
 
-                # Fit check inside 980x680 at tk scaling 2.0
+                # Fit check inside 980x680 at tk scaling 2.0 (both typetree buttons and Save button)
                 clear_right = (
                     app.btn_clear_typetree.winfo_rootx()
                     - root.winfo_rootx()
@@ -681,8 +939,14 @@ class ConfigWorkerCliAndSettingsUiTests(unittest.TestCase):
                     - root.winfo_rooty()
                     + app.btn_clear_typetree.winfo_height()
                 )
+                save_bottom = (
+                    app.btn_save_settings.winfo_rooty()
+                    - root.winfo_rooty()
+                    + app.btn_save_settings.winfo_height()
+                )
                 self.assertLessEqual(clear_right, 980)
                 self.assertLessEqual(clear_bottom, 680)
+                self.assertLessEqual(save_bottom, 680)
 
                 with patch("src.gui.filedialog.askopenfilename", return_value=str(json_tt)):
                     KyoukaAssetExplorerApp._browse_typetree_file(app)
@@ -701,6 +965,10 @@ class ConfigWorkerCliAndSettingsUiTests(unittest.TestCase):
                 KyoukaAssetExplorerApp._clear_typetree_path(app)
                 self.assertEqual(app.set_typetree_path.get(), "")
             finally:
+                try:
+                    root.tk.call("tk", "scaling", original_scaling)
+                except tk.TclError:
+                    pass
                 root.destroy()
 
 

@@ -281,13 +281,14 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         env = unitypy.load(str(self.path))
         try:
             if typetree_path is not None and str(typetree_path).strip():
-                env_unity_ver = str(getattr(env, "version", "") or "")
-                provider = load_typetree_provider(
-                    typetree_path,
-                    unity_version=env_unity_ver,
-                    strict=False,
-                )
-                provider.attach_to_environment(env, unity_version=env_unity_ver)
+                try:
+                    provider = load_typetree_provider(
+                        typetree_path,
+                        strict=False,
+                    )
+                    provider.attach_to_environment(env)
+                except Exception:
+                    pass
             objects = env.objects
             try:
                 declared_object_count = len(objects)
@@ -726,16 +727,25 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                 else ""
             )
             if raw_tt_path:
-                env_unity_ver = str(getattr(env, "version", "") or "")
-                tt_provider = load_typetree_provider(
-                    raw_tt_path,
-                    unity_version=env_unity_ver,
-                    strict=False,
-                )
-                for warn in tt_provider.warnings:
+                try:
+                    tt_provider = load_typetree_provider(
+                        raw_tt_path,
+                        strict=False,
+                    )
+                    for warn in tt_provider.warnings:
+                        if on_log is not None:
+                            on_log("warn", warn)
+                    attach_warnings: list[str] = []
+                    tt_provider.attach_to_environment(env, warnings_out=attach_warnings)
+                    for warn in attach_warnings:
+                        if on_log is not None:
+                            on_log("warn", warn)
+                except Exception as tt_exc:
                     if on_log is not None:
-                        on_log("warn", warn)
-                tt_provider.attach_to_environment(env, unity_version=env_unity_ver)
+                        on_log(
+                            "warn",
+                            f"TypeTree provider error: {type(tt_exc).__name__}: {tt_exc}"[:300],
+                        )
             bundle_files = self._collect_bundle_files_from_env(env, on_log=on_log)
         except Exception as exc:
             if env is not None:

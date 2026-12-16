@@ -1301,7 +1301,7 @@ def main(argv: list[str] | None = None) -> None:
         or args.retry_failed
     ):
         parser.error(
-            "--typetree-path requires --validate-sample, --export-unity-text, or --manifest"
+            "--typetree-path requires --validate-sample, --export-unity-text, --manifest, or --retry-failed"
         )
     if (
         args.export_scope == "full_jp"

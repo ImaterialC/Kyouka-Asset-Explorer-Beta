@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import src.monobehaviour_extractors as mbe
 from src.config import RuntimeSettings
 from src.monobehaviour_extractors import (
     MAX_UITEXT_HIERARCHY_DEPTH,
@@ -334,6 +335,143 @@ class UiTextExtractionAndExportWiringTests(unittest.TestCase):
                     {"DialogRoot/OkBtn/Label", "DialogRoot/CancelBtn/Label"},
                 )
                 self.assertEqual(lab_report.japanese_text_field_count, 3)
+
+    def test_default_mode_stripped_uilabel_skips_silently_without_warnings_or_veto(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_root = Path(td)
+            bundle_path = out_root / "stripped_ui.unity3d"
+            bundle_path.write_bytes(b"fake-bundle")
+            stripped_label = _make_mb(
+                "CAB-UI",
+                201,
+                script_name="UILabel",
+                script_namespace="",
+                go_path_id=0,
+                tree={"m_Name": "Label", "mText": "\u306f\u3044"},
+                has_embedded_tree=False,
+            )
+            env = SimpleNamespace(objects=[stripped_label], typetree_generator=None)
+            settings = RuntimeSettings(
+                output_dir=str(out_root),
+                enable_convert=True,
+                convert_text=True,
+            )
+            logs: list[tuple[str, str]] = []
+            with patch("src.monobehaviour_extractors.veto_cleanup") as mock_veto:
+                extracted, skipped, errors = extract_monobehaviour_structures(
+                    env=env,
+                    bundle_name="stripped_ui.unity3d",
+                    bundle_path=bundle_path,
+                    bundle_raw_path="a/stripped_ui.unity3d",
+                    base_dir=out_root,
+                    settings=settings,
+                    on_log=lambda lvl, msg: logs.append((lvl, msg)),
+                )
+            self.assertEqual((extracted, skipped, errors), (0, 0, []))
+            self.assertEqual([item for item in logs if item[0] == "warn"], [])
+            mock_veto.assert_not_called()
+
+    def test_unattached_ui_components_stay_separate_and_negative_path_id_sorts_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_root = Path(td)
+            bundle_path = out_root / "unattached_ui.unity3d"
+            bundle_path.write_bytes(b"fake-bundle")
+            objs = [
+                _make_go("CAB-UI", 1, "AttachedRoot", 101),
+                _make_tf("CAB-UI", 101, 1, 0),
+                _make_mb(
+                    "CAB-UI",
+                    10,
+                    script_name="UILabel",
+                    go_path_id=1,
+                    tree={"m_Name": "AttachedLabel", "mText": "\u6dfb\u4ed8"},
+                ),
+                _make_mb(
+                    "CAB-UI",
+                    -1,
+                    script_name="UILabel",
+                    go_path_id=0,
+                    tree={"m_Name": "LooseAlpha", "mText": "\u5358\u4f53A"},
+                ),
+                _make_mb(
+                    "CAB-UI",
+                    20,
+                    script_name="UILabel",
+                    go_path_id=0,
+                    tree={"m_Name": "LooseBeta", "mText": "\u5358\u4f53B"},
+                ),
+            ]
+            env = SimpleNamespace(objects=objs)
+            settings = RuntimeSettings(
+                output_dir=str(out_root),
+                enable_convert=True,
+                convert_text=True,
+            )
+            extracted, skipped, errors = extract_monobehaviour_structures(
+                env=env,
+                bundle_name="unattached_ui.unity3d",
+                bundle_path=bundle_path,
+                bundle_raw_path="a/unattached_ui.unity3d",
+                base_dir=out_root,
+                settings=settings,
+            )
+            self.assertEqual((extracted, skipped, errors), (3, 0, []))
+            self.assertTrue((out_root / "AttachedRoot.uitext.json").is_file())
+            self.assertTrue((out_root / "LooseAlpha.uitext.json").is_file())
+            self.assertTrue((out_root / "LooseBeta.uitext.json").is_file())
+            alpha = json.loads((out_root / "LooseAlpha.uitext.json").read_text(encoding="utf-8"))
+            beta = json.loads((out_root / "LooseBeta.uitext.json").read_text(encoding="utf-8"))
+            self.assertEqual(alpha["record_count"], 1)
+            self.assertEqual(beta["record_count"], 1)
+
+    def test_bundle_ui_budget_propagates_truncated_and_veto_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_root = Path(td)
+            bundle_path = out_root / "budget_ui.unity3d"
+            bundle_path.write_bytes(b"fake-bundle")
+            objs = [
+                _make_go("CAB-UI", 1, "DialogRoot", 101),
+                _make_tf("CAB-UI", 101, 1, 0),
+                _make_mb(
+                    "CAB-UI",
+                    10,
+                    script_name="UILabel",
+                    go_path_id=1,
+                    tree={"m_Name": "L1", "mText": "\u3042\u3044\u3046"},
+                ),
+                _make_mb(
+                    "CAB-UI",
+                    11,
+                    script_name="UILabel",
+                    go_path_id=1,
+                    tree={"m_Name": "L2", "mText": "\u3048\u304a"},
+                ),
+            ]
+            env = SimpleNamespace(objects=objs)
+            settings = RuntimeSettings(
+                output_dir=str(out_root),
+                enable_convert=True,
+                convert_text=True,
+            )
+            with (
+                patch.object(mbe, "MAX_UITEXT_BUNDLE_RECORDS", 1),
+                patch("src.monobehaviour_extractors.veto_cleanup") as mock_veto,
+            ):
+                extracted, _skipped, errors = extract_monobehaviour_structures(
+                    env=env,
+                    bundle_name="budget_ui.unity3d",
+                    bundle_path=bundle_path,
+                    bundle_raw_path="a/budget_ui.unity3d",
+                    base_dir=out_root,
+                    settings=settings,
+                )
+            self.assertEqual(errors, [])
+            self.assertEqual(extracted, 1)
+            mock_veto.assert_called()
+            data = json.loads((out_root / "DialogRoot.uitext.json").read_text(encoding="utf-8"))
+            self.assertTrue(data["truncated"])
+            self.assertEqual(data["record_count"], 1)
+            self.assertIn("max_uitext_records", data["truncation_reasons"])
 
 
 if __name__ == "__main__":

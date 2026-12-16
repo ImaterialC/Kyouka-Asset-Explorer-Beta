@@ -151,7 +151,7 @@ from .db_updater import (
 )
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
 from .metadata_unity_links import build_unity_inspection_target
-from .typetree_provider import load_typetree_provider
+from .typetree_provider import preflight_typetree_path
 from .preset_resolver import (
     PresetResolutionError,
     build_exact_target_filters,
@@ -3141,14 +3141,14 @@ class KyoukaAssetExplorerApp:
     # Tab 7: Settings (kyouka_config.json)
     # ------------------------------------------------------------------
     def _build_tab_settings(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=10)
+        tab = ttk.Frame(self.notebook, padding=(8, 6))
         self.notebook.add(tab, text="Settings")
         tab.columnconfigure(0, weight=1)
         tab.columnconfigure(1, weight=1)
 
         # Left: Paths & Stability
-        left = ttk.LabelFrame(tab, text="Output Folder, External Tools & Stability", padding=10)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left = ttk.LabelFrame(tab, text="Output Folder, External Tools & Stability", padding=(8, 6))
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         left.columnconfigure(1, weight=1)
 
         self.set_output_dir = tk.StringVar()
@@ -3166,19 +3166,19 @@ class KyoukaAssetExplorerApp:
         self.set_master_db_custom_url = tk.StringVar(value="")
 
         out_dir_label = ttk.Label(left, text="Output Folder:", style="Card.TLabel")
-        out_dir_label.grid(row=0, column=0, sticky="w", pady=4)
-        self.set_output_dir_entry = ttk.Entry(left, textvariable=self.set_output_dir)
+        out_dir_label.grid(row=0, column=0, sticky="w", pady=2)
+        self.set_output_dir_entry = ttk.Entry(left, textvariable=self.set_output_dir, width=14)
         self.set_output_dir_entry.grid(row=0, column=1, sticky="ew", padx=6)
         self.btn_browse_output_dir = ttk.Button(left, text="Browse...", command=self._browse_output_dir)
         self.btn_browse_output_dir.grid(row=0, column=2)
 
-        ext_tools_box = ttk.LabelFrame(left, text="External Media Tools", padding=(8, 6))
-        ext_tools_box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 6))
+        ext_tools_box = ttk.LabelFrame(left, text="External Media Tools", padding=(6, 4))
+        ext_tools_box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(2, 4))
         ext_tools_box.columnconfigure(1, weight=1)
 
         self.audio_codec_label = ttk.Label(ext_tools_box, text="Audio Codec:", style="Card.TLabel")
         self.audio_codec_label.grid(row=0, column=0, sticky="w", pady=2)
-        self.set_vgm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_vgm_path)
+        self.set_vgm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_vgm_path, width=14)
         self.set_vgm_entry.grid(row=0, column=1, sticky="ew", padx=6, pady=2)
         self.btn_browse_vgm = ttk.Button(
             ext_tools_box,
@@ -3189,7 +3189,7 @@ class KyoukaAssetExplorerApp:
 
         self.video_codec_label = ttk.Label(ext_tools_box, text="Video Codec:", style="Card.TLabel")
         self.video_codec_label.grid(row=1, column=0, sticky="w", pady=2)
-        self.set_usm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_usm_path)
+        self.set_usm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_usm_path, width=14)
         self.set_usm_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=2)
         self.btn_browse_usm = ttk.Button(
             ext_tools_box,
@@ -3229,7 +3229,7 @@ class KyoukaAssetExplorerApp:
                 ),
             ),
             (
-                f"Parallel Conversion / Parse Processes (1-{effective_process_limit}; hard cap 8):",
+                f"Parse / Convert Processes (1-{effective_process_limit}, max 8):",
                 self.set_convert_workers,
                 1,
                 effective_process_limit,
@@ -3281,7 +3281,7 @@ class KyoukaAssetExplorerApp:
         ]
         for idx, (label, var, lo, hi, tip) in enumerate(spin_rows, start=2):
             spin_lbl = ttk.Label(left, text=label, style="Card.TLabel")
-            spin_lbl.grid(row=idx, column=0, sticky="w", pady=4)
+            spin_lbl.grid(row=idx, column=0, sticky="w", pady=2)
             spin_box = ttk.Spinbox(left, from_=lo, to=hi, textvariable=var, width=10)
             spin_box.grid(row=idx, column=1, sticky="w", padx=6)
             self._register_widget_tooltip(spin_lbl, tip)
@@ -3289,21 +3289,21 @@ class KyoukaAssetExplorerApp:
             settings_widgets.extend((spin_lbl, spin_box))
 
         version_lbl = ttk.Label(left, text="TruthVersion ('auto' / number):", style="Card.TLabel")
-        version_lbl.grid(row=8, column=0, sticky="w", pady=4)
+        version_lbl.grid(row=8, column=0, sticky="w", pady=2)
         self.set_version_entry = ttk.Entry(left, textvariable=self.set_version, width=16)
         self.set_version_entry.grid(row=8, column=1, sticky="w", padx=6)
 
-        db_source_box = ttk.LabelFrame(left, text="Master DB Source", padding=(8, 5))
-        db_source_box.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(9, 0))
+        db_source_box = ttk.LabelFrame(left, text="Master DB Source", padding=(6, 4))
+        db_source_box.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         db_source_box.columnconfigure(1, weight=1)
         db_provider_lbl = ttk.Label(db_source_box, text="Provider:", style="Card.TLabel")
-        db_provider_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
+        db_provider_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
         self.master_db_source_combo = ttk.Combobox(
             db_source_box, textvariable=self.set_master_db_source,
             values=tuple(label for label, _ in MASTER_DB_PROVIDER_LABELS),
-            state="readonly", width=28,
+            state="readonly", width=24,
         )
-        self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=3)
+        self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=2)
         self.master_db_source_combo.bind(
             "<<ComboboxSelected>>", self._on_master_db_source_changed
         )
@@ -3316,7 +3316,7 @@ class KyoukaAssetExplorerApp:
         db_url_lbl = ttk.Label(db_source_box, text="Custom HTTPS URL:", style="Card.TLabel")
         db_url_lbl.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
         self.master_db_custom_url_entry = ttk.Entry(
-            db_source_box, textvariable=self.set_master_db_custom_url
+            db_source_box, textvariable=self.set_master_db_custom_url, width=14
         )
         self.master_db_custom_url_entry.grid(
             row=1, column=1, columnspan=2, sticky="ew", pady=3
@@ -3328,7 +3328,7 @@ class KyoukaAssetExplorerApp:
         self._on_master_db_source_changed()
 
         # Right: Default Conversion & Save
-        right = ttk.LabelFrame(tab, text="Default Conversion & Format", padding=10)
+        right = ttk.LabelFrame(tab, text="Default Conversion & Format", padding=(8, 6))
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(1, weight=1)
 
@@ -3345,7 +3345,7 @@ class KyoukaAssetExplorerApp:
         self.set_bring_to_front_on_finish = tk.BooleanVar(value=False)
 
         mode_lbl = ttk.Label(right, text="Existing File Mode:", style="Card.TLabel")
-        mode_lbl.grid(row=0, column=0, sticky="w", pady=4)
+        mode_lbl.grid(row=0, column=0, sticky="w", pady=2)
         self.set_mode_combo = ttk.Combobox(
             right,
             textvariable=self.set_mode,
@@ -3356,7 +3356,7 @@ class KyoukaAssetExplorerApp:
         self.set_mode_combo.grid(row=0, column=1, sticky="w", padx=6)
 
         img_fmt_lbl = ttk.Label(right, text="Image Format:", style="Card.TLabel")
-        img_fmt_lbl.grid(row=1, column=0, sticky="w", pady=4)
+        img_fmt_lbl.grid(row=1, column=0, sticky="w", pady=2)
         self.set_img_fmt_combo = ttk.Combobox(
             right,
             textvariable=self.set_img_fmt,
@@ -3406,20 +3406,20 @@ class KyoukaAssetExplorerApp:
         self.set_conv_checks: list[ttk.Checkbutton] = []
         for idx, (label, var, tip) in enumerate(toggles, start=2):
             cb = ttk.Checkbutton(right, text=label, variable=var)
-            cb.grid(row=idx, column=0, columnspan=2, sticky="w", pady=3)
+            cb.grid(row=idx, column=0, columnspan=2, sticky="w", pady=1)
             self._register_widget_tooltip(cb, tip)
             self.set_conv_checks.append(cb)
             settings_widgets.append(cb)
 
         ttk.Separator(right, orient="horizontal").grid(
-            row=9, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+            row=9, column=0, columnspan=2, sticky="ew", pady=(4, 4)
         )
         self.set_minimize_tray_check = ttk.Checkbutton(
             right,
             text="Minimize to tray when closing window (X)",
             variable=self.set_minimize_to_tray_on_close,
         )
-        self.set_minimize_tray_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=3)
+        self.set_minimize_tray_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=1)
         minimize_tray_tip = (
             "Opt-in: when enabled, clicking the window Close (X) button hides Kyouka to the system tray "
             "instead of exiting. Use Options -> Exit Kyouka or the tray menu to quit."
@@ -3432,7 +3432,7 @@ class KyoukaAssetExplorerApp:
             text="Bring window to front when datamine finishes",
             variable=self.set_bring_to_front_on_finish,
         )
-        self.set_bring_front_check.grid(row=11, column=0, columnspan=2, sticky="w", pady=3)
+        self.set_bring_front_check.grid(row=11, column=0, columnspan=2, sticky="w", pady=1)
         bring_front_tip = (
             "Opt-in: when enabled, finishing a background datamine restores a minimized or tray-hidden "
             "window to the front and raises the completion summary. When disabled (default), Kyouka sends "
@@ -3442,7 +3442,7 @@ class KyoukaAssetExplorerApp:
         settings_widgets.append(self.set_bring_front_check)
 
         ttk.Separator(right, orient="horizontal").grid(
-            row=12, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+            row=12, column=0, columnspan=2, sticky="ew", pady=(4, 4)
         )
         typetree_box = ttk.Frame(right, style="Card.TFrame")
         typetree_box.grid(row=13, column=0, columnspan=2, sticky="ew")
@@ -3460,24 +3460,27 @@ class KyoukaAssetExplorerApp:
         self.btn_browse_typetree_file = ttk.Button(
             typetree_btns,
             text="Browse File...",
+            width=12,
             command=self._browse_typetree_file,
         )
-        self.btn_browse_typetree_file.pack(side="left", padx=(0, 4))
+        self.btn_browse_typetree_file.grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.btn_browse_typetree_folder = ttk.Button(
             typetree_btns,
             text="Browse Folder...",
+            width=14,
             command=self._browse_typetree_folder,
         )
-        self.btn_browse_typetree_folder.pack(side="left", padx=(0, 4))
+        self.btn_browse_typetree_folder.grid(row=0, column=1, sticky="w", padx=(0, 4))
         self.btn_clear_typetree = ttk.Button(
             typetree_btns,
             text="Clear",
+            width=6,
             command=self._clear_typetree_path,
         )
-        self.btn_clear_typetree.pack(side="left")
+        self.btn_clear_typetree.grid(row=0, column=2, sticky="w")
 
-        btn_save_row = ttk.Frame(tab, style="Card.TFrame", padding=8)
-        btn_save_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        btn_save_row = ttk.Frame(tab, style="Card.TFrame", padding=(6, 4))
+        btn_save_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         self.btn_save_settings = ttk.Button(
             btn_save_row,
             text="Save Settings to kyouka_config.json",
@@ -3527,7 +3530,7 @@ class KyoukaAssetExplorerApp:
         )
         typetree_tip = (
             "Opt-in read-only TypeTree JSON file/folder or DummyDll folder/file for stripped Unity MonoBehaviours. "
-            "Leave blank to preserve default v1.0.120 behavior. Changing or clearing this path re-indexes cached bundle scans."
+            "Leave blank to use default built-in inspection without TypeTree generation. Changing or clearing this path re-indexes cached bundle scans."
         )
         typetree_file_tip = (
             "Browse for a canonical TypeTree .json file or a single DummyDll .dll file (read-only)."
@@ -3536,7 +3539,7 @@ class KyoukaAssetExplorerApp:
             "Browse for a folder containing canonical TypeTree .json files or non-recursive DummyDll .dll files (read-only)."
         )
         typetree_clear_tip = (
-            "Clear the TypeTree / DummyDll path to restore default v1.0.120 behavior on Save Settings."
+            "Clear the TypeTree / DummyDll path to restore default built-in inspection on Save Settings."
         )
 
         explicit_pairs: list[tuple[tk.Misc, str]] = [
@@ -3864,6 +3867,7 @@ class KyoukaAssetExplorerApp:
             self.settings.asset_content_profile,
             self.settings.skip_unindexed_content_bundles,
             self._exact_target_requires_all_content,
+            str(getattr(self.settings, "typetree_path", "") or "").strip(),
             str(self.settings.resolve_output_dir()),
             self.settings.version,
         )
@@ -6770,7 +6774,7 @@ class KyoukaAssetExplorerApp:
             )
             tt_warnings: tuple[str, ...] = ()
             if typetree_entry:
-                tt_provider = load_typetree_provider(typetree_entry, strict=False)
+                tt_provider = preflight_typetree_path(typetree_entry, strict=False)
                 if tt_provider.status == "error":
                     raise ValueError(tt_provider.error)
                 tt_warnings = tt_provider.warnings
@@ -6849,18 +6853,20 @@ class KyoukaAssetExplorerApp:
         if previous.version != updated.version:
             self._startup_truth_version = updated.version
         self._sync_truth_version_label()
-        targets_changed = (
+        explorer_targets_changed = (
             previous.version != updated.version
             or previous.resolve_output_dir() != updated.resolve_output_dir()
-            or str(getattr(previous, "typetree_path", "") or "").strip()
+        )
+        typetree_changed = (
+            str(getattr(previous, "typetree_path", "") or "").strip()
             != str(getattr(updated, "typetree_path", "") or "").strip()
         )
-        if targets_changed:
+        if explorer_targets_changed or typetree_changed:
             self._invalidate_download_preview()
             self._render_download_workspace()
         Dataminer.reset_database_cache()
         explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
-        if explorer_widgets is not None and targets_changed:
+        if explorer_widgets is not None and explorer_targets_changed:
             explorer_widgets.reset_tree(
                 "Settings changed (TruthVersion / output folder) — click Load Manifests"
             )

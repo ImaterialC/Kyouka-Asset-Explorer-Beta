@@ -29,7 +29,7 @@ from .monobehaviour_extractors import (
 )
 from .story_deserializer import extract_story_command_texts
 from .translation_export import contains_japanese_text
-from .typetree_provider import load_typetree_provider
+from .typetree_provider import load_typetree_provider, resolve_env_unity_version
 from .unity_text import (
     CORPUS_EXTRACTION_BOUNDS,
     decode_text_asset_payload,
@@ -316,31 +316,44 @@ def _inspect_unity_bundle(
     report.serialized_file_count = serialized_count
 
     try:
-        unity_version = str(getattr(env, "version", "") or "")
+        unity_version = resolve_env_unity_version(env, default="")
     except Exception as exc:
         unity_version = "unavailable"
         if not serialized_inventory_error:
             serialized_inventory_error = f"Unity version metadata: {_bounded_error(exc)}"
-    provider = load_typetree_provider(
-        typetree_path,
-        unity_version="" if unity_version == "unavailable" else unity_version,
-        strict=False,
-    )
-    report.typetree_mode = provider.mode
-    report.typetree_status = provider.status
-    report.typetree_fingerprint = provider.typetree_fingerprint
-    if provider.warnings:
+    try:
+        provider = load_typetree_provider(typetree_path, strict=False)
+    except Exception as exc:
+        provider = None
+        report.typetree_mode = "error"
+        report.typetree_status = "error"
+        report.typetree_fingerprint = ""
+        err_warn = f"TypeTree provider error: {_bounded_error(exc, 300)}"
+        if err_warn not in report.warnings and len(report.warnings) < 50:
+            report.warnings.append(err_warn)
+        provider_degraded = True
+    else:
+        report.typetree_mode = provider.mode
+        report.typetree_status = provider.status
+        report.typetree_fingerprint = provider.typetree_fingerprint
         for warn in provider.warnings:
             if warn not in report.warnings and len(report.warnings) < 50:
                 report.warnings.append(warn)
-    provider.attach_to_environment(
-        env,
-        unity_version="" if unity_version == "unavailable" else unity_version,
-    )
-    provider_degraded = provider.mode != "none" and provider.status in {
-        "unavailable_dependency",
-        "error",
-    }
+        attach_warnings: list[str] = []
+        attached_gen = provider.attach_to_environment(
+            env,
+            unity_version="" if unity_version == "unavailable" else unity_version,
+            warnings_out=attach_warnings,
+        )
+        for warn in attach_warnings:
+            if warn not in report.warnings and len(report.warnings) < 50:
+                report.warnings.append(warn)
+        if provider.active and attached_gen is None:
+            report.typetree_status = "error"
+        provider_degraded = report.typetree_mode != "none" and report.typetree_status in {
+            "unavailable_dependency",
+            "error",
+        }
     _add_stage(
         report,
         "unitypy_load",
@@ -821,7 +834,10 @@ def _inspect_unity_bundle(
                         max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
                     )
                     if ui_res.truncated:
-                        text_truncation_reasons_set.add("max_uitext_length")
+                        if ui_res.truncation_reasons:
+                            text_truncation_reasons_set.update(ui_res.truncation_reasons)
+                        else:
+                            text_truncation_reasons_set.add("max_uitext_length")
                     sf_key = str(getattr(getattr(obj, "assets_file", None), "name", "") or "")
                     pending_ui_components.append(
                         (
@@ -868,9 +884,65 @@ def _inspect_unity_bundle(
                 pass
             except Exception as exc:
                 iterator_error = _bounded_error(exc)
+
+        from .asset_inventory import UnityTextField
+
+        for (
+            ui_pid,
+            ui_sf,
+            ui_obj_name,
+            ui_comp_type,
+            ui_sname,
+            ui_sns,
+            ui_sasm,
+            ui_data,
+            ui_fields,
+        ) in pending_ui_components:
+            hierarchy = hierarchy_resolver.resolve_component_hierarchy(ui_sf, ui_data)
+            if hierarchy.cycle_detected or hierarchy.depth_truncated:
+                text_truncation_reasons_set.add("uitext_hierarchy_bounded")
+            report.ui_text_component_count += 1
+            jp_ui_fields = [
+                UnityTextField(
+                    f"{hierarchy.path}::{fpath}" if hierarchy.path else fpath,
+                    tval,
+                )
+                for fpath, tval in ui_fields
+                if contains_japanese_text(tval)
+            ]
+            if len(report.ui_text_components) < 100:
+                report.ui_text_components.append(
+                    {
+                        "path_id": ui_pid,
+                        "serialized_file": ui_sf,
+                        "object_name": ui_obj_name[:200],
+                        "hierarchy_path": hierarchy.path[:600],
+                        "hierarchy_truncated": hierarchy.depth_truncated,
+                        "hierarchy_cycle": hierarchy.cycle_detected,
+                        "component_type": ui_comp_type,
+                        "script_name": ui_sname,
+                        "script_namespace": ui_sns,
+                        "script_assembly": ui_sasm,
+                        "field_count": len(ui_fields),
+                        "japanese_field_count": len(jp_ui_fields),
+                    }
+                )
+            if jp_ui_fields:
+                _append_text_samples(
+                    report,
+                    path_id=ui_pid,
+                    object_type="MonoBehaviour",
+                    object_name=hierarchy.path or ui_obj_name or ui_comp_type,
+                    fields=tuple(jp_ui_fields),
+                    max_samples=max_text_samples,
+                )
     finally:
         # Break iterator/object references as well as the environment reference so
         # UnityPy does not keep the SerializedFile graph alive through local values.
+        pending_ui_components.clear()
+        if hierarchy_resolver is not None:
+            hierarchy_resolver.clear()
+            hierarchy_resolver = None
         objects = None
         obj = None
         data = None
@@ -878,59 +950,6 @@ def _inspect_unity_bundle(
         serialized_tree = None
         fields = ()
         del env
-
-    from .asset_inventory import UnityTextField
-
-    for (
-        ui_pid,
-        ui_sf,
-        ui_obj_name,
-        ui_comp_type,
-        ui_sname,
-        ui_sns,
-        ui_sasm,
-        ui_data,
-        ui_fields,
-    ) in pending_ui_components:
-        hierarchy = hierarchy_resolver.resolve_component_hierarchy(ui_sf, ui_data)
-        if hierarchy.cycle_detected or hierarchy.depth_truncated:
-            text_truncation_reasons_set.add("uitext_hierarchy_bounded")
-        report.ui_text_component_count += 1
-        jp_ui_fields = [
-            UnityTextField(
-                f"{hierarchy.path}::{fpath}" if hierarchy.path else fpath,
-                tval,
-            )
-            for fpath, tval in ui_fields
-            if contains_japanese_text(tval)
-        ]
-        if len(report.ui_text_components) < 100:
-            report.ui_text_components.append(
-                {
-                    "path_id": ui_pid,
-                    "serialized_file": ui_sf,
-                    "object_name": ui_obj_name[:200],
-                    "hierarchy_path": hierarchy.path[:600],
-                    "hierarchy_truncated": hierarchy.depth_truncated,
-                    "hierarchy_cycle": hierarchy.cycle_detected,
-                    "component_type": ui_comp_type,
-                    "script_name": ui_sname,
-                    "script_namespace": ui_sns,
-                    "script_assembly": ui_sasm,
-                    "field_count": len(ui_fields),
-                    "japanese_field_count": len(jp_ui_fields),
-                }
-            )
-        if jp_ui_fields:
-            _append_text_samples(
-                report,
-                path_id=ui_pid,
-                object_type="MonoBehaviour",
-                object_name=hierarchy.path or ui_obj_name or ui_comp_type,
-                fields=tuple(jp_ui_fields),
-                max_samples=max_text_samples,
-            )
-    pending_ui_components.clear()
 
     report.object_count = object_count
     report.object_scan_truncated = scan_truncated
@@ -1537,8 +1556,13 @@ def format_parser_lab_summary(report: ParserLabReport) -> str:
         f"Object read failures / unparsed scripts: {report.object_read_failures} / {report.unparsed_script_objects}",
         f"Application version: {report.application_version}",
         f"UnityPy version: {report.unitypy_version or 'not loaded'}",
+        f"TypeTree provider: {report.typetree_mode} ({report.typetree_status})",
         f"Outcome: {report.outcome.upper()}",
     ]
+    if report.warnings:
+        lines.append("Warnings:")
+        for warn in report.warnings[:5]:
+            lines.append(f"  - {warn}")
     if report.format_candidate == "coneshell_v3":
         lines.extend(
             [

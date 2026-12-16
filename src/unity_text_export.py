@@ -65,7 +65,11 @@ from .translation_export import (
     contains_japanese_text,
     spreadsheet_safe_cell,
 )
-from .typetree_provider import load_typetree_provider
+from .typetree_provider import (
+    DISABLED_TYPETREE_PROVIDER,
+    TypeTreeProvider,
+    load_typetree_provider,
+)
 from .unity_text import (
     CORPUS_EXTRACTION_BOUNDS,
     decode_text_asset_payload,
@@ -638,6 +642,7 @@ def export_unity_bundle_texts(
     )
 
     inspected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    provider = DISABLED_TYPETREE_PROVIDER
 
     def _base_failed_report(
         message: str,
@@ -662,6 +667,9 @@ def export_unity_bundle_texts(
                 "export_format": str(export_format),
                 "include_non_japanese": bool(include_non_japanese),
                 "overwrite": bool(overwrite),
+                "typetree_provider_mode": provider.mode,
+                "typetree_provider_status": provider.status,
+                "typetree_fingerprint": provider.typetree_fingerprint,
                 "discovered_unity_files": discovered,
                 "processed_bundles": 0,
                 "partial_bundles": 0,
@@ -769,7 +777,18 @@ def export_unity_bundle_texts(
             reasons=skipped_reasons,
         )
 
-    provider = load_typetree_provider(typetree_path, strict=False)
+    try:
+        provider = load_typetree_provider(typetree_path, strict=False)
+    except Exception as exc:
+        err_msg = f"TypeTree provider error: {type(exc).__name__}: {exc}"[:300]
+        provider = TypeTreeProvider(
+            mode="error",
+            status="error",
+            active=False,
+            typetree_path=str(typetree_path or ""),
+            warnings=(err_msg,),
+            error=err_msg,
+        )
     if provider.warnings:
         for warn in provider.warnings:
             if warn not in run_warnings:
@@ -934,11 +953,27 @@ def export_unity_bundle_texts(
                 occurrence_tracker[key] = occ + 1
                 return occ
 
+            hierarchy_resolver: UnityHierarchyResolver | None = None
+            bundle_object_list: list[Any] = []
+            raw_obj: Any = None
+            obj: Any = None
+            data: Any = None
+            raw_payload: Any = None
+            tree: Any = None
+
             try:
                 env = unitypy.load(str(bundle_path))
-                provider.attach_to_environment(env)
+                attach_warnings: list[str] = []
+                attached_gen = provider.attach_to_environment(
+                    env,
+                    warnings_out=attach_warnings,
+                )
+                for warn in attach_warnings:
+                    if warn not in run_warnings:
+                        run_warnings.append(warn)
+                if provider.active and attached_gen is None:
+                    provider_degraded = True
                 hierarchy_resolver = UnityHierarchyResolver()
-                bundle_object_list: list[Any] = []
                 for raw_obj in env.objects:
                     if run_limit_hit:
                         bundle_status = "partial"
@@ -1356,7 +1391,12 @@ def export_unity_bundle_texts(
                             bundle_status = "partial"
                             if ui_res.truncated:
                                 truncated_objects += 1
-                                truncation_reasons_set.add("max_uitext_length")
+                                if ui_res.truncation_reasons:
+                                    truncation_reasons_set.update(ui_res.truncation_reasons)
+                                else:
+                                    truncation_reasons_set.add("max_uitext_length")
+                            if hierarchy.cycle_detected or hierarchy.depth_truncated:
+                                truncation_reasons_set.add("uitext_hierarchy_bounded")
                         for fpath, text_val in ui_res.fields:
                             if not include_non_japanese and not contains_japanese_text(text_val):
                                 continue
@@ -1447,6 +1487,15 @@ def export_unity_bundle_texts(
                 bundle_status = "failed"
                 bundle_error = f"{type(exc).__name__}: {exc}"[:300]
             finally:
+                bundle_object_list.clear()
+                if hierarchy_resolver is not None:
+                    hierarchy_resolver.clear()
+                    hierarchy_resolver = None
+                raw_obj = None
+                obj = None
+                data = None
+                raw_payload = None
+                tree = None
                 if env is not None:
                     del env
                 gc.collect()
@@ -1641,6 +1690,14 @@ def format_unity_export_summary(report: Mapping[str, Any]) -> str:
             f"{'+' if report.get('unique_jp_strings_at_least') else ''})"
         ),
     ]
+    if (
+        report.get("typetree_provider_mode") not in (None, "", "none")
+        or report.get("typetree_provider_status") not in (None, "", "disabled")
+    ):
+        lines.append(
+            f"  TypeTree Provider: {report.get('typetree_provider_mode', 'none')} "
+            f"({report.get('typetree_provider_status', 'disabled')})"
+        )
     if report.get("message"):
         lines.append(f"  Message: {report['message']}")
     if report.get("unparsed_monobehaviour_count"):
@@ -1651,6 +1708,11 @@ def format_unity_export_summary(report: Mapping[str, Any]) -> str:
         lines.append(
             f"  Truncated Objects: {report['truncated_objects']} ({', '.join(report.get('truncation_reasons', []))})"
         )
+    warnings_list = report.get("run_limit_warnings") or ()
+    if warnings_list:
+        lines.append("  Warnings:")
+        for warn in list(warnings_list)[:5]:
+            lines.append(f"    - {warn}")
     return "\n".join(lines)
 
 
