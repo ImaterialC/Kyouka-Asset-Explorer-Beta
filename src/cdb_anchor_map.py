@@ -2249,10 +2249,12 @@ def _promote_staged_outputs(
     ],
     *,
     overwrite: bool,
-) -> dict[str, dict[str, Any]]:
-    """Atomically promote staged output files; roll back newly created files on mid-loop error."""
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Atomically promote staged output files; roll back on mid-loop error."""
     output_files: dict[str, dict[str, Any]] = {}
     newly_promoted: list[Path] = []
+    backups: list[tuple[Path, Path]] = []
+    cleanup_warnings: list[str] = []
     try:
         for (
             temp_path,
@@ -2265,13 +2267,31 @@ def _promote_staged_outputs(
             staged_sha256,
             entry_count,
         ) in staged_promotions:
-            _atomic_promote(
+            had_existing = False
+            if overwrite and os.path.lexists(final_path):
+                fd, bkp_name = tempfile.mkstemp(
+                    prefix=f".{final_path.name}.",
+                    suffix=".bak",
+                    dir=final_path.parent,
+                )
+                os.close(fd)
+                backup_path = Path(bkp_name)
+                try:
+                    os.replace(final_path, backup_path)
+                except Exception:
+                    backup_path.unlink(missing_ok=True)
+                    raise
+                backups.append((backup_path, final_path))
+                had_existing = True
+
+            promote_warnings = _atomic_promote(
                 temp_path,
                 final_path,
                 overwrite=overwrite,
                 expected_staged_stat=staged_stat,
             )
-            if not overwrite:
+            cleanup_warnings.extend(promote_warnings)
+            if not had_existing:
                 newly_promoted.append(final_path)
             output_files[filename] = {
                 "path": str(final_path),
@@ -2281,14 +2301,27 @@ def _promote_staged_outputs(
                 "sha256": staged_sha256,
                 "entry_count": entry_count,
             }
-        return output_files
+
+        for backup_path, _orig_path in backups:
+            try:
+                backup_path.unlink(missing_ok=True)
+            except OSError as exc:
+                cleanup_warnings.append(
+                    f"Output promoted, but backup cleanup failed for {backup_path.name}: {exc}"
+                )
+        return output_files, cleanup_warnings
     except Exception:
-        if not overwrite:
-            for promoted_path in reversed(newly_promoted):
-                try:
-                    promoted_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        for promoted_path in reversed(newly_promoted):
+            try:
+                promoted_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for backup_path, orig_path in reversed(backups):
+            try:
+                if os.path.lexists(backup_path):
+                    os.replace(backup_path, orig_path)
+            except OSError:
+                pass
         raise
     finally:
         for item in staged_promotions:
@@ -2611,7 +2644,9 @@ def _export_categories_from_sqlite(
         anchor_specs=anchor_specs,
         limits=limits,
     )
-    output_files = _promote_staged_outputs(staged_promotions, overwrite=overwrite)
+    output_files, _cleanup_warnings = _promote_staged_outputs(
+        staged_promotions, overwrite=overwrite
+    )
     return counts_summary, output_files
 
 
@@ -2989,6 +3024,8 @@ def export_cdb_nonstory_texts(
                     "tier1_exported_physical_table_columns": exported_pair_count,
                 }
 
+        full_summary: dict[str, Any] | None = None
+        full_warnings: list[str] = []
         if selected_scope in {"tier1_plus_residual", "full_jp"}:
             tier2_staged, full_summary, _coverage_report, full_warnings = stage_cdb_jp_texts(
                 active_sqlite_path,
@@ -3008,13 +3045,18 @@ def export_cdb_nonstory_texts(
             counts_summary["tier1_exported_entries"] = tier1_entries
             counts_summary["full_jp_exported_entries"] = full_entries
             counts_summary["total_exported_entries"] = tier1_entries + full_entries
+
+        output_files, promo_warnings = _promote_staged_outputs(
+            all_staged_promotions, overwrite=overwrite
+        )
+        all_staged_promotions.clear()
+        if full_summary is not None:
             report["full_jp_extract"] = _sanitize_no_jp(full_summary)
             report["coverage_report_path"] = str(dest_dir / COVERAGE_FILENAME)
             if full_warnings:
                 report["warnings"].extend(_sanitize_no_jp(full_warnings))
-
-        output_files = _promote_staged_outputs(all_staged_promotions, overwrite=overwrite)
-        all_staged_promotions.clear()
+        if promo_warnings:
+            report["warnings"].extend(_sanitize_no_jp(promo_warnings))
         report["exported_row_counts"] = counts_summary
         report["output_files"] = output_files
         report["outcome"] = base_outcome

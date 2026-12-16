@@ -524,6 +524,326 @@ class TestCdbFullExtractIntegration(unittest.TestCase):
             self.assertEqual(len(cov["deduplication"]["multi_identical_groups"]), 2)
             self.assertEqual(hashlib.sha256(cdb_path.read_bytes()).hexdigest(), before_sha)
 
+    def test_japanese_text_glob_boundary_matrix_and_u3040_export(self) -> None:
+        from src.translation_export import JAPANESE_TEXT_GLOB
+
+        boundary_cps = (
+            0x3040,
+            0x3041,
+            0x30FF,
+            0x3400,
+            0x4DBF,
+            0x4E00,
+            0x9FFF,
+            0xF900,
+            0xFAFF,
+            0x20000,
+            0x2FA1F,
+            0xFF66,
+            0xFF9D,
+        )
+        conn = sqlite3.connect(":memory:")
+        try:
+            for cp in boundary_cps:
+                ch = chr(cp)
+                self.assertTrue(contains_japanese_text(ch), msg=f"U+{cp:04X}")
+                matched = conn.execute(
+                    "SELECT ?1 GLOB ?2", (f"prefix_{ch}_suffix", JAPANESE_TEXT_GLOB)
+                ).fetchone()[0]
+                self.assertEqual(matched, 1, msg=f"GLOB missed U+{cp:04X}")
+        finally:
+            conn.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "u3040.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute('CREATE TABLE "v1_u3040" ("id" INTEGER PRIMARY KEY, "txt" TEXT)')
+                c.execute('INSERT INTO "v1_u3040" VALUES (1, ?)', (chr(0x3040),))
+                c.commit()
+            finally:
+                c.close()
+
+            out_dir = tmp / "out"
+            report = cam.export_cdb_nonstory_texts(
+                db_path, out_dir, export_format="json", export_scope="full_jp"
+            )
+            self.assertEqual(report["outcome"], "complete")
+            rows = json.loads((out_dir / "all_jp.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["source_text"], chr(0x3040))
+
+    def test_duplicate_null_pks_and_colon_identifiers_produce_unique_entry_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "null_and_colon.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute('CREATE TABLE "v1_null_single" ("k" TEXT PRIMARY KEY, "txt" TEXT)')
+                c.execute('INSERT INTO "v1_null_single" VALUES (NULL, ?)', ("\u3042",))
+                c.execute('INSERT INTO "v1_null_single" VALUES (NULL, ?)', ("\u3044",))
+
+                c.execute(
+                    'CREATE TABLE "v1_null_comp" ("a" TEXT, "b" TEXT, "txt" TEXT, PRIMARY KEY ("a", "b"))'
+                )
+                c.execute('INSERT INTO "v1_null_comp" VALUES (NULL, "x", ?)', ("\u3046",))
+                c.execute('INSERT INTO "v1_null_comp" VALUES (NULL, "x", ?)', ("\u3048",))
+
+                c.execute('CREATE TABLE "v1_t:1" ("id" INTEGER PRIMARY KEY, "c" TEXT)')
+                c.execute('INSERT INTO "v1_t:1" VALUES (1, ?)', ("\u304a",))
+                c.execute('CREATE TABLE "v1_t" ("id" INTEGER PRIMARY KEY, "1:c" TEXT)')
+                c.execute('INSERT INTO "v1_t" VALUES (1, ?)', ("\u304b",))
+                c.commit()
+            finally:
+                c.close()
+
+            out_dir = tmp / "out"
+            report = cam.export_cdb_nonstory_texts(
+                db_path, out_dir, export_format="json", export_scope="full_jp"
+            )
+            self.assertEqual(report["outcome"], "complete")
+            rows = json.loads((out_dir / "all_jp.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(rows), 6)
+            entry_ids = [r["entry_id"] for r in rows]
+            self.assertEqual(len(set(entry_ids)), 6)
+
+    def test_mid_loop_promotion_failure_rollback_overwrite_false_and_true(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "promo.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute('CREATE TABLE "v1_p" ("id" INTEGER PRIMARY KEY, "txt" TEXT)')
+                c.execute('INSERT INTO "v1_p" VALUES (1, ?)', ("\u3042",))
+                c.commit()
+            finally:
+                c.close()
+
+            real_promote = cam._atomic_promote
+
+            def _fail_on_second(*args, **kwargs):
+                if _fail_on_second.calls == 1:
+                    raise OSError("simulated mid-loop promotion failure")
+                _fail_on_second.calls += 1
+                return real_promote(*args, **kwargs)
+
+            # overwrite=False: newly created files must be unlinked, coverage_report_path absent
+            out_false = tmp / "out_false"
+            _fail_on_second.calls = 0
+            with patch.object(cam, "_atomic_promote", side_effect=_fail_on_second):
+                rep_false = cam.export_cdb_nonstory_texts(
+                    db_path, out_false, export_format="all", export_scope="full_jp", overwrite=False
+                )
+            self.assertEqual(rep_false["outcome"], "failed")
+            self.assertNotIn("coverage_report_path", rep_false)
+            self.assertNotIn("full_jp_extract", rep_false)
+            self.assertEqual([p.name for p in out_false.iterdir()], [cam.PROVENANCE_FILENAME])
+
+            # overwrite=True: pre-existing files must be restored byte-for-byte
+            out_true = tmp / "out_true"
+            out_true.mkdir()
+            sentinels = {
+                "all_jp.csv": b"OLD_CSV_BYTES",
+                "all_jp.tsv": b"OLD_TSV_BYTES",
+                "all_jp.json": b'{"old": true}\n',
+                cfe.COVERAGE_FILENAME: b'{"old_cov": true}\n',
+            }
+            for name, payload in sentinels.items():
+                (out_true / name).write_bytes(payload)
+
+            _fail_on_second.calls = 0
+            with patch.object(cam, "_atomic_promote", side_effect=_fail_on_second):
+                rep_true = cam.export_cdb_nonstory_texts(
+                    db_path, out_true, export_format="all", export_scope="full_jp", overwrite=True
+                )
+            self.assertEqual(rep_true["outcome"], "failed")
+            self.assertNotIn("coverage_report_path", rep_true)
+            self.assertNotIn("full_jp_extract", rep_true)
+            for name, payload in sentinels.items():
+                self.assertEqual((out_true / name).read_bytes(), payload)
+
+    def test_permutation_cap_24_direct_stage3_pk_check_and_non_int_pk_twins(self) -> None:
+        self.assertEqual(cfe.MAX_TOTAL_COLUMN_PERMUTATIONS, 24)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "dedup_edge.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                # 3! * 3! = 36 > 24 -> ambiguous_bucket_peer
+                for tname in ("v1_perm_a", "v1_perm_b"):
+                    c.execute(
+                        f'CREATE TABLE "{tname}" ("a1" TEXT, "a2" TEXT, "a3" TEXT, '
+                        '"b1" TEXT, "b2" TEXT, "b3" TEXT)'
+                    )
+                    # Same multiset within a* and within b*, distinct per row so not uniform
+                    c.execute(f'INSERT INTO "{tname}" VALUES (?, ?, ?, ?, ?, ?)', ("\u3042", "\u3044", "\u3046", "x", "y", "z"))
+                    c.execute(f'INSERT INTO "{tname}" VALUES (?, ?, ?, ?, ?, ?)', ("\u3044", "\u3046", "\u3042", "y", "z", "x"))
+                    c.execute(f'INSERT INTO "{tname}" VALUES (?, ?, ?, ?, ?, ?)', ("\u3046", "\u3042", "\u3044", "z", "x", "y"))
+
+                # Non-integer (TEXT) PK twins -> verified_pair via sorted fallback
+                for tname in ("v1_txtpk_a", "v1_txtpk_b"):
+                    c.execute(f'CREATE TABLE "{tname}" ("k" TEXT PRIMARY KEY, "txt" TEXT)')
+                    c.execute(f'INSERT INTO "{tname}" VALUES ("k1", ?)', ("\u3042",))
+                    c.execute(f'INSERT INTO "{tname}" VALUES ("k2", ?)', ("\u3044",))
+
+                # Distinct integer PKs with identical non-PK values -> _streaming_pk_tables_equal must return False
+                c.execute('CREATE TABLE "v1_pkdiff_a" ("id" INTEGER PRIMARY KEY, "txt" TEXT)')
+                c.execute('INSERT INTO "v1_pkdiff_a" VALUES (1, ?)', ("\u3042",))
+                c.execute('CREATE TABLE "v1_pkdiff_b" ("id" INTEGER PRIMARY KEY, "txt" TEXT)')
+                c.execute('INSERT INTO "v1_pkdiff_b" VALUES (2, ?)', ("\u3042",))
+                c.commit()
+
+                self.assertFalse(
+                    cfe._streaming_pk_tables_equal(
+                        c, "v1_pkdiff_a", ("id", "txt"), ("id",),
+                        "v1_pkdiff_b", ("id", "txt"), ("id",),
+                    )
+                )
+            finally:
+                c.close()
+
+            limits = ReadLimits()
+            disc = cfe.discover_jp_tables(db_path, limits)
+            dedup = cfe.deduplicate_jp_tables(db_path, disc, limits)
+            by_canon = {g.canonical_table.table_name: g for g in dedup.groups}
+            self.assertEqual(by_canon["v1_perm_a"].twin_status, "ambiguous_bucket_peer")
+            self.assertEqual(by_canon["v1_perm_b"].twin_status, "ambiguous_bucket_peer")
+            self.assertEqual(by_canon["v1_txtpk_a"].twin_status, "verified_pair")
+            self.assertEqual(by_canon["v1_txtpk_a"].twin_tables, ("v1_txtpk_a", "v1_txtpk_b"))
+
+    def test_shadowed_rowid_external_merge_sort_spill(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "shadow_rowid.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute('CREATE TABLE "v1_sr" ("_rowid_" TEXT, "rowid" TEXT, "oid" TEXT, "txt" TEXT)')
+                for idx in range(5):
+                    c.execute(
+                        'INSERT INTO "v1_sr" VALUES (?, ?, ?, ?)',
+                        (f"r{5 - idx}", "x", "y", f"\u3042_{5 - idx}"),
+                    )
+                c.commit()
+            finally:
+                c.close()
+
+            out_dir = tmp / "out"
+            with patch.object(cfe, "MAX_IN_MEMORY_SORT_ROWS", 2):
+                report = cam.export_cdb_nonstory_texts(
+                    db_path, out_dir, export_format="json", export_scope="full_jp"
+                )
+            self.assertEqual(report["outcome"], "complete")
+            rows = json.loads((out_dir / "all_jp.json").read_text(encoding="utf-8"))
+            self.assertEqual([r["record_key"] for r in rows], ["row#1", "row#2", "row#3", "row#4", "row#5"])
+
+    def test_virtual_and_shadow_tables_skipped_while_check_ddl_table_exported(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "virtual_shadow.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute(
+                    'CREATE TABLE "v1_real" ("id" INTEGER PRIMARY KEY, '
+                    '"CREATE VIRTUAL TABLE" TEXT CHECK ("CREATE VIRTUAL TABLE" != \'CREATE VIRTUAL TABLE\'))'
+                )
+                c.execute('INSERT INTO "v1_real" VALUES (1, ?)', ("\u3042",))
+                try:
+                    c.execute('CREATE VIRTUAL TABLE "v1_fts" USING fts5(txt)')
+                    c.execute('INSERT INTO "v1_fts" VALUES (?)', ("\u3044",))
+                    has_fts5 = True
+                except sqlite3.OperationalError:
+                    has_fts5 = False
+                c.commit()
+            finally:
+                c.close()
+
+            out_dir = tmp / "out"
+            report = cam.export_cdb_nonstory_texts(
+                db_path, out_dir, export_format="json", export_scope="full_jp"
+            )
+            self.assertEqual(report["outcome"], "complete")
+            cov = json.loads((out_dir / cfe.COVERAGE_FILENAME).read_text(encoding="utf-8"))
+            rows = json.loads((out_dir / "all_jp.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["obfuscated_table"], "v1_real")
+            if has_fts5:
+                self.assertIn("v1_fts", cov["inventory"]["skipped_virtual_tables"])
+                self.assertTrue(
+                    any(name.startswith("v1_fts_") for name in cov["inventory"]["skipped_shadow_tables"])
+                )
+
+    def test_unique_string_cap_saturation_and_at_least_metric(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "cap.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute('CREATE TABLE "v1_cap" ("id" INTEGER PRIMARY KEY, "txt" TEXT)')
+                c.execute('INSERT INTO "v1_cap" VALUES (1, ?)', ("\u3042",))
+                c.execute('INSERT INTO "v1_cap" VALUES (2, ?)', ("\u3044",))
+                c.execute('INSERT INTO "v1_cap" VALUES (3, ?)', ("\u3042",))
+                c.execute('INSERT INTO "v1_cap" VALUES (4, ?)', ("\u3044",))
+                c.commit()
+            finally:
+                c.close()
+
+            out_exact = tmp / "out_exact"
+            with patch.object(cfe, "MAX_TRACKED_UNIQUE_STRINGS", 2):
+                rep_exact = cam.export_cdb_nonstory_texts(
+                    db_path, out_exact, export_format="json", export_scope="full_jp"
+                )
+            self.assertEqual(rep_exact["outcome"], "complete")
+            cov_exact = json.loads((out_exact / cfe.COVERAGE_FILENAME).read_text(encoding="utf-8"))
+            self.assertFalse(cov_exact["exported_volume"]["unique_strings_capped"])
+            self.assertEqual(cov_exact["exported_volume"]["unique_jp_strings_by_sha256"], 2)
+            self.assertEqual(cov_exact["exported_volume"]["unique_jp_strings_at_least"], 2)
+
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute('INSERT INTO "v1_cap" VALUES (5, ?)', ("\u3046",))
+                c.commit()
+            finally:
+                c.close()
+
+            out_over = tmp / "out_over"
+            with patch.object(cfe, "MAX_TRACKED_UNIQUE_STRINGS", 2):
+                rep_over = cam.export_cdb_nonstory_texts(
+                    db_path, out_over, export_format="json", export_scope="full_jp"
+                )
+            self.assertEqual(rep_over["outcome"], "complete")
+            cov_over = json.loads((out_over / cfe.COVERAGE_FILENAME).read_text(encoding="utf-8"))
+            self.assertTrue(cov_over["exported_volume"]["unique_strings_capped"])
+            self.assertEqual(cov_over["exported_volume"]["unique_jp_strings_by_sha256"], 2)
+            self.assertEqual(cov_over["exported_volume"]["unique_jp_strings_at_least"], 2)
+
+    def test_tier1_subtraction_symmetry_with_distinct_twin_column_names(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = tmp / "sub_sym.sqlite"
+            c = sqlite3.connect(db_path)
+            try:
+                c.execute('CREATE TABLE "v1_aaa" ("id" INTEGER PRIMARY KEY, "t1_a" TEXT, "res_a" TEXT)')
+                c.execute('INSERT INTO "v1_aaa" VALUES (1, ?, ?)', ("\u3042", "\u3044"))
+                c.execute('CREATE TABLE "v1_bbb" ("id" INTEGER PRIMARY KEY, "t1_b" TEXT, "res_b" TEXT)')
+                c.execute('INSERT INTO "v1_bbb" VALUES (1, ?, ?)', ("\u3042", "\u3044"))
+                c.commit()
+            finally:
+                c.close()
+
+            disc = cfe.discover_jp_tables(
+                db_path,
+                ReadLimits(),
+                excluded_table_columns={"v1_aaa": {"t1_a"}, "v1_bbb": {"t1_b"}},
+                tier1_logical_by_phys={"v1_aaa": "logical_tbl", "v1_bbb": "logical_tbl"},
+            )
+            dedup = cfe.deduplicate_jp_tables(db_path, disc, ReadLimits())
+            self.assertEqual(len(dedup.groups), 1)
+            grp = dedup.groups[0]
+            self.assertEqual(grp.canonical_table.table_name, "v1_aaa")
+            self.assertEqual(grp.canonical_table.remaining_jp_cols, ("res_a",))
+            self.assertEqual(grp.twin_status, "verified_pair")
+
 
 if __name__ == "__main__":
     unittest.main()

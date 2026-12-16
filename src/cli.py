@@ -886,7 +886,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--report",
         dest="report_json",
         metavar="PATH",
-        help="Optional JSON report destination for --validate-sample / --inspect-cdb",
+        help="Optional JSON report destination for --validate-sample / --inspect-cdb / --export-cdb-text",
     )
     parser.add_argument(
         "--max-objects",
@@ -1240,7 +1240,11 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--export-dir, --export-format, and --export-categories require --export-cdb-text")
     if not has_export_cdb and args.export_scope is not None:
         parser.error("--export-scope requires --export-cdb-text")
-    if args.export_scope == "full_jp" and args.export_categories is not None:
+    if (
+        args.export_scope == "full_jp"
+        and args.export_categories is not None
+        and bool(args.export_categories.strip())
+    ):
         parser.error("--export-categories cannot be combined with --export-scope full_jp")
     if args.export_categories is not None:
         from .cdb_anchor_map import EXPORT_CATEGORIES

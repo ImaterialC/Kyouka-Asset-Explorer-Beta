@@ -83,9 +83,10 @@ CDB_FULL_EXPORT_FIELDS: tuple[str, ...] = (
 
 MAX_CELL_CACHE_BYTES = 8 * 1024 * 1024
 MAX_CACHED_CELL_BYTES = 4096
-MAX_TOTAL_COLUMN_PERMUTATIONS = 64
+MAX_TOTAL_COLUMN_PERMUTATIONS = 24
 MAX_IN_MEMORY_SORT_ROWS = 20_000
-MAX_TRACKED_UNIQUE_STRINGS = 2_000_000
+MAX_IN_MEMORY_SORT_BYTES = 16 * 1024 * 1024
+MAX_TRACKED_UNIQUE_STRINGS = 500_000
 
 _MASK256 = (1 << 256) - 1
 _COLUMN_SCAN_CHUNK_SIZE = 100
@@ -184,6 +185,47 @@ def _encode_canonical_row(values: Sequence[Any]) -> bytes:
     return b"".join(_encode_canonical_cell(v) for v in values)
 
 
+def _decode_canonical_row(encoded: bytes) -> tuple[Any, ...]:
+    """Decode a canonical row serialized by ``_encode_canonical_row``."""
+    values: list[Any] = []
+    offset = 0
+    total = len(encoded)
+    while offset < total:
+        tag = encoded[offset : offset + 1]
+        offset += 1
+        if tag == b"N":
+            values.append(None)
+        elif tag == b"I":
+            values.append(struct.unpack_from("!q", encoded, offset)[0])
+            offset += 8
+        elif tag == b"J":
+            size = struct.unpack_from("!I", encoded, offset)[0]
+            offset += 4
+            values.append(int(encoded[offset : offset + size].decode("ascii")))
+            offset += size
+        elif tag == b"F":
+            values.append(struct.unpack_from("!d", encoded, offset)[0])
+            offset += 8
+        elif tag == b"T":
+            size = struct.unpack_from("!I", encoded, offset)[0]
+            offset += 4
+            values.append(encoded[offset : offset + size].decode("utf-8"))
+            offset += size
+        elif tag == b"B":
+            size = struct.unpack_from("!I", encoded, offset)[0]
+            offset += 4
+            values.append(encoded[offset : offset + size])
+            offset += size
+        else:
+            raise ValueError(f"Unknown canonical cell tag: {tag!r}")
+    return tuple(values)
+
+
+def _escape_entry_id_part(part: str) -> str:
+    """Percent-escape '%' and ':' so composite 'table:pk:col' entry IDs are injective."""
+    return part.replace("%", "%25").replace(":", "%3A")
+
+
 def _canonical_pk_scalar_json(value: Any) -> Any:
     """Convert any SQLite PK scalar to a collision-free JSON-serializable value."""
     if value is None:
@@ -273,6 +315,19 @@ def _open_readonly_sqlite(
     try:
         connection.set_progress_handler(_bounded_progress, 1_000)
         connection.execute("PRAGMA query_only = ON")
+    except sqlite3.OperationalError as exc:
+        for item in staged_promotions:
+            item[0].unlink(missing_ok=True)
+        for temp_path, _final_path, _filename, _fmt in temp_items:
+            temp_path.unlink(missing_ok=True)
+        if coverage_temp_path is not None:
+            coverage_temp_path.unlink(missing_ok=True)
+        if export_ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                "full_jp_export",
+                f"SQLite export aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
     except Exception:
         connection.set_progress_handler(None, 0)
         connection.close()
@@ -324,6 +379,7 @@ class DiscoveryResult:
     sqlite_internal_tables: list[str] = field(default_factory=list)
     skipped_views: list[str] = field(default_factory=list)
     skipped_virtual_tables: list[str] = field(default_factory=list)
+    skipped_shadow_tables: list[str] = field(default_factory=list)
     v1_table_count: int = 0
     unexpected_name_tables: list[str] = field(default_factory=list)
     empty_table_count: int = 0
@@ -415,28 +471,56 @@ def discover_jp_tables(
     result = DiscoveryResult()
 
     connection, ticks = _open_readonly_sqlite(sqlite_path, limits, stage="full_jp_discovery")
+    cursor = connection.cursor()
     try:
-        cursor = connection.cursor()
-        master_rows = cursor.execute(
-            "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
-        ).fetchall()
-
         ordinary_tables: list[str] = []
-        for obj_type, name, sql_text in master_rows:
-            obj_type_s = str(obj_type or "").lower()
-            name_s = str(name or "")
-            if obj_type_s == "view":
-                result.skipped_views.append(name_s)
-                continue
-            if obj_type_s != "table":
-                continue
-            if name_s.startswith("sqlite_"):
-                result.sqlite_internal_tables.append(name_s)
-                continue
-            if sql_text and "CREATE VIRTUAL TABLE" in str(sql_text).upper():
-                result.skipped_virtual_tables.append(name_s)
-                continue
-            ordinary_tables.append(name_s)
+        try:
+            table_list_rows = cursor.execute("PRAGMA table_list").fetchall()
+        except sqlite3.OperationalError:
+            if ticks["count"] > limits.max_sqlite_progress_ticks:
+                raise
+            master_rows = cursor.execute(
+                "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+            ).fetchall()
+            for obj_type, name, sql_text in master_rows:
+                obj_type_s = str(obj_type or "").lower()
+                name_s = str(name or "")
+                if obj_type_s == "view":
+                    result.skipped_views.append(name_s)
+                    continue
+                if obj_type_s != "table":
+                    continue
+                if name_s.startswith("sqlite_"):
+                    result.sqlite_internal_tables.append(name_s)
+                    continue
+                if sql_text and str(sql_text).lstrip().upper().startswith("CREATE VIRTUAL TABLE"):
+                    result.skipped_virtual_tables.append(name_s)
+                    continue
+                ordinary_tables.append(name_s)
+        else:
+            main_rows = sorted(
+                (r for r in table_list_rows if str(r[0] or "").lower() == "main"),
+                key=lambda r: (str(r[2] or "").lower(), str(r[1] or "")),
+            )
+            for _schema, name, obj_type, *_rest in main_rows:
+                obj_type_s = str(obj_type or "").lower()
+                name_s = str(name or "")
+                if name_s.startswith("sqlite_"):
+                    result.sqlite_internal_tables.append(name_s)
+                    continue
+                if obj_type_s == "view":
+                    result.skipped_views.append(name_s)
+                    continue
+                if obj_type_s == "virtual":
+                    result.skipped_virtual_tables.append(name_s)
+                    continue
+                if obj_type_s == "shadow":
+                    result.skipped_shadow_tables.append(name_s)
+                    continue
+                if obj_type_s != "table":
+                    continue
+                ordinary_tables.append(name_s)
+            ordinary_tables.sort()
 
         result.ordinary_table_count = len(ordinary_tables)
 
@@ -562,6 +646,13 @@ def discover_jp_tables(
 
         result.discovery_ticks = ticks["count"]
         return result
+    except sqlite3.OperationalError as exc:
+        if ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                "full_jp_discovery",
+                f"SQLite discovery aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
     finally:
         cursor.close()
         connection.set_progress_handler(None, 0)
@@ -616,7 +707,9 @@ def _compute_stage2_profile(
                     hashed = cell_cache.get(key)
                     if hashed is None:
                         encoded = _encode_canonical_cell(val)
-                        hashed = int.from_bytes(hashlib.sha256(encoded).digest(), "big")
+                        hashed = int.from_bytes(
+                            hashlib.blake2b(encoded, digest_size=32).digest(), "big"
+                        )
                         est_bytes = len(encoded) + 96
                         if len(encoded) <= MAX_CACHED_CELL_BYTES:
                             if cache_bytes + est_bytes > MAX_CELL_CACHE_BYTES:
@@ -728,6 +821,8 @@ def _streaming_pk_tables_equal(
                     return None
                 prev_pk_a = pk_a
                 prev_pk_b = pk_b
+                if pk_a != pk_b:
+                    return False
                 for val_a, val_b in zip(row_a[pk_n:], row_b[pk_n:]):
                     if _canonical_cell(val_a) != _canonical_cell(val_b):
                         return False
@@ -744,46 +839,48 @@ def _iter_sorted_canonical_rows(
     temp_dir: Path,
 ):
     """Yield canonical encoded rows in sorted byte order (in-memory or external merge-sort)."""
+    del row_count  # Row and byte bounds are enforced dynamically during streaming.
     select_sql = ", ".join(_quote_ident(c) for c in ordered_cols)
     cur = connection.execute(f"SELECT {select_sql} FROM {_quote_ident(table_name)}")
-    if row_count <= MAX_IN_MEMORY_SORT_ROWS:
-        try:
-            rows = [_encode_canonical_row(r) for r in cur.fetchall()]
-        finally:
-            cur.close()
-        rows.sort()
-        yield from rows
-        return
 
     run_paths: list[Path] = []
+    chunk_rows: list[bytes] = []
+    chunk_bytes = 0
+    run_idx = 0
+
+    def _spill_chunk() -> None:
+        nonlocal chunk_bytes, run_idx
+        chunk_rows.sort()
+        run_path = temp_dir / f"run_{id(ordered_cols)}_{run_idx}.bin"
+        with run_path.open("wb") as fh:
+            for item in chunk_rows:
+                fh.write(struct.pack("!I", len(item)))
+                fh.write(item)
+        run_paths.append(run_path)
+        chunk_rows.clear()
+        chunk_bytes = 0
+        run_idx += 1
+
     try:
-        chunk_rows: list[bytes] = []
-        run_idx = 0
         while True:
             batch = cur.fetchmany(_BATCH_SIZE)
             if not batch:
                 break
             for row in batch:
-                chunk_rows.append(_encode_canonical_row(row))
-            if len(chunk_rows) >= MAX_IN_MEMORY_SORT_ROWS:
-                chunk_rows.sort()
-                run_path = temp_dir / f"run_{id(ordered_cols)}_{run_idx}.bin"
-                with run_path.open("wb") as fh:
-                    for item in chunk_rows:
-                        fh.write(struct.pack("!I", len(item)))
-                        fh.write(item)
-                run_paths.append(run_path)
-                chunk_rows.clear()
-                run_idx += 1
-        if chunk_rows:
+                encoded = _encode_canonical_row(row)
+                chunk_rows.append(encoded)
+                chunk_bytes += len(encoded)
+                if (
+                    len(chunk_rows) >= MAX_IN_MEMORY_SORT_ROWS
+                    or chunk_bytes >= MAX_IN_MEMORY_SORT_BYTES
+                ):
+                    _spill_chunk()
+        if not run_paths:
             chunk_rows.sort()
-            run_path = temp_dir / f"run_{id(ordered_cols)}_{run_idx}.bin"
-            with run_path.open("wb") as fh:
-                for item in chunk_rows:
-                    fh.write(struct.pack("!I", len(item)))
-                    fh.write(item)
-            run_paths.append(run_path)
-            chunk_rows.clear()
+            yield from chunk_rows
+            return
+        if chunk_rows:
+            _spill_chunk()
     finally:
         cur.close()
 
@@ -1194,6 +1291,13 @@ def deduplicate_jp_tables(
         result.groups.sort(key=lambda g: g.canonical_table.table_name)
         result.dedup_ticks = ticks["count"]
         return result
+    except sqlite3.OperationalError as exc:
+        if ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                "full_jp_dedup",
+                f"SQLite deduplication aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
     finally:
         connection.set_progress_handler(None, 0)
         connection.close()
@@ -1215,6 +1319,24 @@ def _iter_table_export_rows(
         sel_sql = ", ".join(_quote_ident(c) for c in select_cols)
         ord_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in table.pk_cols)
         cur = connection.execute(f"SELECT {sel_sql} FROM {q_tbl} ORDER BY {ord_sql}")
+        pending_pk_token: str | None = None
+        pending_group: list[tuple[str, tuple[Any, ...]]] = []
+
+        def _flush_pk_group():
+            if not pending_group or pending_pk_token is None:
+                return
+            if len(pending_group) == 1:
+                rec_key, jp_vals = pending_group[0]
+                yield pending_pk_token, rec_key, jp_vals
+            else:
+                sorted_group = sorted(
+                    pending_group,
+                    key=lambda item: _encode_canonical_row(item[1]),
+                )
+                for occ_idx, (rec_key, jp_vals) in enumerate(sorted_group, start=1):
+                    yield f"{pending_pk_token}#occ{occ_idx}", rec_key, jp_vals
+            pending_group.clear()
+
         try:
             while True:
                 batch = cur.fetchmany(_BATCH_SIZE)
@@ -1224,7 +1346,11 @@ def _iter_table_export_rows(
                     pk_vals = [row[col_idx[c]] for c in table.pk_cols]
                     pk_token, record_key = _format_pk_tokens(table.pk_cols, pk_vals)
                     jp_vals = tuple(row[col_idx[c]] for c in jp_cols_sorted)
-                    yield pk_token, record_key, jp_vals
+                    if pending_pk_token is not None and pk_token != pending_pk_token:
+                        yield from _flush_pk_group()
+                    pending_pk_token = pk_token
+                    pending_group.append((record_key, jp_vals))
+            yield from _flush_pk_group()
         finally:
             cur.close()
         return
@@ -1246,18 +1372,22 @@ def _iter_table_export_rows(
             cur.close()
         return
 
-    # All three rowid aliases are shadowed by user columns: deterministic sorted row order.
+    # All three rowid aliases are shadowed by user columns: bounded external merge-sort.
     jp_idx = tuple(table.all_cols.index(c) for c in jp_cols_sorted)
-    sel_sql = ", ".join(_quote_ident(c) for c in table.all_cols)
-    cur = connection.execute(f"SELECT {sel_sql} FROM {q_tbl}")
-    try:
-        raw_rows = cur.fetchall()
-    finally:
-        cur.close()
-    raw_rows.sort(key=_encode_canonical_row)
-    for row_num, row in enumerate(raw_rows, start=1):
-        token = f"row#{row_num}"
-        yield token, token, tuple(row[i] for i in jp_idx)
+    with tempfile.TemporaryDirectory(prefix="kyouka-cdb-export-sort-") as tmp_name:
+        for row_num, encoded_row in enumerate(
+            _iter_sorted_canonical_rows(
+                connection,
+                table.table_name,
+                table.all_cols,
+                table.row_count,
+                Path(tmp_name),
+            ),
+            start=1,
+        ):
+            decoded = _decode_canonical_row(encoded_row)
+            token = f"row#{row_num}"
+            yield token, token, tuple(decoded[i] for i in jp_idx)
 
 
 def stage_cdb_jp_texts(
@@ -1374,6 +1504,7 @@ def stage_cdb_jp_texts(
                     col_bytes = {c: 0 for c in jp_cols_sorted}
                     col_unique: dict[str, set[bytes]] = {c: set() for c in jp_cols_sorted}
                     col_unique_capped = {c: False for c in jp_cols_sorted}
+                    table_unique_tracked = 0
                     table_exported_cells = 0
 
                     for pk_token, record_key, jp_vals in _iter_table_export_rows(
@@ -1384,10 +1515,16 @@ def stage_cdb_jp_texts(
                                 continue
                             raw_utf8 = raw_val.encode("utf-8")
                             digest_bytes = hashlib.sha256(raw_utf8).digest()
+                            short_digest = digest_bytes[:16]
                             text_sha256 = digest_bytes.hex()
 
+                            entry_id = (
+                                f"{_escape_entry_id_part(table.table_name)}:"
+                                f"{_escape_entry_id_part(pk_token)}:"
+                                f"{_escape_entry_id_part(col_name)}"
+                            )
                             entry = {
-                                "entry_id": f"{table.table_name}:{pk_token}:{col_name}",
+                                "entry_id": entry_id,
                                 "scope": row_scope,
                                 "source_table": source_table_label,
                                 "obfuscated_table": table.table_name,
@@ -1419,15 +1556,18 @@ def stage_cdb_jp_texts(
 
                             col_cells[col_name] += 1
                             col_bytes[col_name] += len(raw_utf8)
-                            if len(col_unique[col_name]) < MAX_TRACKED_UNIQUE_STRINGS:
-                                col_unique[col_name].add(digest_bytes)
-                            else:
-                                col_unique_capped[col_name] = True
+                            if short_digest not in col_unique[col_name]:
+                                if table_unique_tracked < MAX_TRACKED_UNIQUE_STRINGS:
+                                    col_unique[col_name].add(short_digest)
+                                    table_unique_tracked += 1
+                                else:
+                                    col_unique_capped[col_name] = True
 
-                            if len(unique_digests) < MAX_TRACKED_UNIQUE_STRINGS:
-                                unique_digests.add(digest_bytes)
-                            else:
-                                unique_strings_capped = True
+                            if short_digest not in unique_digests:
+                                if len(unique_digests) < MAX_TRACKED_UNIQUE_STRINGS:
+                                    unique_digests.add(short_digest)
+                                else:
+                                    unique_strings_capped = True
 
                             table_exported_cells += 1
                             total_cells += 1
@@ -1544,6 +1684,7 @@ def stage_cdb_jp_texts(
                 "sqlite_internal_tables": list(discovery.sqlite_internal_tables),
                 "skipped_views": list(discovery.skipped_views),
                 "skipped_virtual_tables": list(discovery.skipped_virtual_tables),
+                "skipped_shadow_tables": list(discovery.skipped_shadow_tables),
                 "v1_table_count": discovery.v1_table_count,
                 "unexpected_name_tables": list(discovery.unexpected_name_tables),
                 "empty_table_count": discovery.empty_table_count,
@@ -1571,6 +1712,7 @@ def stage_cdb_jp_texts(
                 "jp_columns_exported": total_jp_columns,
                 "jp_cells_exported": total_cells,
                 "unique_jp_strings_by_sha256": len(unique_digests),
+                "unique_jp_strings_at_least": len(unique_digests),
                 "unique_strings_capped": unique_strings_capped,
                 "utf8_bytes_total": total_utf8_bytes,
                 "pk_arity_breakdown": pk_arity_breakdown,
@@ -1628,6 +1770,7 @@ def stage_cdb_jp_texts(
             "jp_columns_exported": total_jp_columns,
             "jp_cells_exported": total_cells,
             "unique_jp_strings_by_sha256": len(unique_digests),
+            "unique_jp_strings_at_least": len(unique_digests),
             "unique_strings_capped": unique_strings_capped,
             "utf8_bytes_total": total_utf8_bytes,
             "by_classification": dict(coverage_report["deduplication"]["by_classification"]),
@@ -1640,6 +1783,19 @@ def stage_cdb_jp_texts(
             "elapsed_seconds": elapsed_seconds,
         }
         return staged_promotions, compact_summary, coverage_report, sanitized_warnings
+    except sqlite3.OperationalError as exc:
+        for item in staged_promotions:
+            item[0].unlink(missing_ok=True)
+        for temp_path, _final_path, _filename, _fmt in temp_items:
+            temp_path.unlink(missing_ok=True)
+        if coverage_temp_path is not None:
+            coverage_temp_path.unlink(missing_ok=True)
+        if export_ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                "full_jp_export",
+                f"SQLite export aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
     except Exception:
         for item in staged_promotions:
             item[0].unlink(missing_ok=True)
@@ -1659,6 +1815,7 @@ __all__ = [
     "EXPORT_SCOPES",
     "FULL_EXPORT_STEM",
     "MAX_CELL_CACHE_BYTES",
+    "MAX_IN_MEMORY_SORT_BYTES",
     "MAX_IN_MEMORY_SORT_ROWS",
     "MAX_TOTAL_COLUMN_PERMUTATIONS",
     "MAX_TRACKED_UNIQUE_STRINGS",

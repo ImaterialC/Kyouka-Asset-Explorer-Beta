@@ -9685,8 +9685,10 @@ class KyoukaAssetExplorerApp:
                     f"Exported entries ({int(cdb_info.get('total_exported_entries', 0)):,} total): "
                     + ", ".join(cat_parts)
                 )
+        raw_outcome = cdb_info.get("outcome")
+        m04b_ok = raw_outcome is None or str(raw_outcome) in {"complete", "partial"}
         full_jp = cdb_info.get("full_jp_extract") or {}
-        if isinstance(full_jp, Mapping) and full_jp:
+        if m04b_ok and isinstance(full_jp, Mapping) and full_jp:
             label = "All JP (anchor-free)" if full_jp.get("export_scope") == "full_jp" else "Residual JP (M-04B)"
             lines.append(
                 f"{label}: {int(full_jp.get('canonical_tables_exported', 0)):,} tables, "
@@ -9694,7 +9696,7 @@ class KyoukaAssetExplorerApp:
                 f"{int(full_jp.get('jp_cells_exported', 0)):,} entries "
                 f"({int(full_jp.get('unique_jp_strings_by_sha256', 0)):,} unique)"
             )
-        if cdb_info.get("coverage_report_path"):
+        if m04b_ok and cdb_info.get("coverage_report_path"):
             lines.append(f"Coverage report: {cdb_info['coverage_report_path']}")
         warnings = cdb_info.get("warnings") or []
         if warnings:
