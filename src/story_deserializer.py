@@ -387,6 +387,9 @@ def extract_story_command_texts(
     cmd_limit = None if max_commands is None else max(0, int(max_commands))
     field_limit = None if max_fields is None else max(0, int(max_fields))
     text_limit = None if max_text_length is None else max(1, int(max_text_length))
+    max_raw_arg_bytes = (
+        None if text_limit is None else ((4 * text_limit + 2) // 3) * 4
+    )
 
     commands: list[StoryCommandRecord] = []
     text_fields: list[UnityTextField] = []
@@ -463,6 +466,14 @@ def extract_story_command_texts(
                 malformed_record = True
                 break
 
+            if max_raw_arg_bytes is not None and length > max_raw_arg_bytes:
+                fs += length
+                decoded_args.append("")
+                oversized_text_count += 1
+                truncation_reasons.add("max_text_length")
+                arg_idx += 1
+                continue
+
             arg_bytes = bytes(view[fs : fs + length])
             fs += length
             text, arg_warnings, had_anomaly = _decode_story_argument_strict(arg_bytes)
@@ -506,6 +517,7 @@ def extract_story_command_texts(
 
         jp_arg_indices: list[int] = []
         hit_field_limit = False
+        emitted_in_cmd = 0
         for current_arg_idx, arg_text in enumerate(decoded_args):
             is_jp = contains_japanese_text(arg_text)
             if is_jp:
@@ -528,10 +540,12 @@ def extract_story_command_texts(
                     source_text=arg_text,
                 )
             )
+            emitted_in_cmd += 1
 
         if hit_field_limit:
             stop_stream = True
-            break
+            if emitted_in_cmd == 0:
+                break
 
         command_key = f"{cmd_id_enum.value}:{cmd_name}"
         if command_key in command_id_counts:
@@ -542,7 +556,12 @@ def extract_story_command_texts(
             command_id_counts_truncated = True
 
         if is_unknown:
-            unknown_counts[cmd_name] = unknown_counts.get(cmd_name, 0) + 1
+            if cmd_name in unknown_counts:
+                unknown_counts[cmd_name] += 1
+            elif len(unknown_counts) < MAX_STORY_COMMAND_ID_KEYS:
+                unknown_counts[cmd_name] = 1
+            else:
+                command_id_counts_truncated = True
 
         if jp_arg_indices:
             japanese_command_count += 1

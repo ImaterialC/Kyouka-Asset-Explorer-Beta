@@ -411,6 +411,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                                 )
                             story_result = extract_story_command_texts(
                                 story_payload,
+                                max_commands=extraction_bounds.max_nodes,
                                 max_fields=extraction_bounds.max_fields,
                                 max_text_length=extraction_bounds.max_text_length,
                                 collect_commands=False,
@@ -462,49 +463,62 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             japanese_texts = ()
                             content_parse_status = "failed"
                             content_parse_error = f"{type(exc).__name__}: {exc}"[:1000]
+                    elif text_asset_category == BundleContentProfile.SPINE_ONLY.value:
+                        japanese_texts = ()
                     elif sniffed_kind == TextAssetPayloadKind.BINARY_OPAQUE:
                         japanese_texts = ()
-                        content_parse_status = "opaque_binary"
+                        if isinstance(raw_payload, (str, bytes, bytearray, memoryview)) and len(raw_payload) > 0:
+                            content_parse_status = "opaque_binary"
                     elif sniffed_kind == TextAssetPayloadKind.UTF16_UNSUPPORTED:
                         japanese_texts = ()
                         content_parse_status = "partial"
                         content_parse_error = "Unsupported UTF-16 TextAsset payload encoding."
                     else:
-                        text_result = extract_text_asset_fields_detailed(
-                            raw_payload,
-                            bounds=extraction_bounds,
-                        )
-                        japanese_texts = text_result.fields
-                        malformed_json_note = ""
-                        if sniffed_kind == TextAssetPayloadKind.JSON:
-                            decoded_json_check = decode_text_asset_payload(raw_payload)
-                            if decoded_json_check is not None:
+                        decoded_payload = decode_text_asset_payload(raw_payload)
+                        if decoded_payload is None:
+                            japanese_texts = ()
+                            if raw_payload is not None and (
+                                not isinstance(raw_payload, (str, bytes, bytearray, memoryview))
+                                or len(raw_payload) > 0
+                            ):
+                                content_parse_status = "partial"
+                                content_parse_error = (
+                                    "TextAsset payload could not be decoded as valid UTF-8."
+                                )
+                        else:
+                            text_result = extract_text_asset_fields_detailed(
+                                decoded_payload,
+                                bounds=extraction_bounds,
+                            )
+                            japanese_texts = text_result.fields
+                            malformed_json_note = ""
+                            if sniffed_kind == TextAssetPayloadKind.JSON and decoded_payload:
                                 try:
-                                    json.loads(decoded_json_check)
+                                    json.loads(decoded_payload)
                                 except (json.JSONDecodeError, UnicodeError, ValueError):
                                     malformed_json_note = (
                                         "Malformed JSON TextAsset; fell back to raw UTF-8 text."
                                     )
-                        if text_result.truncated or malformed_json_note:
-                            content_parse_status = "partial"
-                            if text_result.truncated:
-                                text_truncated = True
-                                text_truncation_reason = ",".join(
-                                    text_result.truncation_reasons
-                                )
-                            notes = [
-                                item
-                                for item in (
-                                    malformed_json_note,
-                                    (
-                                        f"Text extraction truncated ({text_truncation_reason})"
-                                        if text_truncated
-                                        else ""
-                                    ),
-                                )
-                                if item
-                            ]
-                            content_parse_error = "; ".join(notes)[:1000]
+                            if text_result.truncated or malformed_json_note:
+                                content_parse_status = "partial"
+                                if text_result.truncated:
+                                    text_truncated = True
+                                    text_truncation_reason = ",".join(
+                                        text_result.truncation_reasons
+                                    )
+                                notes = [
+                                    item
+                                    for item in (
+                                        malformed_json_note,
+                                        (
+                                            f"Text extraction truncated ({text_truncation_reason})"
+                                            if text_truncated
+                                            else ""
+                                        ),
+                                    )
+                                    if item
+                                ]
+                                content_parse_error = "; ".join(notes)[:1000]
 
                 if object_type in ("MonoBehaviour", "ScriptableObject") and data is not None:
                     if object_type == "MonoBehaviour":
@@ -513,14 +527,16 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             script_namespace,
                             script_assembly,
                         ) = read_monoscript_metadata(data)
+                    has_custom_tree = False
                     try:
-                        if not has_game_specific_typetree(
+                        has_custom_tree = has_game_specific_typetree(
                             obj,
                             env,
                             script_name=script_name,
                             script_namespace=script_namespace,
                             script_assembly=script_assembly,
-                        ):
+                        )
+                        if not has_custom_tree:
                             raise RuntimeError(
                                 "No game-specific serialized TypeTree or generated class nodes are available."
                             )
@@ -556,6 +572,8 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                         name_error = "; ".join(
                             item for item in (name_error, tree_error) if item
                         )
+                        content_parse_status = "failed" if has_custom_tree else "unparsed_typetree"
+                        content_parse_error = tree_error[:1000]
 
                 if japanese_texts:
                     extracted_text_fields += len(japanese_texts)
@@ -621,14 +639,19 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             del env
 
         scan_status = "complete"
-        for rec in records:
-            if rec.text_truncated or rec.content_parse_status in {
-                "partial",
-                "failed",
-                "no_commands",
-            }:
-                scan_status = "partial"
-                break
+        if counts["unparsed_script_objects"] > 0:
+            scan_status = "partial"
+        else:
+            for rec in records:
+                if rec.text_truncated or rec.content_parse_status in {
+                    "partial",
+                    "failed",
+                    "no_commands",
+                    "unparsed_typetree",
+                    "opaque_binary",
+                }:
+                    scan_status = "partial"
+                    break
 
         return BundleContentSummary(**counts, scan_status=scan_status), records
 

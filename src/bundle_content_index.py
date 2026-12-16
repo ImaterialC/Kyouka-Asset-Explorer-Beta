@@ -197,17 +197,13 @@ def _looks_like_story_binary(head: bytes, full_len: int) -> bool:
         return False
     offset = 0
     saw_valid_arg = False
-    commands_checked = 0
-    while offset + 6 <= len(head) and commands_checked < 8:
+    while offset + 6 <= len(head):
         cmd_id = int(struct.unpack(">H", head[offset : offset + 2])[0])
-        if cmd_id > 1024:
-            return False
         arg_len = int(struct.unpack(">i", head[offset + 2 : offset + 6])[0])
         if arg_len < 0:
             return False
         if arg_len == 0:
             offset += 6
-            commands_checked += 1
             if offset == full_len:
                 return saw_valid_arg or (cmd_id > 0 and full_len == 6)
             continue
@@ -239,6 +235,8 @@ def _looks_like_story_binary(head: bytes, full_len: int) -> bool:
 
         # First argument exceeds max_sniff_bytes: validate all sampled prefix bytes
         # as strict non-padded Base64 alphabet characters against full_len.
+        if arg_len % 4 != 0:
+            return False
         sampled = _unmask_story_bytes(head[arg_start:])
         if len(sampled) < 16:
             return False
@@ -313,21 +311,23 @@ def classify_text_asset_name(
     value = str(name or "").strip().casefold()
     bundle = str(bundle_name or "").strip().casefold()
 
+    kind: TextAssetPayloadKind | None = None
     if payload is not None:
         kind = sniff_text_asset_payload(payload)
         if kind == TextAssetPayloadKind.SPINE_CYSP:
             return BundleContentProfile.SPINE_ONLY.value
         if kind == TextAssetPayloadKind.STORY_BINARY:
             return BundleContentProfile.STORY_ONLY.value
-        if kind == TextAssetPayloadKind.JSON:
-            return BundleContentProfile.TEXT_ONLY.value
-        # For unstructured UTF-8/UTF-16/empty/opaque bytes, fall back to
-        # filename/bundle-name hints so corrupt or malformed storydata* payloads
-        # still route to Story parsing and enforce Story payload budgets.
 
     if value.endswith((".cysp", ".skel", ".skel.bytes")):
         return BundleContentProfile.SPINE_ONLY.value
+    if kind == TextAssetPayloadKind.JSON:
+        return BundleContentProfile.TEXT_ONLY.value
     if value.endswith((".atlas", ".atlas.txt")):
+        return BundleContentProfile.TEXT_ONLY.value
+    if kind == TextAssetPayloadKind.UTF8_TEXT:
+        if "storydata" in value:
+            return BundleContentProfile.STORY_ONLY.value
         return BundleContentProfile.TEXT_ONLY.value
     if "storydata" in value or "storydata" in bundle:
         return BundleContentProfile.STORY_ONLY.value
@@ -431,9 +431,10 @@ class BundleContentIndex:
             ).strip().casefold():
                 return None
             counts = entry["content"]
-            raw_status = str(
-                counts.get("scan_status", entry.get("scan_status", "complete")) or "complete"
-            ).strip().casefold()
+            raw_val = counts.get("scan_status")
+            if raw_val is None or str(raw_val).strip() == "":
+                raw_val = entry.get("scan_status")
+            raw_status = str(raw_val or "").strip().casefold()
             scan_status = raw_status if raw_status in VALID_SCAN_STATUSES else "partial"
             return BundleContentSummary(
                 story_assets=max(0, int(counts.get("story_assets", 0))),
@@ -471,7 +472,7 @@ class BundleContentIndex:
         )
         if key is None:
             return
-        raw_status = str(getattr(summary, "scan_status", "complete") or "complete").strip().casefold()
+        raw_status = str(getattr(summary, "scan_status", "") or "").strip().casefold()
         scan_status = raw_status if raw_status in VALID_SCAN_STATUSES else "partial"
         content_dict = asdict(summary)
         content_dict["scan_status"] = scan_status

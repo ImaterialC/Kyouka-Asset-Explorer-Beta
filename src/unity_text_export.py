@@ -27,7 +27,11 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import __version__
-from .asset_bundle import BundleInspectionLimitError, _get_unitypy
+from .asset_bundle import (
+    MAX_BUNDLE_JAPANESE_TEXT_BYTES,
+    BundleInspectionLimitError,
+    _get_unitypy,
+)
 from .bundle_content_index import (
     BundleContentProfile,
     TextAssetPayloadKind,
@@ -41,12 +45,12 @@ from .coneshell_v3 import (
     SQLITE_MAGIC,
     V3_MAGIC,
     _atomic_promote,
+    _canonical,
     _ensure_distinct_paths,
     _hash_staged_file,
     _is_reparse_or_symlink,
     _reject_link_components,
     _validate_output_target,
-    _write_json_atomic,
 )
 from .monobehaviour_extractors import (
     extract_consttext_records,
@@ -73,7 +77,9 @@ FORBIDDEN_NON_UNITY_EXTENSIONS = frozenset(
     {".cdb", ".sig", ".db", ".sqlite", ".sqlite3", ".db3"}
 )
 VALID_EXPORT_FORMATS = frozenset({"csv", "tsv", "json", "all"})
+V2_MAGIC = 0x02007ADA  # Little-endian wire bytes: DA 7A 00 02
 V4_MAGIC = 0x04007ADA  # Little-endian wire bytes: DA 7A 00 04
+CDB_0004_MAGIC = 0xB86F4E76  # Little-endian wire bytes: 76 4E 6F B8
 _MAX_UNPARSED_CLASS_KEYS = 100
 
 
@@ -88,6 +94,50 @@ class UnityExportLimits:
     max_unique_digests: int = 500_000
     max_objects_per_bundle: int = 100_000
     max_staged_output_bytes: int = 1024 * 1024 * 1024
+    max_raw_text_bytes_per_bundle: int = MAX_BUNDLE_JAPANESE_TEXT_BYTES
+
+    def __post_init__(self) -> None:
+        for name in (
+            "max_files",
+            "max_total_input_bytes",
+            "max_total_rows",
+            "max_total_text_bytes",
+            "max_unique_digests",
+            "max_objects_per_bundle",
+            "max_staged_output_bytes",
+            "max_raw_text_bytes_per_bundle",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+
+
+class _InputBudgetExceeded(Exception):
+    """Raised when reading/sizing a bundle would exceed remaining max_total_input_bytes."""
+
+
+class _ExportWriterError(Exception):
+    """Raised when staging/writing/serializing an output row fails."""
+
+
+class _PromotionRollbackError(Exception):
+    """Raised when atomic promotion fails and rollback also encounters errors."""
+
+    def __init__(self, cause: Exception, rollback_errors: list[str]) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.rollback_errors = rollback_errors
+
+
+@dataclass(frozen=True)
+class _BundleDiscoveryResult:
+    bundles: list[tuple[Path, str]]
+    skipped_count: int
+    skipped_reasons: dict[str, int]
+    run_warnings: list[str]
+    fatal_error: str | None
+    source_canonicals: set[str]
+    source_dev_inos: set[tuple[int, int]]
 
 
 def _value(data: Any, key: str, default: Any = None) -> Any:
@@ -142,20 +192,34 @@ def _sniff_forbidden_magic(path: Path) -> str | None:
         return "forbidden_magic:sqlite3"
     if len(header) >= 4:
         magic_le = int(struct.unpack("<I", header[:4])[0])
+        if magic_le == V2_MAGIC:
+            return "forbidden_magic:coneshell_v2"
         if magic_le == V3_MAGIC:
             return "forbidden_magic:coneshell_v3"
         if magic_le == V4_MAGIC:
             return "forbidden_magic:coneshell_v4"
+        if magic_le == CDB_0004_MAGIC:
+            return "forbidden_magic:cdb_0004"
     return None
 
 
-def _hash_bundle_file(path: Path) -> tuple[int, str, str]:
+def _hash_bundle_file(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+) -> tuple[int, str, str]:
     md5 = hashlib.md5(usedforsecurity=False)
     sha256 = hashlib.sha256()
     size = 0
     with path.open("rb") as stream:
+        if max_bytes is not None:
+            st = os.fstat(stream.fileno())
+            if st.st_size > max_bytes:
+                raise _InputBudgetExceeded()
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             size += len(chunk)
+            if max_bytes is not None and size > max_bytes:
+                raise _InputBudgetExceeded()
             md5.update(chunk)
             sha256.update(chunk)
     return size, md5.hexdigest(), sha256.hexdigest()
@@ -186,14 +250,26 @@ def _promote_staged_outputs(
         staged_stat = staged_path.lstat()
         verified.append((label, staged_path, dest_path, byte_size, sha256_hex, staged_stat))
 
-    promoted: list[tuple[Path, Path | None]] = []
+    newly_promoted: list[Path] = []
+    backups: list[tuple[Path, Path]] = []
     cleanup_warnings: list[str] = []
     output_manifest: dict[str, dict[str, Any]] = {}
 
     try:
         for label, staged_path, dest_path, byte_size, sha256_hex, staged_stat in verified:
-            backup_path: Path | None = None
-            if overwrite and dest_path.exists():
+            had_existing = False
+            if overwrite and os.path.lexists(dest_path):
+                dest_st = dest_path.lstat()
+                if (
+                    _is_reparse_or_symlink(dest_path)
+                    or dest_path.is_dir()
+                    or not stat.S_ISREG(dest_st.st_mode)
+                    or dest_st.st_nlink > 1
+                ):
+                    raise CdbError(
+                        "atomic_output_write",
+                        f"Refusing to overwrite symlink, reparse point, directory, or hardlinked file: {dest_path}.",
+                    )
                 fd, bak_name = tempfile.mkstemp(
                     prefix=f".{dest_path.name}.",
                     suffix=".bak",
@@ -201,52 +277,57 @@ def _promote_staged_outputs(
                 )
                 os.close(fd)
                 backup_path = Path(bak_name)
-                os.replace(dest_path, backup_path)
+                try:
+                    os.replace(dest_path, backup_path)
+                except Exception:
+                    backup_path.unlink(missing_ok=True)
+                    raise
+                backups.append((backup_path, dest_path))
+                had_existing = True
+
+            warnings = _atomic_promote(
+                staged_path,
+                dest_path,
+                overwrite=overwrite,
+                expected_staged_stat=staged_stat,
+            )
+            cleanup_warnings.extend(warnings)
+            if not had_existing:
+                newly_promoted.append(dest_path)
+            output_manifest[label] = {
+                "path": str(dest_path.resolve()),
+                "bytes": byte_size,
+                "sha256": sha256_hex,
+            }
+
+        for backup_path, _orig_path in backups:
             try:
-                warnings = _atomic_promote(
-                    staged_path,
-                    dest_path,
-                    overwrite=overwrite,
-                    expected_staged_stat=staged_stat,
+                backup_path.unlink(missing_ok=True)
+            except OSError as exc:
+                cleanup_warnings.append(
+                    f"Promoted cleanly, but backup cleanup failed for {backup_path.name}: {exc}"
                 )
-                cleanup_warnings.extend(warnings)
-                promoted.append((dest_path, backup_path))
-                output_manifest[label] = {
-                    "path": str(dest_path.resolve()),
-                    "bytes": byte_size,
-                    "sha256": sha256_hex,
-                }
-            except Exception:
-                if backup_path is not None and backup_path.exists():
-                    try:
-                        os.replace(backup_path, dest_path)
-                    except OSError:
-                        pass
-                raise
-    except Exception:
+        return output_manifest, cleanup_warnings
+    except Exception as exc:
         # Roll back all previously promoted destinations in reverse order.
-        for dest_path, backup_path in reversed(promoted):
+        rollback_errors: list[str] = []
+        for promoted_path in reversed(newly_promoted):
             try:
-                if backup_path is not None and backup_path.exists():
-                    os.replace(backup_path, dest_path)
-                else:
-                    dest_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+                promoted_path.unlink(missing_ok=True)
+            except OSError as rb_exc:
+                rollback_errors.append(f"unlink {promoted_path.name}: {rb_exc}")
+        for backup_path, orig_path in reversed(backups):
+            try:
+                if os.path.lexists(backup_path):
+                    os.replace(backup_path, orig_path)
+            except OSError as rb_exc:
+                rollback_errors.append(f"restore {orig_path.name}: {rb_exc}")
+        if rollback_errors:
+            raise _PromotionRollbackError(exc, rollback_errors) from exc
+        raise
+    finally:
         for _label, staged_path, _dest_path, _sz, _h, _st in verified:
             staged_path.unlink(missing_ok=True)
-        raise
-    else:
-        for _dest_path, backup_path in promoted:
-            if backup_path is not None:
-                try:
-                    backup_path.unlink(missing_ok=True)
-                except OSError as exc:
-                    cleanup_warnings.append(
-                        f"Promoted cleanly, but backup cleanup failed for {backup_path.name}: {exc}"
-                    )
-
-    return output_manifest, cleanup_warnings
 
 
 class _StreamingExportWriters:
@@ -289,29 +370,34 @@ class _StreamingExportWriters:
             raise
 
     def write_entry(self, entry: Mapping[str, Any]) -> None:
-        context = entry.get("context") or {}
-        context_json = json.dumps(
-            context,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            default=str,
-        )
-        for fmt, writer in self._csv_writers.items():
-            row = {
-                field: spreadsheet_safe_cell(entry.get(field, ""))
-                for field in TRANSLATION_TABLE_FIELDS
-                if field != "context_json"
-            }
-            row["context_json"] = context_json
-            writer.writerow(row)
-
-        if self._json_handle is not None:
-            if not self._json_first:
-                self._json_handle.write(",\n")
-            self._json_first = False
-            self._json_handle.write(
-                json.dumps(dict(entry), ensure_ascii=False, default=str)
+        try:
+            context = entry.get("context") or {}
+            context_json = json.dumps(
+                context,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
             )
+            json_payload = (
+                json.dumps(dict(entry), ensure_ascii=False, default=str)
+                if self._json_handle is not None
+                else None
+            )
+            for fmt, writer in self._csv_writers.items():
+                row = {
+                    field: spreadsheet_safe_cell(entry.get(field, ""))
+                    for field in TRANSLATION_TABLE_FIELDS
+                    if field != "context_json"
+                }
+                row["context_json"] = context_json
+                writer.writerow(row)
+
+            if self._json_handle is not None and json_payload is not None:
+                chunk = json_payload if self._json_first else (",\n" + json_payload)
+                self._json_handle.write(chunk)
+                self._json_first = False
+        except Exception as exc:
+            raise _ExportWriterError(f"{type(exc).__name__}: {exc}") from exc
 
     def finalize_staged(self) -> list[tuple[str, Path, Path]]:
         if self._closed:
@@ -345,18 +431,25 @@ class _StreamingExportWriters:
 def _discover_unity_bundles(
     input_path: Path,
     limits: UnityExportLimits,
-) -> tuple[list[tuple[Path, str]], int, dict[str, int], list[str], str | None]:
-    """Walk input_path safely under G-07 allowlist + magic rules.
-
-    Returns ``(bundles, skipped_count, skipped_reasons, run_warnings, fatal_error)``.
-    """
+) -> _BundleDiscoveryResult:
+    """Walk input_path safely under G-07 allowlist + magic rules."""
     _reject_link_components(input_path)
     if not input_path.exists():
-        return [], 0, {}, [], f"Input path does not exist: {input_path}"
+        return _BundleDiscoveryResult(
+            bundles=[],
+            skipped_count=0,
+            skipped_reasons={},
+            run_warnings=[],
+            fatal_error=f"Input path does not exist: {input_path}",
+            source_canonicals=set(),
+            source_dev_inos=set(),
+        )
 
     skipped_count = 0
     skipped_reasons: dict[str, int] = {}
     run_warnings: list[str] = []
+    source_canonicals: set[str] = set()
+    source_dev_inos: set[tuple[int, int]] = set()
 
     def _note_skip(reason: str) -> None:
         nonlocal skipped_count
@@ -366,17 +459,60 @@ def _discover_unity_bundles(
     if input_path.is_file():
         st = input_path.lstat()
         if _is_reparse_or_symlink(input_path) or not stat.S_ISREG(st.st_mode):
-            return [], 0, {}, [], f"Input must be a regular non-symlink file: {input_path}"
+            return _BundleDiscoveryResult(
+                bundles=[],
+                skipped_count=0,
+                skipped_reasons={},
+                run_warnings=[],
+                fatal_error=f"Input must be a regular non-symlink file: {input_path}",
+                source_canonicals=source_canonicals,
+                source_dev_inos=source_dev_inos,
+            )
+        source_canonicals.add(_canonical(input_path))
+        if st.st_ino:
+            source_dev_inos.add((st.st_dev, st.st_ino))
         ext_reason = _check_non_unity_extension(input_path)
         if ext_reason is not None:
-            return [], 1, {ext_reason: 1}, [], f"Unsupported direct input file ({ext_reason}): {input_path.name}"
+            return _BundleDiscoveryResult(
+                bundles=[],
+                skipped_count=1,
+                skipped_reasons={ext_reason: 1},
+                run_warnings=[],
+                fatal_error=f"Unsupported direct input file ({ext_reason}): {input_path.name}",
+                source_canonicals=source_canonicals,
+                source_dev_inos=source_dev_inos,
+            )
         magic_reason = _sniff_forbidden_magic(input_path)
         if magic_reason is not None:
-            return [], 1, {magic_reason: 1}, [], f"Rejected non-Unity file header ({magic_reason}): {input_path.name}"
-        return [(input_path.resolve(), input_path.name)], 0, {}, [], None
+            return _BundleDiscoveryResult(
+                bundles=[],
+                skipped_count=1,
+                skipped_reasons={magic_reason: 1},
+                run_warnings=[],
+                fatal_error=f"Rejected non-Unity file header ({magic_reason}): {input_path.name}",
+                source_canonicals=source_canonicals,
+                source_dev_inos=source_dev_inos,
+            )
+        return _BundleDiscoveryResult(
+            bundles=[(input_path.resolve(), input_path.name)],
+            skipped_count=0,
+            skipped_reasons={},
+            run_warnings=[],
+            fatal_error=None,
+            source_canonicals=source_canonicals,
+            source_dev_inos=source_dev_inos,
+        )
 
     if not input_path.is_dir():
-        return [], 0, {}, [], f"Input path is neither a regular file nor a directory: {input_path}"
+        return _BundleDiscoveryResult(
+            bundles=[],
+            skipped_count=0,
+            skipped_reasons={},
+            run_warnings=[],
+            fatal_error=f"Input path is neither a regular file nor a directory: {input_path}",
+            source_canonicals=source_canonicals,
+            source_dev_inos=source_dev_inos,
+        )
 
     resolved_root = input_path.resolve()
     bundles: list[tuple[Path, str]] = []
@@ -405,6 +541,9 @@ def _discover_unity_bundles(
             if not stat.S_ISREG(st.st_mode):
                 _note_skip("non_regular_file")
                 continue
+            source_canonicals.add(_canonical(candidate))
+            if st.st_ino:
+                source_dev_inos.add((st.st_dev, st.st_ino))
             ext_reason = _check_non_unity_extension(candidate)
             if ext_reason is not None:
                 _note_skip(ext_reason)
@@ -418,7 +557,15 @@ def _discover_unity_bundles(
                 run_warnings.append(
                     f"Reached max_files limit ({limits.max_files}); remaining bundles were not scanned."
                 )
-                return bundles, skipped_count, skipped_reasons, run_warnings, None
+                return _BundleDiscoveryResult(
+                    bundles=bundles,
+                    skipped_count=skipped_count,
+                    skipped_reasons=skipped_reasons,
+                    run_warnings=run_warnings,
+                    fatal_error=None,
+                    source_canonicals=source_canonicals,
+                    source_dev_inos=source_dev_inos,
+                )
 
             resolved_file = candidate.resolve()
             try:
@@ -428,7 +575,15 @@ def _discover_unity_bundles(
                 continue
             bundles.append((resolved_file, rel_path))
 
-    return bundles, skipped_count, skipped_reasons, run_warnings, None
+    return _BundleDiscoveryResult(
+        bundles=bundles,
+        skipped_count=skipped_count,
+        skipped_reasons=skipped_reasons,
+        run_warnings=run_warnings,
+        fatal_error=None,
+        source_canonicals=source_canonicals,
+        source_dev_inos=source_dev_inos,
+    )
 
 
 def _requested_formats(export_format: str) -> tuple[str, ...]:
@@ -460,9 +615,12 @@ def export_unity_bundle_texts(
     ``report_json_path``) and promotes all outputs in one rollback-capable
     atomic transaction.
     """
-    active_limits = limits or UnityExportLimits(
-        max_objects_per_bundle=max(1, int(max_objects))
-    )
+    if limits is not None:
+        active_limits = limits
+    else:
+        if isinstance(max_objects, bool) or not isinstance(max_objects, int) or max_objects <= 0:
+            raise ValueError("max_objects must be a positive integer.")
+        active_limits = UnityExportLimits(max_objects_per_bundle=max_objects)
     requested_fmts = _requested_formats(export_format)
     src_path = Path(input_path).expanduser()
     out_dir = Path(export_dir).expanduser()
@@ -474,7 +632,16 @@ def export_unity_bundle_texts(
 
     inspected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    def _base_failed_report(message: str, *, skipped: int = 0, reasons: dict[str, int] | None = None) -> dict[str, Any]:
+    def _base_failed_report(
+        message: str,
+        *,
+        skipped: int = 0,
+        reasons: dict[str, int] | None = None,
+        discovered: int = 0,
+        failed: int = 0,
+        warnings: list[str] | None = None,
+        bundle_list: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         return _sanitize_no_jp(
             {
                 "schema_version": UNITY_EXPORT_SCHEMA_VERSION,
@@ -488,10 +655,10 @@ def export_unity_bundle_texts(
                 "export_format": str(export_format),
                 "include_non_japanese": bool(include_non_japanese),
                 "overwrite": bool(overwrite),
-                "discovered_unity_files": 0,
+                "discovered_unity_files": discovered,
                 "processed_bundles": 0,
                 "partial_bundles": 0,
-                "failed_bundles": 0,
+                "failed_bundles": failed,
                 "skipped_non_unity_files": skipped,
                 "skipped_non_unity_reasons": dict(sorted((reasons or {}).items())),
                 "total_rows": 0,
@@ -513,23 +680,28 @@ def export_unity_bundle_texts(
                 "story_decode_warnings": 0,
                 "unparsed_monobehaviour_count": 0,
                 "unparsed_monobehaviour_classes": {},
-                "run_limit_warnings": [],
+                "run_limit_warnings": list(warnings or []),
                 "outputs": {},
-                "bundles": [],
+                "bundles": list(bundle_list or []),
             }
         )
 
     try:
-        bundles, skipped_count, skipped_reasons, run_warnings, fatal_err = _discover_unity_bundles(
-            src_path, active_limits
-        )
+        discovery = _discover_unity_bundles(src_path, active_limits)
     except (CdbError, OSError, ValueError) as exc:
         return _base_failed_report(str(exc))
+
+    bundles = discovery.bundles
+    skipped_count = discovery.skipped_count
+    skipped_reasons = discovery.skipped_reasons
+    run_warnings = discovery.run_warnings
+    fatal_err = discovery.fatal_error
+    discovery_limit_hit = bool(run_warnings)
 
     if fatal_err is not None:
         return _base_failed_report(fatal_err, skipped=skipped_count, reasons=skipped_reasons)
 
-    # Validate output directory and pairwise-distinct paths before doing work.
+    # Validate output directory and pairwise-distinct output paths + O(N) source collision check.
     try:
         _reject_link_components(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -540,15 +712,37 @@ def export_unity_bundle_texts(
         }
         coverage_target = out_dir / "unity_jp_coverage.json"
 
-        path_check_map: dict[str, Path | None] = {
+        output_map: dict[str, Path | None] = {
             "coverage_json": coverage_target,
             "report_json": report_target,
         }
         for fmt, target in data_targets.items():
-            path_check_map[f"data_{fmt}"] = target
-        for idx, (bundle_path, _rel) in enumerate(bundles):
-            path_check_map[f"input_{idx}"] = bundle_path
-        _ensure_distinct_paths(path_check_map)
+            output_map[f"data_{fmt}"] = target
+        _ensure_distinct_paths(output_map)
+
+        resolved_src_root = src_path.resolve() if discovery_limit_hit and src_path.is_dir() else None
+        for out_label, out_path in output_map.items():
+            if out_path is None:
+                continue
+            if _canonical(out_path) in discovery.source_canonicals:
+                raise CdbError(
+                    "path_safety",
+                    f"Path collision: {out_label} aliases an input source file ({out_path}).",
+                )
+            if os.path.lexists(out_path) and not _is_reparse_or_symlink(out_path):
+                out_st = out_path.lstat()
+                if out_st.st_ino and (out_st.st_dev, out_st.st_ino) in discovery.source_dev_inos:
+                    raise CdbError(
+                        "path_safety",
+                        f"Path collision: {out_label} aliases an input source file ({out_path}).",
+                    )
+                if resolved_src_root is not None:
+                    resolved_out = out_path.resolve(strict=False)
+                    if resolved_out.is_relative_to(resolved_src_root):
+                        raise CdbError(
+                            "path_safety",
+                            f"Path collision: {out_label} resides inside a partially-walked input directory ({out_path}).",
+                        )
 
         for target in (*data_targets.values(), coverage_target):
             _validate_output_target(target, overwrite=overwrite, stage="atomic_output_write")
@@ -601,7 +795,7 @@ def export_unity_bundle_texts(
     processed_bundles = 0
     partial_bundles = 0
     failed_bundles = 0
-    run_limit_hit = bool(run_warnings)
+    run_limit_hit = False
 
     def _emit_row(
         *,
@@ -677,8 +871,18 @@ def export_unity_bundle_texts(
         for bundle_path, bundle_rel_path in bundles:
             if run_limit_hit:
                 break
+            remaining_input_bytes = active_limits.max_total_input_bytes - total_input_bytes
             try:
-                bundle_size, bundle_md5, bundle_sha256 = _hash_bundle_file(bundle_path)
+                bundle_size, bundle_md5, bundle_sha256 = _hash_bundle_file(
+                    bundle_path,
+                    max_bytes=remaining_input_bytes,
+                )
+            except _InputBudgetExceeded:
+                run_limit_hit = True
+                run_warnings.append(
+                    f"Reached max_total_input_bytes limit ({active_limits.max_total_input_bytes}); remaining bundles were not scanned."
+                )
+                break
             except OSError as exc:
                 failed_bundles += 1
                 bundle_reports.append(
@@ -695,12 +899,6 @@ def export_unity_bundle_texts(
                 )
                 continue
 
-            if total_input_bytes + bundle_size > active_limits.max_total_input_bytes:
-                run_limit_hit = True
-                run_warnings.append(
-                    f"Reached max_total_input_bytes limit ({active_limits.max_total_input_bytes}); remaining bundles were not scanned."
-                )
-                break
             total_input_bytes += bundle_size
 
             env: Any = None
@@ -708,6 +906,7 @@ def export_unity_bundle_texts(
             bundle_error = ""
             bundle_objects = 0
             bundle_entries = 0
+            bundle_raw_text_asset_bytes = 0
             occurrence_tracker: dict[tuple[str, int, str], int] = {}
 
             def _next_occurrence(sf_key: str, pid: int, fpath: str) -> int:
@@ -725,6 +924,8 @@ def export_unity_bundle_texts(
                         break
                     bundle_objects += 1
                     if bundle_objects > active_limits.max_objects_per_bundle:
+                        truncated_objects += 1
+                        truncation_reasons_set.add("max_objects_per_bundle")
                         raise BundleInspectionLimitError(
                             f"Bundle {bundle_rel_path} exceeded max_objects ({active_limits.max_objects_per_bundle})."
                         )
@@ -756,6 +957,28 @@ def export_unity_bundle_texts(
 
                     if object_type == "TextAsset":
                         raw_payload = _value(data, "m_Script", None)
+                        if isinstance(raw_payload, str):
+                            if len(raw_payload) > active_limits.max_raw_text_bytes_per_bundle:
+                                payload_bytes = active_limits.max_raw_text_bytes_per_bundle + 1
+                            else:
+                                payload_bytes = len(
+                                    raw_payload.encode("utf-8", errors="surrogateescape")
+                                )
+                        elif isinstance(raw_payload, memoryview):
+                            payload_bytes = raw_payload.nbytes
+                        elif isinstance(raw_payload, (bytes, bytearray)):
+                            payload_bytes = len(raw_payload)
+                        else:
+                            payload_bytes = 0
+                        bundle_raw_text_asset_bytes += payload_bytes
+                        if bundle_raw_text_asset_bytes > active_limits.max_raw_text_bytes_per_bundle:
+                            truncated_objects += 1
+                            truncation_reasons_set.add("max_raw_text_bytes_per_bundle")
+                            raise BundleInspectionLimitError(
+                                f"Bundle {bundle_rel_path} exceeded raw TextAsset byte cap "
+                                f"({active_limits.max_raw_text_bytes_per_bundle})."
+                            )
+
                         sniffed = sniff_text_asset_payload(raw_payload)
                         payload_kind_counts[sniffed.value] = (
                             payload_kind_counts.get(sniffed.value, 0) + 1
@@ -781,6 +1004,7 @@ def export_unity_bundle_texts(
                                 story_res = extract_story_command_texts(
                                     story_bytes,
                                     include_non_japanese=include_non_japanese,
+                                    max_commands=CORPUS_EXTRACTION_BOUNDS.max_nodes,
                                     max_fields=CORPUS_EXTRACTION_BOUNDS.max_fields,
                                     max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
                                     collect_commands=True,
@@ -845,31 +1069,41 @@ def export_unity_bundle_texts(
                                         bundle_status = "partial"
                                         break
                                     bundle_entries += 1
+                            except _ExportWriterError:
+                                raise
                             except Exception as exc:
                                 story_parse_failures += 1
                                 bundle_status = "partial"
                                 if not bundle_error:
                                     bundle_error = f"Story path_id={path_id} {type(exc).__name__}: {exc}"[:300]
+                        elif category == BundleContentProfile.SPINE_ONLY.value:
+                            continue
                         elif sniffed == TextAssetPayloadKind.UTF16_UNSUPPORTED:
                             text_decode_failures += 1
                             bundle_status = "partial"
-                        elif sniffed in {
-                            TextAssetPayloadKind.BINARY_OPAQUE,
-                            TextAssetPayloadKind.SPINE_CYSP,
-                            TextAssetPayloadKind.EMPTY,
-                        }:
-                            if sniffed == TextAssetPayloadKind.BINARY_OPAQUE and raw_payload:
+                        elif sniffed == TextAssetPayloadKind.BINARY_OPAQUE:
+                            if isinstance(raw_payload, (str, bytes, bytearray, memoryview)) and len(raw_payload) > 0:
                                 text_decode_failures += 1
+                                bundle_status = "partial"
+                        elif sniffed == TextAssetPayloadKind.EMPTY:
+                            pass
                         else:
-                            if sniffed == TextAssetPayloadKind.JSON:
-                                decoded_check = decode_text_asset_payload(raw_payload)
-                                if decoded_check is not None:
-                                    try:
-                                        json.loads(decoded_check)
-                                    except (json.JSONDecodeError, UnicodeError, ValueError):
-                                        bundle_status = "partial"
+                            decoded_text = decode_text_asset_payload(raw_payload)
+                            if decoded_text is None:
+                                if raw_payload is not None and (
+                                    not isinstance(raw_payload, (str, bytes, bytearray, memoryview))
+                                    or len(raw_payload) > 0
+                                ):
+                                    text_decode_failures += 1
+                                    bundle_status = "partial"
+                                continue
+                            if sniffed == TextAssetPayloadKind.JSON and decoded_text:
+                                try:
+                                    json.loads(decoded_text)
+                                except (json.JSONDecodeError, UnicodeError, ValueError):
+                                    bundle_status = "partial"
                             ta_res = extract_text_asset_fields_detailed(
-                                raw_payload,
+                                decoded_text,
                                 bounds=CORPUS_EXTRACTION_BOUNDS,
                                 include_non_japanese=include_non_japanese,
                             )
@@ -961,7 +1195,10 @@ def export_unity_bundle_texts(
                         and script_name == "ConstTextScriptableObject"
                         and isinstance(tree, Mapping)
                     ):
-                        ct_res = extract_consttext_records(tree)
+                        ct_res = extract_consttext_records(
+                            tree,
+                            max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                        )
                         if ct_res.valid_shape:
                             if ct_res.truncated or ct_res.invalid_row_count > 0:
                                 bundle_status = "partial"
@@ -1017,7 +1254,10 @@ def export_unity_bundle_texts(
                         and isinstance(tree, Mapping)
                         and (script_namespace == "Elements" or "recordList" in tree)
                     ):
-                        sub_res = extract_subtitle_records(tree)
+                        sub_res = extract_subtitle_records(
+                            tree,
+                            max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                        )
                         if sub_res.skipped_bounds:
                             truncated_objects += 1
                             truncation_reasons_set.add("max_subtitle_records")
@@ -1102,6 +1342,8 @@ def export_unity_bundle_texts(
                             break
                         bundle_entries += 1
 
+            except _ExportWriterError:
+                raise
             except BundleInspectionLimitError as exc:
                 bundle_status = "partial"
                 bundle_error = str(exc)[:300]
@@ -1113,11 +1355,12 @@ def export_unity_bundle_texts(
                     del env
                 gc.collect()
 
-            processed_bundles += 1
             if bundle_status == "failed":
                 failed_bundles += 1
-            elif bundle_status == "partial":
-                partial_bundles += 1
+            else:
+                processed_bundles += 1
+                if bundle_status == "partial":
+                    partial_bundles += 1
 
             bundle_reports.append(
                 {
@@ -1131,19 +1374,34 @@ def export_unity_bundle_texts(
                     **({"error": bundle_error} if bundle_error else {}),
                 }
             )
+
+        if processed_bundles == 0 and failed_bundles > 0:
+            writers.abort()
+            return _base_failed_report(
+                "All discovered Unity bundle(s) failed to load or inspect.",
+                skipped=skipped_count,
+                reasons=skipped_reasons,
+                discovered=len(bundles),
+                failed=failed_bundles,
+                warnings=run_warnings,
+                bundle_list=bundle_reports,
+            )
+
+        staged_data_pairs = writers.finalize_staged()
     except Exception as exc:
         writers.abort()
         return _base_failed_report(
             f"Unexpected error during Unity text export: {type(exc).__name__}: {exc}",
             skipped=skipped_count,
             reasons=skipped_reasons,
+            discovered=len(bundles),
+            failed=failed_bundles,
+            warnings=run_warnings,
+            bundle_list=bundle_reports,
         )
 
     # Determine honest overall outcome and exit code.
-    if processed_bundles == 0 and failed_bundles > 0:
-        outcome = "failed"
-        exit_code = 1
-    elif (
+    if (
         failed_bundles > 0
         or partial_bundles > 0
         or truncated_objects > 0
@@ -1152,6 +1410,7 @@ def export_unity_bundle_texts(
         or story_decode_warnings > 0
         or unparsed_monobehaviour_count > 0
         or run_limit_hit
+        or discovery_limit_hit
     ):
         outcome = "partial"
         exit_code = 2
@@ -1159,10 +1418,9 @@ def export_unity_bundle_texts(
         outcome = "complete"
         exit_code = 0
 
-    staged_data_pairs = writers.finalize_staged()
     read_limits = ReadLimits(max_output_bytes=active_limits.max_staged_output_bytes)
 
-    # Build zero-JP sanitized coverage report and stage it + optional report_json.
+    # Build coverage report, populate data output hashes, and sanitize BEFORE writing JSON.
     coverage_report: dict[str, Any] = {
         "schema_version": UNITY_EXPORT_SCHEMA_VERSION,
         "inspected_at_utc": inspected_at,
@@ -1199,19 +1457,18 @@ def export_unity_bundle_texts(
         "outputs": {},
         "bundles": bundle_reports,
     }
-    sanitized_coverage = _sanitize_no_jp(coverage_report)
 
-    # Pre-populate data output hashes in coverage JSON before staging coverage JSON.
     staged_all: list[tuple[str, Path, Path]] = list(staged_data_pairs)
     try:
         for label, staged_path, dest_path in staged_data_pairs:
             sz, sha = _hash_staged_file(staged_path, read_limits)
-            sanitized_coverage["outputs"][label] = {
+            coverage_report["outputs"][label] = {
                 "path": str(dest_path.resolve()),
                 "bytes": sz,
                 "sha256": sha,
             }
 
+        sanitized_coverage = _sanitize_no_jp(coverage_report)
         coverage_bytes = (
             json.dumps(sanitized_coverage, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         ).encode("utf-8")
@@ -1235,9 +1492,22 @@ def export_unity_bundle_texts(
             overwrite=overwrite,
             read_limits=read_limits,
         )
-        sanitized_coverage["outputs"] = promoted_outputs
+        sanitized_coverage["outputs"] = _sanitize_no_jp(promoted_outputs)
         if cleanup_warnings:
             sanitized_coverage["cleanup_warnings"] = _sanitize_no_jp(cleanup_warnings)
+    except _PromotionRollbackError as exc:
+        for _label, staged_path, _dest_path in staged_all:
+            staged_path.unlink(missing_ok=True)
+        rb_detail = "; ".join(exc.rollback_errors)
+        return _base_failed_report(
+            f"Atomic output promotion failed (rollback incomplete: {rb_detail}): {exc.cause}",
+            skipped=skipped_count,
+            reasons=skipped_reasons,
+            discovered=len(bundles),
+            failed=failed_bundles,
+            warnings=run_warnings,
+            bundle_list=bundle_reports,
+        )
     except Exception as exc:
         for _label, staged_path, _dest_path in staged_all:
             staged_path.unlink(missing_ok=True)
@@ -1245,6 +1515,10 @@ def export_unity_bundle_texts(
             f"Atomic output promotion failed (rolled back): {exc}",
             skipped=skipped_count,
             reasons=skipped_reasons,
+            discovered=len(bundles),
+            failed=failed_bundles,
+            warnings=run_warnings,
+            bundle_list=bundle_reports,
         )
 
     return sanitized_coverage

@@ -204,7 +204,11 @@ def extract_japanese_text_fields(
 def decode_text_asset_payload(value: Any) -> str | None:
     """Decode a TextAsset string payload without guessing binary encodings."""
     if isinstance(value, str):
-        return value
+        try:
+            value.encode("utf-8", errors="strict")
+        except UnicodeEncodeError:
+            return None
+        return value[1:] if value.startswith("\ufeff") else value
     if not isinstance(value, (bytes, bytearray, memoryview)):
         return None
     raw = bytes(value)
@@ -276,7 +280,14 @@ def _node_name(item: Any) -> str:
 
 
 def _node_level(item: Any) -> int | None:
-    raw = item.get("m_Level") if isinstance(item, Mapping) else getattr(item, "m_Level", None)
+    if isinstance(item, Mapping):
+        raw = item.get("m_Level")
+        if raw is None:
+            raw = item.get("level")
+    else:
+        raw = getattr(item, "m_Level", None)
+        if raw is None:
+            raw = getattr(item, "level", None)
     if raw is None or isinstance(raw, bool):
         return None
     try:
@@ -299,14 +310,18 @@ def _is_generic_monobehaviour_header_node(nodes: Any) -> bool:
 
     if children is None:
         return False
+    if not children:
+        return True
 
     discovered_fields: set[str] = set()
+    saw_generic_root = False
     for item in children:
         name = _node_name(item)
         if not name:
             continue
         level = _node_level(item)
         if level == 0 and name in _GENERIC_MONOBEHAVIOUR_ROOT_NAMES:
+            saw_generic_root = True
             continue
         if level is not None and level > 1:
             # Nested fields inside m_GameObject/m_Script PPtrs (e.g. m_FileID, m_PathID)
@@ -315,7 +330,7 @@ def _is_generic_monobehaviour_header_node(nodes: Any) -> bool:
         discovered_fields.add(name)
 
     if not discovered_fields:
-        return False
+        return saw_generic_root
     return discovered_fields.issubset(_GENERIC_MONOBEHAVIOUR_BASE_FIELDS)
 
 

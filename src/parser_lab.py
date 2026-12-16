@@ -451,7 +451,7 @@ def _inspect_unity_bundle(
                         )
                     continue
 
-                if object_name.casefold().startswith("storydata_"):
+                if classify_text_asset_name(object_name, path.name) == BundleContentProfile.STORY_ONLY.value:
                     story_payload_limit_exceeded = True
                     story_text_asset_count += 1
                     if len(story_text_assets) < 50:
@@ -508,7 +508,7 @@ def _inspect_unity_bundle(
                                 f"path_id={path_id} type=TextAsset preflight: UnityPy returned no name for an oversized TextAsset; skipped conservatively."
                             )
                         continue
-                    if peeked_name.casefold().startswith("storydata_"):
+                    if classify_text_asset_name(peeked_name, path.name) == BundleContentProfile.STORY_ONLY.value:
                         story_payload_limit_exceeded = True
                         story_text_asset_count += 1
                         if len(story_text_assets) < 50:
@@ -549,6 +549,7 @@ def _inspect_unity_bundle(
                 continue
 
             if object_type == "TextAsset":
+                text_category = ""
                 try:
                     raw_payload = _value(data, "m_Script", None)
                     sniffed_kind = sniff_text_asset_payload(raw_payload)
@@ -607,6 +608,7 @@ def _inspect_unity_bundle(
                         try:
                             story_result = extract_story_command_texts(
                                 story_payload,
+                                max_commands=CORPUS_EXTRACTION_BOUNDS.max_nodes,
                                 max_fields=CORPUS_EXTRACTION_BOUNDS.max_fields,
                                 max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
                                 collect_commands=False,
@@ -664,30 +666,43 @@ def _inspect_unity_bundle(
                                     "parser_status": story_status,
                                 }
                             )
+                    elif text_category == BundleContentProfile.SPINE_ONLY.value:
+                        fields = ()
                     else:
                         if sniffed_kind == TextAssetPayloadKind.UTF16_UNSUPPORTED:
                             decode_failures += 1
                             fields = ()
                         elif sniffed_kind == TextAssetPayloadKind.BINARY_OPAQUE:
-                            if isinstance(raw_payload, (bytes, bytearray, memoryview)) and raw_payload:
+                            if isinstance(raw_payload, (str, bytes, bytearray, memoryview)) and len(raw_payload) > 0:
                                 decode_failures += 1
                             fields = ()
                         else:
-                            if isinstance(raw_payload, (bytes, bytearray, memoryview)):
-                                if raw_payload and decode_text_asset_payload(raw_payload) is None:
+                            decoded_payload = decode_text_asset_payload(raw_payload)
+                            if decoded_payload is None:
+                                if raw_payload is not None and (
+                                    not isinstance(raw_payload, (str, bytes, bytearray, memoryview))
+                                    or len(raw_payload) > 0
+                                ):
                                     decode_failures += 1
-                            text_result = extract_text_asset_fields_detailed(
-                                raw_payload,
-                                bounds=CORPUS_EXTRACTION_BOUNDS,
-                            )
-                            fields = text_result.fields
-                            if text_result.truncated:
-                                text_truncation_reasons_set.update(
-                                    text_result.truncation_reasons
+                                fields = ()
+                            else:
+                                text_result = extract_text_asset_fields_detailed(
+                                    decoded_payload,
+                                    bounds=CORPUS_EXTRACTION_BOUNDS,
                                 )
+                                fields = text_result.fields
+                                if text_result.truncated:
+                                    text_truncation_reasons_set.update(
+                                        text_result.truncation_reasons
+                                    )
                 except Exception as exc:
                     read_failure_count += 1
-                    if object_name.casefold().startswith("storydata_"):
+                    is_story_on_err = (
+                        text_category == BundleContentProfile.STORY_ONLY.value
+                        if text_category
+                        else classify_text_asset_name(object_name, path.name) == BundleContentProfile.STORY_ONLY.value
+                    )
+                    if is_story_on_err:
                         story_parse_failures += 1
                         if len(story_parse_errors) < 50:
                             story_parse_errors.append(
