@@ -23,6 +23,7 @@ from .monobehaviour_extractors import extract_monobehaviour_structures
 from .path_safety import resolve_output_path
 from .process_control import ExternalProcessCancelledError
 from .story_deserializer import extract_story_command_texts
+from .typetree_provider import load_typetree_provider
 from .unity_text import (
     CORPUS_EXTRACTION_BOUNDS,
     PREVIEW_EXTRACTION_BOUNDS,
@@ -31,6 +32,8 @@ from .unity_text import (
     extract_japanese_text_fields_detailed,
     extract_text_asset_fields_detailed,
     has_game_specific_typetree,
+    read_monobehaviour_header_safe,
+    read_monobehaviour_typetree_checked,
     read_monoscript_metadata,
 )
 
@@ -231,6 +234,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         max_japanese_text_fields: int = MAX_BUNDLE_JAPANESE_TEXT_FIELDS,
         max_japanese_text_bytes: int = MAX_BUNDLE_JAPANESE_TEXT_BYTES,
         extraction_bounds: TextExtractionBounds = PREVIEW_EXTRACTION_BOUNDS,
+        typetree_path: Path | str | None = None,
         cancel_event: Any | None = None,
     ) -> tuple[BundleContentSummary, list[UnityObjectRecord]]:
         """Inspect object categories and capture searchable Unity object metadata.
@@ -276,6 +280,14 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             raise ExternalProcessCancelledError("Bundle inspection cancelled.")
         env = unitypy.load(str(self.path))
         try:
+            if typetree_path is not None and str(typetree_path).strip():
+                env_unity_ver = str(getattr(env, "version", "") or "")
+                provider = load_typetree_provider(
+                    typetree_path,
+                    unity_version=env_unity_ver,
+                    strict=False,
+                )
+                provider.attach_to_environment(env, unity_version=env_unity_ver)
             objects = env.objects
             try:
                 declared_object_count = len(objects)
@@ -333,7 +345,9 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                     "TextAsset", "Texture2D", "Sprite", "MonoBehaviour", "ScriptableObject"
                 }:
                     try:
-                        if object_type in ("MonoBehaviour", "ScriptableObject"):
+                        if object_type == "MonoBehaviour":
+                            data = read_monobehaviour_header_safe(obj)
+                        elif object_type == "ScriptableObject":
                             # Read the common serialized header even when a custom
                             # MonoBehaviour TypeTree is unavailable.
                             data = obj.read(check_read=False)
@@ -540,14 +554,14 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             raise RuntimeError(
                                 "No game-specific serialized TypeTree or generated class nodes are available."
                             )
-                        read_tree = getattr(obj, "read_typetree", None)
-                        if callable(read_tree):
-                            serialized_tree = read_tree()
-                        else:
-                            parse_tree = getattr(obj, "parse_as_dict", None)
-                            if not callable(parse_tree):
-                                raise RuntimeError("UnityPy object exposes no TypeTree reader.")
-                            serialized_tree = parse_tree()
+                        serialized_tree = read_monobehaviour_typetree_checked(
+                            obj,
+                            env,
+                            base_data=data,
+                            script_name=script_name,
+                            script_namespace=script_namespace,
+                            script_assembly=script_assembly,
+                        )
                         script_tree_parsed = True
                         mb_result = extract_japanese_text_fields_detailed(
                             serialized_tree,
@@ -706,6 +720,22 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         env: Any = None
         try:
             env = unitypy.load(str(self.path))
+            raw_tt_path = (
+                str(getattr(settings, "typetree_path", "") or "").strip()
+                if settings is not None
+                else ""
+            )
+            if raw_tt_path:
+                env_unity_ver = str(getattr(env, "version", "") or "")
+                tt_provider = load_typetree_provider(
+                    raw_tt_path,
+                    unity_version=env_unity_ver,
+                    strict=False,
+                )
+                for warn in tt_provider.warnings:
+                    if on_log is not None:
+                        on_log("warn", warn)
+                tt_provider.attach_to_environment(env, unity_version=env_unity_ver)
             bundle_files = self._collect_bundle_files_from_env(env, on_log=on_log)
         except Exception as exc:
             if env is not None:

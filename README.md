@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.120** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.121** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -64,9 +64,11 @@ The read-only `--export-cdb-text` command accepts `--export-scope {tier1,tier1_p
 
 Residual and full exports also write `cdb_jp_coverage.json`, a structural coverage report sanitized to contain zero Japanese text. It records discovery, twin-deduplication, and export counts without replacing the original CDB bytes.
 
-## Unity text export (M-04C.1)
+## Unity text export (M-04C.1 and M-04C.2)
 
 Use `python kyouka_asset_explorer.py --export-unity-text path/to/bundles --export-dir out_unity --export-format all` to stream one local bundle or a directory tree into `unity_jp_text.csv`, `.tsv`, and `.json`, plus a zero-Japanese-character `unity_jp_coverage.json`. G-07 format and magic checks reject non-Unity inputs before UnityPy is called. The exporter preserves the input bundles and reports partial or failed scans explicitly; `--unity-overwrite` permits replacing existing outputs and `--include-non-japanese` adds decoded non-Japanese strings.
+
+M-04C.2 adds an opt-in, read-only TypeTree provider for canonical TypeTree JSON files/folders or DummyDll files/folders. Leave `--typetree-path` unset (coverage mode `"none"`) to keep the v1.0.120 parsing behavior; configured provider fingerprints scope inventory and content-index caches. Supported UI text components in prefab hierarchies can be exported as `.uitext.json` derivatives and included in Unity text export. Settings stores the provider path in `RuntimeSettings.typetree_path` and exposes it in the compact `TypeTree / DummyDll:` row.
 
 Unity AssetBundle inspection requires UnityPy. Audio/video conversion requires the corresponding external tools. Raw downloads remain available without UnityPy.
 

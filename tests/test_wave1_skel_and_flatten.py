@@ -117,7 +117,7 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
         )
 
     def test_index_format_version_4_invalidates_stale_v3_cache(self) -> None:
-        self.assertEqual(INDEX_FORMAT_VERSION, 5)
+        self.assertEqual(INDEX_FORMAT_VERSION, 6)
         with tempfile.TemporaryDirectory() as td:
             cache_path = Path(td) / ".kyouka_bundle_content_index.json"
             key = BundleContentIndex._key(

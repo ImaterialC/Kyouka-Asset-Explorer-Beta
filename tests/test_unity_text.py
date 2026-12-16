@@ -131,7 +131,14 @@ class UnityTextExtractionTests(unittest.TestCase):
 
         class Generator:
             def get_nodes_up(self, assembly: str, full_name: str):
-                return [{"type": full_name}] if assembly == "Assembly-CSharp" else None
+                return (
+                    [
+                        {"type": full_name, "m_Name": full_name, "m_Level": 1},
+                        {"m_Name": "m_Script", "m_Level": 1},
+                    ]
+                    if assembly == "Assembly-CSharp"
+                    else None
+                )
 
         generated = SimpleNamespace(serialized_type=SimpleNamespace(node=None))
         self.assertTrue(

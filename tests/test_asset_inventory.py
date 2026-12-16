@@ -284,8 +284,8 @@ class AssetInventoryTests(unittest.TestCase):
                         script_namespace="Game.Localization",
                         script_assembly="Assembly-CSharp",
                         japanese_texts=(
-                            UnityTextField("m_Data.labels[0].text", "ヒヨリのスキル"),
-                            UnityTextField("m_Data.labels[1].text", "物理ダメージ"),
+                            UnityTextField("m_Data.labels[0].text", "\u30d2\u30e8\u30ea\u306e\u30b9\u30ad\u30eb"),
+                            UnityTextField("m_Data.labels[1].text", "\u7269\u7406\u30c0\u30e1\u30fc\u30b8"),
                         ),
                     )
                 ],
@@ -311,10 +311,10 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(object_row["script_assembly"], "Assembly-CSharp")
             self.assertEqual(object_row["japanese_text_count"], 2)
 
-            results = inventory.search_japanese_text("物理")
+            results = inventory.search_japanese_text("\u7269\u7406")
             self.assertEqual(len(results), 1)
             self.assertEqual(results[0]["field_path"], "m_Data.labels[1].text")
-            self.assertEqual(results[0]["source_text"], "物理ダメージ")
+            self.assertEqual(results[0]["source_text"], "\u7269\u7406\u30c0\u30e1\u30fc\u30b8")
             self.assertEqual(results[0]["path_id"], 3001)
             self.assertEqual(results[0]["raw_path"], "a/unit_chara_100101.unity3d")
 
@@ -382,7 +382,7 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with _sqlite_connection(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 7)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 8)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
@@ -438,7 +438,7 @@ class AssetInventoryTests(unittest.TestCase):
                         "TextAsset",
                         "old_label",
                         japanese_texts=(
-                            UnityTextField("m_Script", "古いラベル"),
+                            UnityTextField("m_Script", "\u53e4\u3044\u30e9\u30d9\u30eb"),
                         ),
                     )
                 ],
@@ -502,7 +502,7 @@ class AssetInventoryTests(unittest.TestCase):
                         (1, 1, 77, 'TextAsset', 'legacy_text', 'assets/legacy_text', '',
                          '', '', '');
                     INSERT INTO unity_object_texts VALUES
-                        (1, 1, 'm_Script', '古い文章');
+                        (1, 1, 'm_Script', '\u53e4\u3044\u6587\u7ae0');
                     PRAGMA user_version = 3;
                     """
                 )
@@ -532,7 +532,7 @@ class AssetInventoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 (text_row["object_name"], text_row["field_path"], text_row["source_text"]),
-                ("legacy_text", "m_Script", "古い文章"),
+                ("legacy_text", "m_Script", "\u53e4\u3044\u6587\u7ae0"),
             )
             self.assertEqual(foreign_key_errors, [])
 
@@ -626,7 +626,7 @@ class AssetInventoryTests(unittest.TestCase):
                                     text_id,
                                     object_id,
                                     f"m_Text[{field_index}]",
-                                    f"日本語 legacy row {object_id} field {field_index}",
+                                    f"\u65e5\u672c\u8a9e legacy row {object_id} field {field_index}",
                                 )
                             )
                             text_id += 1
@@ -665,7 +665,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertGreater(max(observed_batch_sizes), 1)
 
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 7)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 8)
                 object_groups = migrated.execute(
                     """
                     SELECT bundle_id,
@@ -707,7 +707,7 @@ class AssetInventoryTests(unittest.TestCase):
                     last_text["field_path"],
                     last_text["source_text"],
                 ),
-                (2, 599, "m_Text[1]", "日本語 legacy row 1200 field 1"),
+                (2, 599, "m_Text[1]", "\u65e5\u672c\u8a9e legacy row 1200 field 1"),
             )
             self.assertEqual(foreign_key_errors, [])
             with _sqlite_connection(path) as migrated:
@@ -773,9 +773,9 @@ class AssetInventoryTests(unittest.TestCase):
                         (1, 1, 77, 'TextAsset', 'legacy_text', 'assets/legacy_text', '',
                          '', '', '');
                     INSERT INTO unity_object_texts VALUES
-                        (1, 1, 'm_Script', '古い文章');
+                        (1, 1, 'm_Script', '\u53e4\u3044\u6587\u7ae0');
                     INSERT INTO unity_object_texts VALUES
-                        (2, 999, 'm_Script', '孤立した文章');
+                        (2, 999, 'm_Script', '\u5b64\u7acb\u3057\u305f\u6587\u7ae0');
                     PRAGMA user_version = 3;
                     """
                 )
@@ -824,7 +824,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(upgraded.stats().object_count, 1)
             self.assertEqual(upgraded.stats().japanese_text_count, 1)
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 7)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 8)
                 foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
             self.assertEqual(foreign_key_errors, [])
 
@@ -845,13 +845,13 @@ class AssetInventoryTests(unittest.TestCase):
                         0,
                         "TextAsset",
                         "first_object",
-                        japanese_texts=(UnityTextField("m_Script", "最初の文章"),),
+                        japanese_texts=(UnityTextField("m_Script", "\u6700\u521d\u306e\u6587\u7ae0"),),
                     ),
                     UnityObjectRecord(
                         0,
                         "TextAsset",
                         "second_object",
-                        japanese_texts=(UnityTextField("m_Script", "二番目の文章"),),
+                        japanese_texts=(UnityTextField("m_Script", "\u4e8c\u756a\u76ee\u306e\u6587\u7ae0"),),
                     ),
                 ],
             )
@@ -877,7 +877,7 @@ class AssetInventoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 [(row["object_name"], row["source_text"]) for row in texts],
-                [("first_object", "最初の文章"), ("second_object", "二番目の文章")],
+                [("first_object", "\u6700\u521d\u306e\u6587\u7ae0"), ("second_object", "\u4e8c\u756a\u76ee\u306e\u6587\u7ae0")],
             )
 
     def test_reindexing_replaces_stale_object_rows_atomically(self) -> None:
@@ -988,13 +988,13 @@ class AssetInventoryTests(unittest.TestCase):
                         1,
                         "TextAsset",
                         "exact",
-                        japanese_texts=(UnityTextField("m_Text", "日本語の文字列"),),
+                        japanese_texts=(UnityTextField("m_Text", "\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217"),),
                     ),
                     UnityObjectRecord(
                         2,
                         "TextAsset",
                         "prefix",
-                        japanese_texts=(UnityTextField("m_Text", "日本語の文字列の続き"),),
+                        japanese_texts=(UnityTextField("m_Text", "\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217\u306e\u7d9a\u304d"),),
                     ),
                 ],
             )
@@ -1011,29 +1011,29 @@ class AssetInventoryTests(unittest.TestCase):
                         3,
                         "TextAsset",
                         "new_version",
-                        japanese_texts=(UnityTextField("m_Text", "日本語の文字列"),),
+                        japanese_texts=(UnityTextField("m_Text", "\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217"),),
                     ),
                 ],
             )
 
             active = inventory.find_exact_japanese_texts(
-                ("日本語の文字列", "日本語の文字列", ""),
+                ("\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217", "\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217", ""),
                 truth_version=100,
                 batch_size=1,
             )
             self.assertEqual(len(active), 1)
-            self.assertEqual(active[0]["source_text"], "日本語の文字列")
+            self.assertEqual(active[0]["source_text"], "\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217")
             self.assertEqual(active[0]["truth_version"], 100)
             self.assertEqual(active[0]["raw_path"], "a/unit/assetbundle/unit_100101.unity3d")
 
             all_versions = inventory.find_exact_japanese_texts(
-                ("日本語の文字列", "日本語の文字列の続き"),
+                ("\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217", "\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217\u306e\u7d9a\u304d"),
                 batch_size=1,
             )
             self.assertEqual(len(all_versions), 3)
             self.assertEqual(
                 {row["source_text"] for row in all_versions},
-                {"日本語の文字列", "日本語の文字列の続き"},
+                {"\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217", "\u65e5\u672c\u8a9e\u306e\u6587\u5b57\u5217\u306e\u7d9a\u304d"},
             )
 
     def test_typed_identifier_tokens_match_object_names_and_containers_only(self) -> None:
@@ -1202,7 +1202,7 @@ class AssetInventoryTests(unittest.TestCase):
                         (1, 1, 0, 501, 'TextAsset', 'script_1209003',
                          'assets/resources/story/script_1209003', '', '', '', '');
                     INSERT INTO unity_object_texts VALUES
-                        (1, 1, 'story.commands[0].arguments[1]', 'これは保存済みの文章です。');
+                        (1, 1, 'story.commands[0].arguments[1]', '\u3053\u308c\u306f\u4fdd\u5b58\u6e08\u307f\u306e\u6587\u7ae0\u3067\u3059。');
                     PRAGMA user_version = 5;
                     """
                 )
@@ -1227,7 +1227,7 @@ class AssetInventoryTests(unittest.TestCase):
                 )
             )
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 7)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 8)
                 columns = {
                     row["name"]
                     for row in migrated.execute("PRAGMA table_info(unity_objects)")
@@ -1255,7 +1255,7 @@ class AssetInventoryTests(unittest.TestCase):
             )
             self.assertEqual(
                 (text_row["field_path"], text_row["source_text"]),
-                ("story.commands[0].arguments[1]", "これは保存済みの文章です。"),
+                ("story.commands[0].arguments[1]", "\u3053\u308c\u306f\u4fdd\u5b58\u6e08\u307f\u306e\u6587\u7ae0\u3067\u3059。"),
             )
             self.assertEqual(foreign_key_errors, [])
 
@@ -1278,7 +1278,7 @@ class AssetInventoryTests(unittest.TestCase):
                         "script_1209003",
                         "assets/resources/story/script_1209003",
                         japanese_texts=(
-                            UnityTextField("story.commands[0].arguments[1]", "これはStoryの原文です。"),
+                            UnityTextField("story.commands[0].arguments[1]", "\u3053\u308c\u306fStory\u306e\u539f\u6587\u3067\u3059。"),
                         ),
                         content_parser="story_deserializer_raw_v1",
                         content_parse_status="parsed",
@@ -1335,7 +1335,7 @@ class AssetInventoryTests(unittest.TestCase):
                     [
                         {
                             "field_path": "story.commands[0].arguments[1]",
-                            "source_text": "これはStoryの原文です。",
+                            "source_text": "\u3053\u308c\u306fStory\u306e\u539f\u6587\u3067\u3059。",
                         }
                     ],
                 )

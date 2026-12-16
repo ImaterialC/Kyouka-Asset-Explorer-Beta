@@ -300,6 +300,7 @@ class RuntimeSettings:
     output_dir: str = "."
     vgmstream_path: str = ""
     usmtoolkit_path: str = ""
+    typetree_path: str = ""
 
     # Official Direct CDN (0003.cdb) is the built-in default Master DB provider
     # via the read-only derived SQLite adapter; Robo Ninon and Custom HTTPS URL
@@ -438,6 +439,7 @@ class RuntimeSettings:
                 "output_dir",
                 "vgmstream_path",
                 "usmtoolkit_path",
+                "typetree_path",
                 "master_db_source",
                 "master_db_custom_url",
             )

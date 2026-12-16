@@ -151,6 +151,7 @@ from .db_updater import (
 )
 from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
 from .metadata_unity_links import build_unity_inspection_target
+from .typetree_provider import load_typetree_provider
 from .preset_resolver import (
     PresetResolutionError,
     build_exact_target_filters,
@@ -3153,6 +3154,7 @@ class KyoukaAssetExplorerApp:
         self.set_output_dir = tk.StringVar()
         self.set_vgm_path = tk.StringVar()
         self.set_usm_path = tk.StringVar()
+        self.set_typetree_path = tk.StringVar()
         self.set_workers = tk.IntVar(value=self.settings.max_workers)
         self.set_convert_workers = tk.IntVar(value=self.settings.max_convert_workers)
         self.set_conn_timeout = tk.IntVar(value=15)
@@ -3439,6 +3441,41 @@ class KyoukaAssetExplorerApp:
         self._register_widget_tooltip(self.set_bring_front_check, bring_front_tip)
         settings_widgets.append(self.set_bring_front_check)
 
+        ttk.Separator(right, orient="horizontal").grid(
+            row=12, column=0, columnspan=2, sticky="ew", pady=(8, 6)
+        )
+        typetree_box = ttk.Frame(right, style="Card.TFrame")
+        typetree_box.grid(row=13, column=0, columnspan=2, sticky="ew")
+        typetree_box.columnconfigure(1, weight=1)
+        self.typetree_label = ttk.Label(
+            typetree_box, text="TypeTree / DummyDll:", style="Card.TLabel"
+        )
+        self.typetree_label.grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.set_typetree_entry = ttk.Entry(
+            typetree_box, textvariable=self.set_typetree_path, width=18
+        )
+        self.set_typetree_entry.grid(row=0, column=1, sticky="ew")
+        typetree_btns = ttk.Frame(typetree_box, style="Card.TFrame")
+        typetree_btns.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.btn_browse_typetree_file = ttk.Button(
+            typetree_btns,
+            text="Browse File...",
+            command=self._browse_typetree_file,
+        )
+        self.btn_browse_typetree_file.pack(side="left", padx=(0, 4))
+        self.btn_browse_typetree_folder = ttk.Button(
+            typetree_btns,
+            text="Browse Folder...",
+            command=self._browse_typetree_folder,
+        )
+        self.btn_browse_typetree_folder.pack(side="left", padx=(0, 4))
+        self.btn_clear_typetree = ttk.Button(
+            typetree_btns,
+            text="Clear",
+            command=self._clear_typetree_path,
+        )
+        self.btn_clear_typetree.pack(side="left")
+
         btn_save_row = ttk.Frame(tab, style="Card.TFrame", padding=8)
         btn_save_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self.btn_save_settings = ttk.Button(
@@ -3488,6 +3525,19 @@ class KyoukaAssetExplorerApp:
         reset_settings_tip = (
             "⚠️ Restore default application settings and save them to kyouka_config.json. Downloaded assets on disk are not deleted."
         )
+        typetree_tip = (
+            "Opt-in read-only TypeTree JSON file/folder or DummyDll folder/file for stripped Unity MonoBehaviours. "
+            "Leave blank to preserve default v1.0.120 behavior. Changing or clearing this path re-indexes cached bundle scans."
+        )
+        typetree_file_tip = (
+            "Browse for a canonical TypeTree .json file or a single DummyDll .dll file (read-only)."
+        )
+        typetree_folder_tip = (
+            "Browse for a folder containing canonical TypeTree .json files or non-recursive DummyDll .dll files (read-only)."
+        )
+        typetree_clear_tip = (
+            "Clear the TypeTree / DummyDll path to restore default v1.0.120 behavior on Save Settings."
+        )
 
         explicit_pairs: list[tuple[tk.Misc, str]] = [
             (out_dir_label, output_tip),
@@ -3519,6 +3569,11 @@ class KyoukaAssetExplorerApp:
             (self.set_mode_combo, mode_tip),
             (img_fmt_lbl, img_fmt_tip),
             (self.set_img_fmt_combo, img_fmt_tip),
+            (self.typetree_label, typetree_tip),
+            (self.set_typetree_entry, typetree_tip),
+            (self.btn_browse_typetree_file, typetree_file_tip),
+            (self.btn_browse_typetree_folder, typetree_folder_tip),
+            (self.btn_clear_typetree, typetree_clear_tip),
             (self.btn_save_settings, save_settings_tip),
             (self.btn_reset_settings, reset_settings_tip),
         ]
@@ -3536,6 +3591,11 @@ class KyoukaAssetExplorerApp:
                 self.set_mode_combo,
                 img_fmt_lbl,
                 self.set_img_fmt_combo,
+                self.typetree_label,
+                self.set_typetree_entry,
+                self.btn_browse_typetree_file,
+                self.btn_browse_typetree_folder,
+                self.btn_clear_typetree,
                 self.btn_save_settings,
                 self.btn_reset_settings,
             ]
@@ -3706,6 +3766,8 @@ class KyoukaAssetExplorerApp:
         # Settings tab
         self.set_output_dir.set(str(s.resolve_output_dir()))
         self._populate_codec_entries_from_settings()
+        if hasattr(self, "set_typetree_path"):
+            self.set_typetree_path.set(str(getattr(s, "typetree_path", "") or ""))
         self.set_master_db_source.set(
             _master_db_source_label(s.master_db_source)
         )
@@ -6701,12 +6763,24 @@ class KyoukaAssetExplorerApp:
             usm_entry = self.set_usm_path.get().strip()
             if usm_entry and usm_entry == auto_codec_map.get("video"):
                 usm_entry = ""
+            typetree_entry = (
+                self.set_typetree_path.get().strip()
+                if hasattr(self, "set_typetree_path")
+                else str(getattr(self.settings, "typetree_path", "") or "").strip()
+            )
+            tt_warnings: tuple[str, ...] = ()
+            if typetree_entry:
+                tt_provider = load_typetree_provider(typetree_entry, strict=False)
+                if tt_provider.status == "error":
+                    raise ValueError(tt_provider.error)
+                tt_warnings = tt_provider.warnings
 
             updated = replace(
                 candidate_settings,
                 output_dir=str(output_path),
                 vgmstream_path=vgm_entry,
                 usmtoolkit_path=usm_entry,
+                typetree_path=typetree_entry,
                 max_workers=max(1, min(MAX_DOWNLOAD_WORKERS, int(self.set_workers.get()))),
                 max_convert_workers=max(
                     1,
@@ -6744,6 +6818,8 @@ class KyoukaAssetExplorerApp:
             return
 
         self._apply_saved_settings(updated)
+        for tt_warn in tt_warnings:
+            self._append_log("warn", f"[TYPETREE] {tt_warn}")
         self._append_log(
             "success",
             f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
@@ -6776,6 +6852,8 @@ class KyoukaAssetExplorerApp:
         targets_changed = (
             previous.version != updated.version
             or previous.resolve_output_dir() != updated.resolve_output_dir()
+            or str(getattr(previous, "typetree_path", "") or "").strip()
+            != str(getattr(updated, "typetree_path", "") or "").strip()
         )
         if targets_changed:
             self._invalidate_download_preview()
@@ -10819,6 +10897,29 @@ class KyoukaAssetExplorerApp:
         )
         if chosen:
             target_var.set(chosen)
+
+    def _browse_typetree_file(self) -> None:
+        chosen = filedialog.askopenfilename(
+            title="Select TypeTree JSON or DummyDll File",
+            filetypes=[
+                ("TypeTree / DummyDll", "*.json *.dll"),
+                ("JSON TypeTree", "*.json"),
+                ("DummyDll", "*.dll"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if chosen:
+            self.set_typetree_path.set(chosen)
+
+    def _browse_typetree_folder(self) -> None:
+        chosen = filedialog.askdirectory(
+            title="Select TypeTree JSON or DummyDll Folder"
+        )
+        if chosen:
+            self.set_typetree_path.set(chosen)
+
+    def _clear_typetree_path(self) -> None:
+        self.set_typetree_path.set("")
 
     def _open_output_folder(self, target_dir: Path | None = None) -> None:
         try:

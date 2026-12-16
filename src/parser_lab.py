@@ -22,13 +22,22 @@ from .bundle_content_index import (
     sniff_text_asset_payload,
 )
 from .coneshell_v3 import V3_MAGIC, inspect_cdb_v3
+from .monobehaviour_extractors import (
+    UnityHierarchyResolver,
+    classify_ui_text_component,
+    extract_ui_component_texts,
+)
 from .story_deserializer import extract_story_command_texts
+from .translation_export import contains_japanese_text
+from .typetree_provider import load_typetree_provider
 from .unity_text import (
     CORPUS_EXTRACTION_BOUNDS,
     decode_text_asset_payload,
     extract_japanese_text_fields_detailed,
     extract_text_asset_fields_detailed,
     has_game_specific_typetree,
+    read_monobehaviour_header_safe,
+    read_monobehaviour_typetree_checked,
     read_monoscript_metadata,
 )
 
@@ -109,6 +118,11 @@ class ParserLabReport:
     text_truncation_reasons: list[str] = field(default_factory=list)
     text_asset_payload_kinds: dict[str, int] = field(default_factory=dict)
     unparsed_monobehaviour_classes: dict[str, int] = field(default_factory=dict)
+    typetree_mode: str = "none"
+    typetree_status: str = "disabled"
+    typetree_fingerprint: str = ""
+    ui_text_component_count: int = 0
+    ui_text_components: list[dict[str, Any]] = field(default_factory=list)
     stages: list[ParserLabStage] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -255,6 +269,7 @@ def _inspect_unity_bundle(
     *,
     max_objects: int,
     max_text_samples: int,
+    typetree_path: Path | str | None = None,
 ) -> None:
     try:
         unitypy = _get_unitypy()
@@ -306,6 +321,26 @@ def _inspect_unity_bundle(
         unity_version = "unavailable"
         if not serialized_inventory_error:
             serialized_inventory_error = f"Unity version metadata: {_bounded_error(exc)}"
+    provider = load_typetree_provider(
+        typetree_path,
+        unity_version="" if unity_version == "unavailable" else unity_version,
+        strict=False,
+    )
+    report.typetree_mode = provider.mode
+    report.typetree_status = provider.status
+    report.typetree_fingerprint = provider.typetree_fingerprint
+    if provider.warnings:
+        for warn in provider.warnings:
+            if warn not in report.warnings and len(report.warnings) < 50:
+                report.warnings.append(warn)
+    provider.attach_to_environment(
+        env,
+        unity_version="" if unity_version == "unavailable" else unity_version,
+    )
+    provider_degraded = provider.mode != "none" and provider.status in {
+        "unavailable_dependency",
+        "error",
+    }
     _add_stage(
         report,
         "unitypy_load",
@@ -373,6 +408,8 @@ def _inspect_unity_bundle(
     text_truncation_reasons_set: set[str] = set()
     text_asset_payload_kinds: dict[str, int] = {}
     unparsed_monobehaviour_classes: dict[str, int] = {}
+    hierarchy_resolver = UnityHierarchyResolver()
+    pending_ui_components: list[tuple[int, str, str, str, str, str, str, Any, tuple[tuple[str, str], ...]]] = []
 
     try:
         try:
@@ -406,6 +443,9 @@ def _inspect_unity_bundle(
                 object_types["Other / additional types"] = (
                     object_types.get("Other / additional types", 0) + 1
                 )
+            if object_type in {"GameObject", "Transform", "RectTransform"}:
+                hierarchy_resolver.register_object(obj)
+                continue
             if object_type not in SUPPORTED_OBJECT_TYPES:
                 continue
             if object_type in {"TextAsset", "MonoBehaviour", "ScriptableObject"}:
@@ -525,7 +565,9 @@ def _inspect_unity_bundle(
                         continue
 
             try:
-                if object_type in {"MonoBehaviour", "ScriptableObject"}:
+                if object_type == "MonoBehaviour":
+                    data = read_monobehaviour_header_safe(obj)
+                elif object_type == "ScriptableObject":
                     data = obj.read(check_read=False)
                 else:
                     data = obj.read()
@@ -755,14 +797,46 @@ def _inspect_unity_bundle(
                         unparsed_monobehaviour_classes[class_key] = 1
                     continue
 
-                read_tree = getattr(obj, "read_typetree", None)
-                if callable(read_tree):
-                    serialized_tree = read_tree()
-                else:
-                    parse_tree = getattr(obj, "parse_as_dict", None)
-                    if not callable(parse_tree):
-                        raise RuntimeError("UnityPy object exposes no TypeTree reader.")
-                    serialized_tree = parse_tree()
+                serialized_tree = read_monobehaviour_typetree_checked(
+                    obj,
+                    env,
+                    base_data=data,
+                    script_name=script_name,
+                    script_namespace=script_namespace,
+                    script_assembly=script_assembly,
+                )
+
+                if not object_name and isinstance(serialized_tree, dict):
+                    object_name = str(serialized_tree.get("m_Name", "") or "")
+
+                uitext_component_type = (
+                    classify_ui_text_component(script_name, script_namespace)
+                    if object_type == "MonoBehaviour" and isinstance(serialized_tree, Mapping)
+                    else None
+                )
+                if uitext_component_type is not None:
+                    ui_res = extract_ui_component_texts(
+                        uitext_component_type,
+                        serialized_tree,
+                        max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                    )
+                    if ui_res.truncated:
+                        text_truncation_reasons_set.add("max_uitext_length")
+                    sf_key = str(getattr(getattr(obj, "assets_file", None), "name", "") or "")
+                    pending_ui_components.append(
+                        (
+                            path_id,
+                            sf_key,
+                            object_name,
+                            uitext_component_type,
+                            script_name,
+                            script_namespace,
+                            script_assembly,
+                            data,
+                            ui_res.fields,
+                        )
+                    )
+                    continue
 
                 mb_result = extract_japanese_text_fields_detailed(
                     serialized_tree,
@@ -771,8 +845,6 @@ def _inspect_unity_bundle(
                 fields = mb_result.fields
                 if mb_result.truncated:
                     text_truncation_reasons_set.update(mb_result.truncation_reasons)
-                if not object_name and isinstance(serialized_tree, dict):
-                    object_name = str(serialized_tree.get("m_Name", "") or "")
                 _append_text_samples(
                     report,
                     path_id=path_id,
@@ -806,6 +878,59 @@ def _inspect_unity_bundle(
         serialized_tree = None
         fields = ()
         del env
+
+    from .asset_inventory import UnityTextField
+
+    for (
+        ui_pid,
+        ui_sf,
+        ui_obj_name,
+        ui_comp_type,
+        ui_sname,
+        ui_sns,
+        ui_sasm,
+        ui_data,
+        ui_fields,
+    ) in pending_ui_components:
+        hierarchy = hierarchy_resolver.resolve_component_hierarchy(ui_sf, ui_data)
+        if hierarchy.cycle_detected or hierarchy.depth_truncated:
+            text_truncation_reasons_set.add("uitext_hierarchy_bounded")
+        report.ui_text_component_count += 1
+        jp_ui_fields = [
+            UnityTextField(
+                f"{hierarchy.path}::{fpath}" if hierarchy.path else fpath,
+                tval,
+            )
+            for fpath, tval in ui_fields
+            if contains_japanese_text(tval)
+        ]
+        if len(report.ui_text_components) < 100:
+            report.ui_text_components.append(
+                {
+                    "path_id": ui_pid,
+                    "serialized_file": ui_sf,
+                    "object_name": ui_obj_name[:200],
+                    "hierarchy_path": hierarchy.path[:600],
+                    "hierarchy_truncated": hierarchy.depth_truncated,
+                    "hierarchy_cycle": hierarchy.cycle_detected,
+                    "component_type": ui_comp_type,
+                    "script_name": ui_sname,
+                    "script_namespace": ui_sns,
+                    "script_assembly": ui_sasm,
+                    "field_count": len(ui_fields),
+                    "japanese_field_count": len(jp_ui_fields),
+                }
+            )
+        if jp_ui_fields:
+            _append_text_samples(
+                report,
+                path_id=ui_pid,
+                object_type="MonoBehaviour",
+                object_name=hierarchy.path or ui_obj_name or ui_comp_type,
+                fields=tuple(jp_ui_fields),
+                max_samples=max_text_samples,
+            )
+    pending_ui_components.clear()
 
     report.object_count = object_count
     report.object_scan_truncated = scan_truncated
@@ -851,7 +976,7 @@ def _inspect_unity_bundle(
             },
         )
 
-    if read_failure_count or script_unparsed or story_payload_limit_exceeded:
+    if read_failure_count or script_unparsed or story_payload_limit_exceeded or provider_degraded:
         payload_status: StageStatus = "partial"
         payload_message = (
             "One or more supported object payloads or game-specific TypeTrees could not be read, "
@@ -878,6 +1003,11 @@ def _inspect_unity_bundle(
             "object_read_failures": read_failure_count,
             "unparsed_script_objects": script_unparsed,
             "object_types_seen": len(object_types),
+            **(
+                {"typetree_status": provider.status, "typetree_mode": provider.mode}
+                if provider.mode != "none"
+                else {}
+            ),
         },
         errors=read_errors,
     )
@@ -1188,6 +1318,7 @@ def run_parser_lab(
     skip_signature: bool = False,
     output_sqlite_path: Path | str | None = None,
     overwrite: bool = False,
+    typetree_path: Path | str | None = None,
 ) -> ParserLabReport:
     """Run a read-only, bounded diagnostic against one local sample file.
 
@@ -1331,6 +1462,7 @@ def run_parser_lab(
             path,
             max_objects=active_max_objects,
             max_text_samples=active_max_samples,
+            typetree_path=typetree_path,
         )
     elif extension in CDB_EXTENSIONS:
         forced_outcome = _inspect_cdb_sample(
