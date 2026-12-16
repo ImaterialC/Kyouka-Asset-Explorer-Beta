@@ -2269,6 +2269,11 @@ def _promote_staged_outputs(
         ) in staged_promotions:
             had_existing = False
             if overwrite and os.path.lexists(final_path):
+                if _is_reparse_or_symlink(final_path) or final_path.is_dir():
+                    raise CdbError(
+                        "export_write",
+                        f"Refusing to overwrite symlink, reparse point, or directory: {final_path}.",
+                    )
                 fd, bkp_name = tempfile.mkstemp(
                     prefix=f".{final_path.name}.",
                     suffix=".bak",

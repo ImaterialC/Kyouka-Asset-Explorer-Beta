@@ -44,6 +44,59 @@ def _assert_decoded_json_has_zero_jp(test_case: unittest.TestCase, obj: object, 
 class TestCdbFullExtractUnit(unittest.TestCase):
     """Focused unit tests for canonical cell typing, SQLite affinities, and helpers."""
 
+    def test_open_readonly_sqlite_operational_error_closes_connection_without_name_error(self) -> None:
+        class FailingConnection:
+            closed = False
+
+            def set_progress_handler(self, _callback, _steps):
+                pass
+
+            def execute(self, sql):
+                if sql == "PRAGMA query_only = ON":
+                    raise sqlite3.OperationalError("simulated pragma failure")
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as td:
+            sqlite_path = Path(td) / "readonly.sqlite"
+            init_conn = sqlite3.connect(sqlite_path)
+            try:
+                init_conn.execute('CREATE TABLE "t" ("id" INTEGER PRIMARY KEY)')
+                init_conn.commit()
+            finally:
+                init_conn.close()
+
+            connection = FailingConnection()
+            with patch.object(cfe.sqlite3, "connect", return_value=connection):
+                with self.assertRaises(sqlite3.OperationalError):
+                    cfe._open_readonly_sqlite(sqlite_path, ReadLimits())
+            self.assertTrue(connection.closed)
+
+            sqlite_path = Path(td) / "sort.sqlite"
+            sort_conn = sqlite3.connect(sqlite_path)
+            try:
+                db = sort_conn
+                db.execute("CREATE TABLE left_rows (value INTEGER)")
+                db.execute("CREATE TABLE right_rows (value INTEGER)")
+                rows = [(1,), (2,), (3,), (4,), (5,)]
+                db.executemany("INSERT INTO left_rows VALUES (?)", rows)
+                db.executemany("INSERT INTO right_rows VALUES (?)", rows)
+                ordered_cols = ("value",)
+                with patch.object(cfe, "MAX_IN_MEMORY_SORT_ROWS", 2):
+                    self.assertTrue(
+                        cfe._sorted_tables_equal(
+                            db,
+                            "left_rows",
+                            ordered_cols,
+                            "right_rows",
+                            ordered_cols,
+                            len(rows),
+                        )
+                    )
+            finally:
+                sort_conn.close()
+
     def test_sqlite_five_rule_affinity_and_type_exact_canonical_cells(self) -> None:
         self.assertEqual(cfe._normalize_sqlite_affinity("BIGINT"), "INTEGER")
         self.assertEqual(cfe._normalize_sqlite_affinity("VARCHAR(64)"), "TEXT")

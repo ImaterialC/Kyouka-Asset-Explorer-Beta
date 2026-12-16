@@ -315,22 +315,14 @@ def _open_readonly_sqlite(
     try:
         connection.set_progress_handler(_bounded_progress, 1_000)
         connection.execute("PRAGMA query_only = ON")
-    except sqlite3.OperationalError as exc:
-        for item in staged_promotions:
-            item[0].unlink(missing_ok=True)
-        for temp_path, _final_path, _filename, _fmt in temp_items:
-            temp_path.unlink(missing_ok=True)
-        if coverage_temp_path is not None:
-            coverage_temp_path.unlink(missing_ok=True)
-        if export_ticks["count"] > limits.max_sqlite_progress_ticks:
-            raise CdbError(
-                "full_jp_export",
-                f"SQLite export aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
-            ) from exc
-        raise
-    except Exception:
+    except Exception as exc:
         connection.set_progress_handler(None, 0)
         connection.close()
+        if isinstance(exc, sqlite3.OperationalError) and ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                stage,
+                f"SQLite open aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
         raise
     return connection, ticks
 
@@ -851,8 +843,13 @@ def _iter_sorted_canonical_rows(
     def _spill_chunk() -> None:
         nonlocal chunk_bytes, run_idx
         chunk_rows.sort()
-        run_path = temp_dir / f"run_{id(ordered_cols)}_{run_idx}.bin"
-        with run_path.open("wb") as fh:
+        fd, run_name = tempfile.mkstemp(
+            prefix=f"run_{run_idx}_",
+            suffix=".bin",
+            dir=temp_dir,
+        )
+        run_path = Path(run_name)
+        with os.fdopen(fd, "wb") as fh:
             for item in chunk_rows:
                 fh.write(struct.pack("!I", len(item)))
                 fh.write(item)
