@@ -12,6 +12,7 @@ from src.asset_bundle import AssetBundle
 from src.asset_inventory import AssetInventory
 from src.parser_lab import run_parser_lab
 from src.story_deserializer import CommandId, deserialize_story_raw
+from src.unity_text import CORPUS_EXTRACTION_BOUNDS
 
 
 # Exact rows from PriconneAssetExtractor/manifest/storydata2_assetmanifest
@@ -267,8 +268,27 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                     truth_version=None,
                     content_md5=sample["md5"],
                 )
-                summary, object_records = bundle.inspect_bundle_details()
+                preview_summary, preview_records = bundle.inspect_bundle_details()
+                self.assertEqual(preview_summary.scan_status, "partial")
+                preview_story_records = [
+                    record
+                    for record in preview_records
+                    if record.object_type == "TextAsset"
+                    and record.object_name == sample["object_name"]
+                ]
+                self.assertTrue(preview_story_records)
+                preview_story = preview_story_records[0]
+                self.assertEqual(preview_story.content_parser, "story_deserializer_raw_v1")
+                self.assertEqual(preview_story.content_parse_status, "partial")
+                self.assertTrue(preview_story.text_truncated)
+                self.assertEqual(preview_story.text_truncation_reason, "max_fields")
+                self.assertEqual(len(preview_story.japanese_texts), 200)
+
+                summary, object_records = bundle.inspect_bundle_details(
+                    extraction_bounds=CORPUS_EXTRACTION_BOUNDS,
+                )
                 self.assertGreater(summary.story_assets, 0)
+                self.assertEqual(summary.scan_status, "complete")
                 inventory_story_records = [
                     record
                     for record in object_records
@@ -279,7 +299,9 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                 inventory_story = inventory_story_records[0]
                 self.assertEqual(inventory_story.content_parser, "story_deserializer_raw_v1")
                 self.assertEqual(inventory_story.content_parse_status, "parsed")
-                self.assertGreater(len(inventory_story.japanese_texts), 0)
+                self.assertFalse(inventory_story.text_truncated)
+                self.assertEqual(inventory_story.text_truncation_reason, "")
+                self.assertGreater(len(inventory_story.japanese_texts), 200)
 
                 with tempfile.TemporaryDirectory() as temp_dir:
                     inventory = AssetInventory(Path(temp_dir) / "story-inventory.sqlite3")
@@ -293,6 +315,8 @@ class RealStorySampleAcceptanceTests(unittest.TestCase):
                         expected_size=sample["size"],
                         local_path=sample_path,
                         objects=object_records,
+                        text_scan_status=summary.scan_status,
+                        text_bounds_profile="corpus",
                     )
                     self.assertEqual(indexed_objects, len(object_records))
                     self.assertTrue(

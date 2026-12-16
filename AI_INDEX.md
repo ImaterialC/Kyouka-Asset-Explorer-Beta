@@ -24,6 +24,7 @@
 | Research DB/CDN/Unity sample provenance | `RESEARCH_NOTES.md` | `docs/research/RESEARCH_SUMMARY_2026-12-04.md`, then one exact source report if needed |
 | Resume CDB/Coneshell work | `CDB_PHASE_B_STATUS.md` | `docs/research/CDB_10071800_RESEARCH_SYNTHESIS.md`, then Issue #100 |
 | Inspect implemented M-04B CDB text extraction (1.0.119) | `docs/ledger/MASTER_DB.md` | `src/cdb_full_extract.py`, `tests/test_cdb_full_extract.py`; GUI/preset contract in `docs/ledger/DELTA_AND_GUI.md` |
+| Inspect implemented M-04C.1 Unity lossless text extraction and export (1.0.120) | `docs/ledger/UNITY_PIPELINE.md` | `src/story_deserializer.py`, `src/unity_text.py`, `src/asset_bundle.py`, `src/asset_inventory.py`, `src/bundle_content_index.py`, `src/monobehaviour_extractors.py`, `src/parser_lab.py`, `src/unity_text_export.py`, `src/cli.py`; related tests in `tests/test_story_deserializer.py`, `tests/test_asset_inventory.py`, `tests/test_unity_text_export.py` |
 | Decide the next project work | `ROADMAP.md` | Only the relevant active issue or research evidence |
 | Understand a historical fix/decision | Search `docs/history/ENGINEERING_HISTORY.md` | Exact PR, source diff, and regression test |
 | Use or install the application | `README.md` | In-app Quick Guide |
@@ -55,6 +56,7 @@
 - **Never blanket-download the CDN.** Resolve a bounded candidate set, preview exact targets, then let the user explicitly acquire it.
 - **Downstream responsibilities stay separate:** Story editing is Misora-Editor; translation/runtime and asset-swap application is PriconneRe-TL. Kyouka does not run CAT, edit/repack assets, Apply/Replace, or deploy into the game.
 - **CDB read scope (1.0.119):** Authorized read-only Coneshell V3 `0003.cdb` decoding supports standalone non-Story text export, including M-04B's three export scopes in `src/cdb_full_extract.py`, and the derived read-only `master_cdb_derived.db`. `0004.cdb`, detached `.sig` verification, CDB writing/signing/repacking, and game deployment remain prohibited or unsupported.
+- **Unity text export (1.0.120):** M-04C.1 adds bounded lossless text extraction and streaming local bundle export through `src/unity_text_export.py`; raw input bytes remain the source of record.
 
 ## Evidence vocabulary
 

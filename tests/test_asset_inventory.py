@@ -382,7 +382,7 @@ class AssetInventoryTests(unittest.TestCase):
                 "old_label",
             )
             with _sqlite_connection(path) as upgraded:
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 6)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 7)
                 columns = {
                     row[1] for row in upgraded.execute("PRAGMA table_info(unity_objects)")
                 }
@@ -393,6 +393,11 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertIn("script_namespace", columns)
             self.assertIn("script_assembly", columns)
             self.assertIn("content_parser", columns)
+            self.assertIn("text_truncated", columns)
+            self.assertIn("text_truncation_reason", columns)
+            self.assertIn("payload_kind", columns)
+            self.assertIn("text_scan_status", bundle_columns)
+            self.assertIn("text_bounds_profile", bundle_columns)
             self.assertIn("content_parse_status", columns)
             self.assertIn("content_parse_error", columns)
             self.assertIn("object_index", columns)
@@ -660,7 +665,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertGreater(max(observed_batch_sizes), 1)
 
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 7)
                 object_groups = migrated.execute(
                     """
                     SELECT bundle_id,
@@ -819,7 +824,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(upgraded.stats().object_count, 1)
             self.assertEqual(upgraded.stats().japanese_text_count, 1)
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 7)
                 foreign_key_errors = migrated.execute("PRAGMA foreign_key_check").fetchall()
             self.assertEqual(foreign_key_errors, [])
 
@@ -1210,7 +1215,7 @@ class AssetInventoryTests(unittest.TestCase):
             self.assertEqual(inventory.stats().bundle_count, 1)
             self.assertEqual(inventory.stats().object_count, 1)
             self.assertEqual(inventory.stats().japanese_text_count, 1)
-            self.assertEqual(UNITY_TEXT_SCAN_VERSION, 2)
+            self.assertEqual(UNITY_TEXT_SCAN_VERSION, 3)
             self.assertFalse(
                 inventory.has_current_text_scan(
                     truth_version=100,
@@ -1222,7 +1227,7 @@ class AssetInventoryTests(unittest.TestCase):
                 )
             )
             with _sqlite_connection(path) as migrated:
-                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
+                self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 7)
                 columns = {
                     row["name"]
                     for row in migrated.execute("PRAGMA table_info(unity_objects)")

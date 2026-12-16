@@ -33,15 +33,19 @@ from .derivative_layout import (
     sanitize_bundle_stem,
 )
 from .path_safety import resolve_output_path, validate_output_path_component
+from .translation_export import contains_japanese_text
 from .unity_text import has_game_specific_typetree, read_monoscript_metadata
 
 UIATLAS_SCHEMA_VERSION = 1
 SUBTITLE_SCHEMA_VERSION = 1
+CONSTTEXT_SCHEMA_VERSION = 1
 
 MAX_ATLAS_SPRITES = 8192
 MAX_SUBTITLE_RECORDS = 10000
+MAX_CONSTTEXT_RECORDS = 100_000
 MAX_ATLAS_STRING_LENGTH = 512
 MAX_SUBTITLE_TEXT_LENGTH = 20000
+MAX_CONSTTEXT_TEXT_LENGTH = 65_536
 MAX_WARNING_LENGTH = 300
 
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -63,6 +67,42 @@ _SUBTITLE_PROFILES = frozenset(
         BundleContentProfile.TEXT_ONLY.value,
     }
 )
+_CONSTTEXT_PROFILES = frozenset(
+    {
+        BundleContentProfile.ALL.value,
+        BundleContentProfile.TEXT_AND_STORY.value,
+        BundleContentProfile.TEXT_ONLY.value,
+    }
+)
+
+
+@dataclass(frozen=True)
+class ConstTextExtractionResult:
+    """Pure read-only extraction result for Elements.ConstTextScriptableObject."""
+
+    records: tuple[dict[str, Any], ...]
+    record_count: int
+    japanese_record_count: int
+    invalid_row_count: int
+    missing_field_row_count: int
+    duplicate_text_id_count: int
+    oversized_text_count: int
+    truncated: bool
+    truncation_reasons: tuple[str, ...]
+    valid_shape: bool
+
+
+@dataclass(frozen=True)
+class SubtitleExtractionResult:
+    """Pure read-only extraction result for Elements.SubtitleData."""
+
+    records: tuple[dict[str, Any], ...]
+    record_count: int
+    invalid_row_count: int
+    clipped_text_count: int
+    skipped_bounds: bool
+    truncated: bool
+    status: str
 
 
 @dataclass(frozen=True)
@@ -312,7 +352,7 @@ def _read_linked_gameobject_meta(
 
 def _split_compound_ext(filename: str) -> tuple[str, str]:
     lower = filename.casefold()
-    for compound in (".atlas.json", ".subtitle.json"):
+    for compound in (".atlas.json", ".subtitle.json", ".consttext.json"):
         if lower.endswith(compound):
             return filename[: -len(compound)], filename[len(filename) - len(compound) :]
     idx = filename.rfind(".")
@@ -436,6 +476,202 @@ def _is_subtitle_enabled(
         return True
     return bool(
         settings.enable_convert and (settings.convert_storydata or settings.convert_text)
+    )
+
+
+def _is_consttext_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _CONSTTEXT_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(settings.enable_convert and settings.convert_text)
+
+
+def _matches_consttext_data_array(data_array: Any) -> bool:
+    if not isinstance(data_array, Sequence) or isinstance(
+        data_array, (str, bytes, bytearray, memoryview)
+    ):
+        return False
+    if not data_array:
+        return True
+    for item in data_array:
+        if isinstance(item, Mapping) and "TextId" in item and "TextString" in item:
+            return True
+    return False
+
+
+def extract_consttext_records(
+    tree: Mapping[str, Any],
+    *,
+    max_records: int = MAX_CONSTTEXT_RECORDS,
+    max_text_length: int = MAX_CONSTTEXT_TEXT_LENGTH,
+) -> ConstTextExtractionResult:
+    """Pure read-only extraction of Elements.ConstTextScriptableObject.dataArray.
+
+    Performs no file I/O, logging, or cleanup-veto side effects. Preserves exact
+    row order and TextId, counts malformed/missing/duplicate rows, and reports
+    truncation explicitly without silently slicing overlong strings.
+    """
+    data_array = tree.get("dataArray")
+    if not isinstance(data_array, Sequence) or isinstance(
+        data_array, (str, bytes, bytearray, memoryview)
+    ):
+        return ConstTextExtractionResult(
+            records=(),
+            record_count=0,
+            japanese_record_count=0,
+            invalid_row_count=0,
+            missing_field_row_count=0,
+            duplicate_text_id_count=0,
+            oversized_text_count=0,
+            truncated=False,
+            truncation_reasons=(),
+            valid_shape=False,
+        )
+
+    record_limit = max(1, int(max_records))
+    text_limit = max(1, int(max_text_length))
+    records: list[dict[str, Any]] = []
+    seen_text_ids: set[int] = set()
+    japanese_count = 0
+    invalid_row_count = 0
+    missing_field_row_count = 0
+    duplicate_text_id_count = 0
+    oversized_text_count = 0
+    reasons: set[str] = set()
+    saw_valid_mapping = len(data_array) == 0
+
+    for idx, item in enumerate(data_array):
+        if len(records) >= record_limit:
+            reasons.add("max_records")
+            break
+        if not isinstance(item, Mapping):
+            invalid_row_count += 1
+            continue
+        if "TextId" not in item or "TextString" not in item:
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+        raw_id = item.get("TextId")
+        raw_text = item.get("TextString")
+        if isinstance(raw_id, bool) or raw_id is None:
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+        try:
+            text_id = int(raw_id)
+        except (TypeError, ValueError, OverflowError):
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+        if raw_text is None or not isinstance(raw_text, str):
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+
+        saw_valid_mapping = True
+        if text_id in seen_text_ids:
+            duplicate_text_id_count += 1
+        else:
+            seen_text_ids.add(text_id)
+
+        if len(raw_text) > text_limit:
+            oversized_text_count += 1
+            reasons.add("max_text_length")
+            continue
+
+        if contains_japanese_text(raw_text):
+            japanese_count += 1
+
+        records.append(
+            {
+                "index": idx,
+                "text_id": text_id,
+                "text": raw_text,
+            }
+        )
+
+    return ConstTextExtractionResult(
+        records=tuple(records),
+        record_count=len(records),
+        japanese_record_count=japanese_count,
+        invalid_row_count=invalid_row_count,
+        missing_field_row_count=missing_field_row_count,
+        duplicate_text_id_count=duplicate_text_id_count,
+        oversized_text_count=oversized_text_count,
+        truncated=bool(reasons),
+        truncation_reasons=tuple(sorted(reasons)),
+        valid_shape=saw_valid_mapping,
+    )
+
+
+def extract_subtitle_records(
+    tree: Mapping[str, Any],
+    *,
+    max_records: int = MAX_SUBTITLE_RECORDS,
+    max_text_length: int = MAX_SUBTITLE_TEXT_LENGTH,
+) -> SubtitleExtractionResult:
+    """Pure read-only extraction of Elements.SubtitleData.recordList."""
+    record_list = tree.get("recordList")
+    if not isinstance(record_list, Sequence) or isinstance(
+        record_list, (str, bytes, bytearray, memoryview)
+    ):
+        return SubtitleExtractionResult(
+            records=(),
+            record_count=0,
+            invalid_row_count=0,
+            clipped_text_count=0,
+            skipped_bounds=False,
+            truncated=False,
+            status="invalid",
+        )
+    record_limit = max(1, int(max_records))
+    text_limit = max(1, int(max_text_length))
+    if len(record_list) > record_limit:
+        return SubtitleExtractionResult(
+            records=(),
+            record_count=0,
+            invalid_row_count=0,
+            clipped_text_count=0,
+            skipped_bounds=True,
+            truncated=True,
+            status="skipped_bounds",
+        )
+
+    records: list[dict[str, Any]] = []
+    invalid_row_count = 0
+    clipped_text_count = 0
+    for idx, item in enumerate(record_list):
+        if not isinstance(item, Mapping):
+            invalid_row_count += 1
+            continue
+        raw_text_val = item.get("text", "")
+        text_str = "" if raw_text_val is None else str(raw_text_val)
+        if len(text_str) > text_limit:
+            clipped_text_count += 1
+            text_str = text_str[:text_limit]
+        records.append(
+            {
+                "index": idx,
+                "startTime": _safe_float(item.get("startTime", 0.0), 0.0),
+                "endTime": _safe_float(item.get("endTime", 0.0), 0.0),
+                "text": text_str,
+            }
+        )
+
+    truncated = clipped_text_count > 0
+    status = "partial" if (truncated or invalid_row_count > 0) else "complete"
+    return SubtitleExtractionResult(
+        records=tuple(records),
+        record_count=len(records),
+        invalid_row_count=invalid_row_count,
+        clipped_text_count=clipped_text_count,
+        skipped_bounds=False,
+        truncated=truncated,
+        status=status,
     )
 
 
@@ -765,6 +1001,65 @@ def _build_uiatlas_payload(
     return atlas_name, payload, canonical_digest, preferred_container
 
 
+def _build_consttext_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    bundle_name: str,
+    path_id: int,
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    result = extract_consttext_records(tree)
+    if not result.valid_shape:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject missing valid dataArray; skipping.",
+        )
+        return None
+    if result.truncated:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject extraction truncated "
+            f"({','.join(result.truncation_reasons)}).",
+        )
+    elif result.invalid_row_count > 0:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject had "
+            f"{result.invalid_row_count} malformed/missing row(s).",
+        )
+
+    name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+    if not name:
+        name = sanitize_bundle_stem(bundle_name)
+
+    payload: dict[str, Any] = {
+        "schema_version": CONSTTEXT_SCHEMA_VERSION,
+        "source_type": "Elements.ConstTextScriptableObject",
+        "name": name,
+        "source_bundle": bundle_name,
+        "record_count": result.record_count,
+        "japanese_record_count": result.japanese_record_count,
+        "invalid_row_count": result.invalid_row_count,
+        "missing_field_row_count": result.missing_field_row_count,
+        "duplicate_text_id_count": result.duplicate_text_id_count,
+        "oversized_text_count": result.oversized_text_count,
+        "truncated": result.truncated,
+        "truncation_reasons": list(result.truncation_reasons),
+        "records": list(result.records),
+    }
+    return name, payload
+
+
 def _build_subtitle_payload(
     *,
     tree: Mapping[str, Any],
@@ -784,15 +1079,25 @@ def _build_subtitle_payload(
             f"{bundle_name} (Path ID {path_id}): SubtitleData missing valid recordList; skipping.",
         )
         return None
-    if len(record_list) > MAX_SUBTITLE_RECORDS:
+    result = extract_subtitle_records(tree)
+    if result.skipped_bounds:
         veto_cleanup()
         _emit_log(
             on_log,
             "warn",
             f"{bundle_name} (Path ID {path_id}): SubtitleData recordList count ({len(record_list)}) "
-            f"exceeds MAX_SUBTITLE_RECORDS ({MAX_SUBTITLE_RECORDS}); skipping.",
+            f"exceeds MAX_SUBTITLE_RECORDS ({MAX_SUBTITLE_RECORDS}); skipping (skipped_bounds).",
         )
         return None
+
+    if result.truncated or result.invalid_row_count > 0:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData partial extraction "
+            f"(clipped_text_count={result.clipped_text_count}, invalid_row_count={result.invalid_row_count}).",
+        )
 
     name = _bounded_str(
         tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
@@ -801,26 +1106,17 @@ def _build_subtitle_payload(
     if not name:
         name = sanitize_bundle_stem(bundle_name)
 
-    records: list[dict[str, Any]] = []
-    for idx, item in enumerate(record_list):
-        if not isinstance(item, Mapping):
-            continue
-        records.append(
-            {
-                "index": idx,
-                "startTime": _safe_float(item.get("startTime", 0.0), 0.0),
-                "endTime": _safe_float(item.get("endTime", 0.0), 0.0),
-                "text": _bounded_str(item.get("text", ""), MAX_SUBTITLE_TEXT_LENGTH),
-            }
-        )
-
     payload: dict[str, Any] = {
         "schema_version": SUBTITLE_SCHEMA_VERSION,
         "source_type": "Elements.SubtitleData",
         "name": name,
         "source_bundle": bundle_name,
-        "record_count": len(records),
-        "records": records,
+        "status": result.status,
+        "record_count": result.record_count,
+        "invalid_row_count": result.invalid_row_count,
+        "clipped_text_count": result.clipped_text_count,
+        "truncated": result.truncated,
+        "records": list(result.records),
     }
     return name, payload
 
@@ -866,6 +1162,12 @@ def extract_monobehaviour_structures(
             return 0, 0, []
         inspected += 1
         if inspected > max_objects:
+            veto_cleanup()
+            trunc_msg = (
+                f"{bundle_name}: MonoBehaviour object scan truncated at max_objects={max_objects}."
+            )
+            _emit_log(on_log, "warn", trunc_msg)
+            errors.append(trunc_msg)
             break
         obj_type = str(getattr(getattr(obj, "type", None), "name", "") or "")
         sf_name = _object_sf_name(obj)
@@ -879,7 +1181,7 @@ def extract_monobehaviour_structures(
             texture_objects.append(obj)
 
     if not monobehaviours:
-        return 0, 0, []
+        return 0, 0, errors
 
     textures_loaded = False
     textures_by_key: dict[tuple[str, int], _TextureInfo] = {}
@@ -928,13 +1230,20 @@ def extract_monobehaviour_structures(
         script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
         is_uiatlas = script_name == "UIAtlas"
         is_subtitle = script_name == "SubtitleData"
-        if not is_uiatlas and not is_subtitle:
+        is_consttext = (
+            script_namespace == "Elements"
+            and script_name == "ConstTextScriptableObject"
+        )
+        if not is_uiatlas and not is_subtitle and not is_consttext:
             continue
 
         if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
             skipped += 1
             continue
         if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
+            skipped += 1
+            continue
+        if is_consttext and not _is_consttext_enabled(settings, content_profile):
             skipped += 1
             continue
 
@@ -1097,6 +1406,41 @@ def extract_monobehaviour_structures(
                     payload=payload,
                 )
             )
+            continue
+
+        if is_consttext:
+            if not _matches_consttext_data_array(tree.get("dataArray")):
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject dataArray "
+                    "does not match {TextId, TextString} shape; skipping.",
+                )
+                continue
+            built_const = _build_consttext_payload(
+                tree=tree,
+                data=data,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                on_log=on_log,
+            )
+            if built_const is None:
+                continue
+            const_name, payload = built_const
+            out_filename = f"{_sanitize_filename(const_name)}.consttext.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|ConstTextScriptableObject",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
 
     if not pending_outputs:
         return extracted, skipped, errors
@@ -1207,11 +1551,18 @@ def extract_monobehaviour_structures(
 
 
 __all__ = [
+    "CONSTTEXT_SCHEMA_VERSION",
+    "ConstTextExtractionResult",
     "MAX_ATLAS_SPRITES",
     "MAX_ATLAS_STRING_LENGTH",
+    "MAX_CONSTTEXT_RECORDS",
+    "MAX_CONSTTEXT_TEXT_LENGTH",
     "MAX_SUBTITLE_RECORDS",
     "MAX_SUBTITLE_TEXT_LENGTH",
     "SUBTITLE_SCHEMA_VERSION",
+    "SubtitleExtractionResult",
     "UIATLAS_SCHEMA_VERSION",
+    "extract_consttext_records",
     "extract_monobehaviour_structures",
+    "extract_subtitle_records",
 ]

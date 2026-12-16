@@ -79,7 +79,7 @@ PRESETS: list[dict[str, str]] = [
         "cdn": "a/",
         "desc": (
             "UI and system constant text bundle from consttext2_assetmanifest (~1 target / ~0.19 MiB). "
-            "Tip: pair with the Text only content profile and TextAssets (.txt) conversion."
+            "Enable TextAssets (.txt) conversion to export structured .consttext.json files alongside TextAssets."
         ),
     },
     {
@@ -812,15 +812,30 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Read-only standalone non-Story text extraction from a V3 .cdb or decoded obfuscated .sqlite",
     )
     parser.add_argument(
+        "--export-unity-text",
+        metavar="PATH",
+        help="Read-only standalone streaming JP text corpus export from a local .unity3d/.asset file or directory",
+    )
+    parser.add_argument(
+        "--unity-overwrite",
+        action="store_true",
+        help="Allow atomic overwrite of existing --export-unity-text output files",
+    )
+    parser.add_argument(
+        "--include-non-japanese",
+        action="store_true",
+        help="Include non-Japanese decoded strings in --export-unity-text outputs",
+    )
+    parser.add_argument(
         "--export-dir",
         metavar="PATH",
-        help="Destination directory for --export-cdb-text category files and provenance JSON",
+        help="Destination directory for --export-cdb-text or --export-unity-text outputs and coverage JSON",
     )
     parser.add_argument(
         "--export-format",
         choices=("csv", "tsv", "json", "all"),
         default=None,
-        help="Output format for --export-cdb-text (default: csv)",
+        help="Output format for --export-cdb-text or --export-unity-text (default: csv)",
     )
     parser.add_argument(
         "--export-categories",
@@ -886,7 +901,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--report",
         dest="report_json",
         metavar="PATH",
-        help="Optional JSON report destination for --validate-sample / --inspect-cdb / --export-cdb-text",
+        help="Optional JSON report destination for --validate-sample / --inspect-cdb / --export-cdb-text / --export-unity-text",
     )
     parser.add_argument(
         "--max-objects",
@@ -913,6 +928,25 @@ def _summary_exit_code(summary: DatamineSummary) -> int:
 
 
 def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> int:
+    export_unity_target = getattr(args, "export_unity_text", None)
+    if export_unity_target:
+        from .unity_text_export import (
+            export_unity_bundle_texts,
+            format_unity_export_summary,
+        )
+
+        report = export_unity_bundle_texts(
+            export_unity_target,
+            args.export_dir,
+            export_format=getattr(args, "export_format", None) or "csv",
+            include_non_japanese=bool(getattr(args, "include_non_japanese", False)),
+            overwrite=bool(getattr(args, "unity_overwrite", False)),
+            max_objects=min(1_000_000, max(1, int(getattr(args, "max_objects", 100_000)))),
+            report_json_path=getattr(args, "report_json", None),
+        )
+        print(format_unity_export_summary(report))
+        return int(report.get("exit_code", 1))
+
     export_cdb_target = getattr(args, "export_cdb_text", None)
     if export_cdb_target:
         from .cdb_anchor_map import (
@@ -1118,6 +1152,7 @@ def _print_cli_help() -> None:
     print("  python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d")
     print("  python kyouka_asset_explorer.py --inspect-cdb path/to/masterdata_master_0003.cdb --cdb-cert cert.bin --cdb-output decoded.sqlite")
     print("  python kyouka_asset_explorer.py --export-cdb-text path/to/masterdata_master_0003.cdb --export-dir out_text --export-format csv --cdb-cert cert.bin")
+    print("  python kyouka_asset_explorer.py --export-unity-text path/to/bundles_or_file.unity3d --export-dir out_unity --export-format all")
     print("  Add --export-scope tier1_plus_residual or --export-scope full_jp for schema-agnostic full JP extraction + cdb_jp_coverage.json.")
     print("  Add --expected-size N --expected-md5 HEX --expected-sha256 HEX to check manifest identity.")
     print("  Add --report-json report.json (or --report report.json) to save the staged diagnostic.")
@@ -1214,6 +1249,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     has_sample_cmd = bool(args.validate_sample or args.inspect_cdb)
     has_export_cdb = bool(args.export_cdb_text)
+    has_export_unity = bool(args.export_unity_text)
     has_resolve_alias = args.resolve_alias is not None
     selected_ops = sum(
         bool(x)
@@ -1221,25 +1257,31 @@ def main(argv: list[str] | None = None) -> None:
             args.validate_sample,
             args.inspect_cdb,
             args.export_cdb_text,
+            args.export_unity_text,
             has_resolve_alias,
         )
     )
     if selected_ops > 1:
         parser.error(
-            "Use only one of --validate-sample, --inspect-cdb, --export-cdb-text, or --resolve-alias"
+            "Use only one of --validate-sample, --inspect-cdb, --export-cdb-text, "
+            "--export-unity-text, or --resolve-alias"
         )
     if args.alias_db and not has_resolve_alias:
         parser.error("--alias-db requires --resolve-alias")
     if has_export_cdb and not args.export_dir:
         parser.error("--export-cdb-text requires --export-dir")
-    if not has_export_cdb and (
-        args.export_dir is not None
-        or args.export_format is not None
-        or args.export_categories is not None
+    if has_export_unity and not args.export_dir:
+        parser.error("--export-unity-text requires --export-dir")
+    if not (has_export_cdb or has_export_unity) and (
+        args.export_dir is not None or args.export_format is not None
     ):
-        parser.error("--export-dir, --export-format, and --export-categories require --export-cdb-text")
+        parser.error("--export-dir and --export-format require --export-cdb-text or --export-unity-text")
+    if not has_export_cdb and args.export_categories is not None:
+        parser.error("--export-categories requires --export-cdb-text")
     if not has_export_cdb and args.export_scope is not None:
         parser.error("--export-scope requires --export-cdb-text")
+    if not has_export_unity and (args.unity_overwrite or args.include_non_japanese):
+        parser.error("--unity-overwrite and --include-non-japanese require --export-unity-text")
     if (
         args.export_scope == "full_jp"
         and args.export_categories is not None
@@ -1263,8 +1305,11 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--max-objects must be at least 1")
     if args.max_text_samples < 0:
         parser.error("--max-text-samples cannot be negative")
-    if args.report_json and not (has_sample_cmd or has_export_cdb):
-        parser.error("--report-json/--report requires --validate-sample, --inspect-cdb, or --export-cdb-text")
+    if args.report_json and not (has_sample_cmd or has_export_cdb or has_export_unity):
+        parser.error(
+            "--report-json/--report requires --validate-sample, --inspect-cdb, "
+            "--export-cdb-text, or --export-unity-text"
+        )
     if (
         args.expected_size is not None
         or args.expected_md5
@@ -1289,13 +1334,12 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--cdb-skip-signature cannot be combined with --cdb-cert or --cdb-tally")
     if args.cdb_overwrite and not args.cdb_output and not has_export_cdb:
         parser.error("--cdb-overwrite requires --cdb-output (or --export-cdb-text)")
-    if (
-        not has_sample_cmd
-        and (args.max_objects != 100_000 or args.max_text_samples != 20)
-    ):
-        parser.error("--max-objects and --max-text-samples require --validate-sample or --inspect-cdb")
+    if not (has_sample_cmd or has_export_unity) and args.max_objects != 100_000:
+        parser.error("--max-objects requires --validate-sample, --inspect-cdb, or --export-unity-text")
+    if not has_sample_cmd and args.max_text_samples != 20:
+        parser.error("--max-text-samples requires --validate-sample or --inspect-cdb")
 
-    if has_sample_cmd or has_export_cdb or has_resolve_alias:
+    if has_sample_cmd or has_export_cdb or has_export_unity or has_resolve_alias:
         # The local Parser Lab / CDB inspector / CDB text exporter / alias resolver
         # is independent of downloader/runtime settings. Keep this path read-only
         # with respect to the user's application config.

@@ -117,7 +117,7 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
         )
 
     def test_index_format_version_4_invalidates_stale_v3_cache(self) -> None:
-        self.assertEqual(INDEX_FORMAT_VERSION, 4)
+        self.assertEqual(INDEX_FORMAT_VERSION, 5)
         with tempfile.TemporaryDirectory() as td:
             cache_path = Path(td) / ".kyouka_bundle_content_index.json"
             key = BundleContentIndex._key(
@@ -515,7 +515,7 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
 
             with patch(
                 "src.asset_bundle.UnityPy",
-                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if "u1" in p else [obj2])),
+                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if Path(p).name == "u1.unity3d" else [obj2])),
             ):
                 ex1, sk1, er1 = ab1.extract_matching(settings=settings)
                 ex2, sk2, er2 = ab2.extract_matching(settings=settings)
@@ -534,7 +534,7 @@ class SpineSkelAndFlattenTests(unittest.TestCase):
             # Rerun in Skip mode skips both cleanly without creating duplicates
             with patch(
                 "src.asset_bundle.UnityPy",
-                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if "u1" in p else [obj2])),
+                SimpleNamespace(load=lambda p: FakeUnityEnvironment([obj1] if Path(p).name == "u1.unity3d" else [obj2])),
             ):
                 self.assertEqual(ab1.extract_matching(settings=settings), (0, 1, []))
                 self.assertEqual(ab2.extract_matching(settings=settings), (0, 1, []))
