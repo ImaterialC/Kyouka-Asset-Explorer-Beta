@@ -382,6 +382,9 @@ def _inspect_bundle_content_worker(
                 "content_parser": record.content_parser,
                 "content_parse_status": record.content_parse_status,
                 "content_parse_error": record.content_parse_error,
+                "text_truncated": record.text_truncated,
+                "text_truncation_reason": record.text_truncation_reason,
+                "payload_kind": record.payload_kind,
                 "japanese_texts": [
                     {
                         "field_path": item.field_path,
@@ -2037,6 +2040,8 @@ class Dataminer:
                                                 local_path=bundle.path,
                                                 objects=object_records,
                                                 expected_local_sha256=verified_integrity[2],
+                                                text_scan_status=inspected_content.scan_status,
+                                                text_bounds_profile="preview",
                                             )
                                             preview.asset_inventory_indexed_bundles += 1
                                             preview.asset_inventory_indexed_objects += object_count
@@ -3221,6 +3226,8 @@ class Dataminer:
                         local_path=bundle.path,
                         objects=object_records,
                         expected_local_sha256=before_integrity[2],
+                        text_scan_status=_content_summary.scan_status,
+                        text_bounds_profile="preview",
                     )
                     summary.asset_inventory_indexed_bundles += 1
                     summary.asset_inventory_indexed_objects += object_count
@@ -3964,6 +3971,8 @@ class Dataminer:
                         local_path=item.path,
                         objects=object_records,
                         expected_local_sha256=after_integrity[2],
+                        text_scan_status=content_summary.scan_status,
+                        text_bounds_profile="preview",
                     )
                     summary.asset_inventory_indexed_bundles += 1
                     summary.asset_inventory_indexed_objects += object_count

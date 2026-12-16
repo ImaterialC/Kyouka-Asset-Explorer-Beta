@@ -15,12 +15,19 @@ from uuid import uuid4
 
 from . import __version__
 from .asset_bundle import MAX_BUNDLE_JAPANESE_TEXT_BYTES, _get_unitypy
+from .bundle_content_index import (
+    BundleContentProfile,
+    TextAssetPayloadKind,
+    classify_text_asset_name,
+    sniff_text_asset_payload,
+)
 from .coneshell_v3 import V3_MAGIC, inspect_cdb_v3
-from .story_deserializer import deserialize_story_raw
+from .story_deserializer import extract_story_command_texts
 from .unity_text import (
+    CORPUS_EXTRACTION_BOUNDS,
     decode_text_asset_payload,
-    extract_japanese_text_fields,
-    extract_text_asset_fields,
+    extract_japanese_text_fields_detailed,
+    extract_text_asset_fields_detailed,
     has_game_specific_typetree,
     read_monoscript_metadata,
 )
@@ -96,7 +103,12 @@ class ParserLabReport:
     story_command_id_counts: dict[str, int] = field(default_factory=dict)
     story_command_id_counts_truncated: bool = False
     story_parse_failures: int = 0
+    story_decode_warnings: int = 0
     story_text_assets: list[dict[str, str | int]] = field(default_factory=list)
+    text_extraction_truncated: bool = False
+    text_truncation_reasons: list[str] = field(default_factory=list)
+    text_asset_payload_kinds: dict[str, int] = field(default_factory=dict)
+    unparsed_monobehaviour_classes: dict[str, int] = field(default_factory=dict)
     stages: list[ParserLabStage] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -354,8 +366,13 @@ def _inspect_unity_bundle(
     story_command_id_counts: dict[str, int] = {}
     story_command_id_counts_truncated = False
     story_parse_failures = 0
+    story_decode_warnings = 0
+    story_truncated = False
     story_parse_errors: list[str] = []
     story_text_assets: list[dict[str, str | int]] = []
+    text_truncation_reasons_set: set[str] = set()
+    text_asset_payload_kinds: dict[str, int] = {}
+    unparsed_monobehaviour_classes: dict[str, int] = {}
 
     try:
         try:
@@ -434,7 +451,7 @@ def _inspect_unity_bundle(
                         )
                     continue
 
-                if object_name.casefold().startswith("storydata_"):
+                if classify_text_asset_name(object_name, path.name) == BundleContentProfile.STORY_ONLY.value:
                     story_payload_limit_exceeded = True
                     story_text_asset_count += 1
                     if len(story_text_assets) < 50:
@@ -491,7 +508,7 @@ def _inspect_unity_bundle(
                                 f"path_id={path_id} type=TextAsset preflight: UnityPy returned no name for an oversized TextAsset; skipped conservatively."
                             )
                         continue
-                    if peeked_name.casefold().startswith("storydata_"):
+                    if classify_text_asset_name(peeked_name, path.name) == BundleContentProfile.STORY_ONLY.value:
                         story_payload_limit_exceeded = True
                         story_text_asset_count += 1
                         if len(story_text_assets) < 50:
@@ -532,9 +549,23 @@ def _inspect_unity_bundle(
                 continue
 
             if object_type == "TextAsset":
+                text_category = ""
                 try:
                     raw_payload = _value(data, "m_Script", None)
-                    if object_name.casefold().startswith("storydata_"):
+                    sniffed_kind = sniff_text_asset_payload(raw_payload)
+                    kind_key = sniffed_kind.value
+                    text_asset_payload_kinds[kind_key] = (
+                        text_asset_payload_kinds.get(kind_key, 0) + 1
+                    )
+                    text_category = classify_text_asset_name(
+                        object_name,
+                        path.name,
+                        payload=raw_payload,
+                    )
+                    is_story_asset = (
+                        text_category == BundleContentProfile.STORY_ONLY.value
+                    )
+                    if is_story_asset:
                         story_text_asset_count += 1
                         if story_payload_limit_exceeded:
                             if len(story_text_assets) < 50:
@@ -575,41 +606,47 @@ def _inspect_unity_bundle(
                         command_count = 0
                         japanese_command_count = 0
                         try:
-                            raw_commands = deserialize_story_raw(story_payload)
-                            command_count = len(raw_commands)
+                            story_result = extract_story_command_texts(
+                                story_payload,
+                                max_commands=CORPUS_EXTRACTION_BOUNDS.max_nodes,
+                                max_fields=CORPUS_EXTRACTION_BOUNDS.max_fields,
+                                max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                                collect_commands=False,
+                            )
+                            command_count = story_result.total_commands
                             story_command_count += command_count
-                            for command_id, _arguments in raw_commands:
-                                command_key = f"{command_id.value}:{command_id.name}"
+                            japanese_command_count = story_result.japanese_command_count
+                            story_japanese_command_count += japanese_command_count
+                            story_decode_warnings += story_result.decode_warning_count
+                            if story_result.command_id_counts_truncated:
+                                story_command_id_counts_truncated = True
+                            for command_key, count in story_result.command_id_counts.items():
                                 if command_key in story_command_id_counts:
-                                    story_command_id_counts[command_key] += 1
+                                    story_command_id_counts[command_key] += count
                                 elif len(story_command_id_counts) < 256:
-                                    story_command_id_counts[command_key] = 1
+                                    story_command_id_counts[command_key] = count
                                 else:
                                     story_command_id_counts_truncated = True
-                            story_tree = [
-                                {
-                                    "command_id": command_id.name,
-                                    "arguments": arguments,
-                                }
-                                for command_id, arguments in raw_commands
-                            ]
-                            fields = extract_japanese_text_fields(
-                                story_tree,
-                                root_path="story",
-                            )
-                            japanese_command_count = sum(
-                                1
-                                for _command_id, arguments in raw_commands
-                                if extract_japanese_text_fields(arguments)
-                            )
-                            story_japanese_command_count += japanese_command_count
-                            if not raw_commands:
+                            fields = story_result.text_fields
+                            if story_result.truncated:
+                                story_truncated = True
+                                text_truncation_reasons_set.update(
+                                    story_result.truncation_reasons
+                                )
+                            if story_result.total_commands == 0 and not story_result.truncated:
                                 story_status = "no_commands"
                                 story_parse_failures += 1
                                 if len(story_parse_errors) < 50:
                                     story_parse_errors.append(
                                         f"{object_name} (path_id={path_id}): parser returned no command records."
                                     )
+                            elif story_result.truncated or story_result.decode_warning_count > 0:
+                                story_status = "partial"
+                                for warn in story_result.structural_warnings:
+                                    if len(story_parse_errors) < 50:
+                                        story_parse_errors.append(
+                                            f"{object_name} (path_id={path_id}): {warn}"
+                                        )
                         except Exception as exc:
                             story_status = "failed"
                             story_parse_failures += 1
@@ -629,14 +666,43 @@ def _inspect_unity_bundle(
                                     "parser_status": story_status,
                                 }
                             )
+                    elif text_category == BundleContentProfile.SPINE_ONLY.value:
+                        fields = ()
                     else:
-                        if isinstance(raw_payload, (bytes, bytearray, memoryview)):
-                            if raw_payload and decode_text_asset_payload(raw_payload) is None:
+                        if sniffed_kind == TextAssetPayloadKind.UTF16_UNSUPPORTED:
+                            decode_failures += 1
+                            fields = ()
+                        elif sniffed_kind == TextAssetPayloadKind.BINARY_OPAQUE:
+                            if isinstance(raw_payload, (str, bytes, bytearray, memoryview)) and len(raw_payload) > 0:
                                 decode_failures += 1
-                        fields = extract_text_asset_fields(raw_payload)
+                            fields = ()
+                        else:
+                            decoded_payload = decode_text_asset_payload(raw_payload)
+                            if decoded_payload is None:
+                                if raw_payload is not None and (
+                                    not isinstance(raw_payload, (str, bytes, bytearray, memoryview))
+                                    or len(raw_payload) > 0
+                                ):
+                                    decode_failures += 1
+                                fields = ()
+                            else:
+                                text_result = extract_text_asset_fields_detailed(
+                                    decoded_payload,
+                                    bounds=CORPUS_EXTRACTION_BOUNDS,
+                                )
+                                fields = text_result.fields
+                                if text_result.truncated:
+                                    text_truncation_reasons_set.update(
+                                        text_result.truncation_reasons
+                                    )
                 except Exception as exc:
                     read_failure_count += 1
-                    if object_name.casefold().startswith("storydata_"):
+                    is_story_on_err = (
+                        text_category == BundleContentProfile.STORY_ONLY.value
+                        if text_category
+                        else classify_text_asset_name(object_name, path.name) == BundleContentProfile.STORY_ONLY.value
+                    )
+                    if is_story_on_err:
                         story_parse_failures += 1
                         if len(story_parse_errors) < 50:
                             story_parse_errors.append(
@@ -673,6 +739,20 @@ def _inspect_unity_bundle(
                 )
                 if not has_tree:
                     script_unparsed += 1
+                    full_class = (
+                        f"{script_namespace}.{script_name}"
+                        if script_namespace and script_name
+                        else (script_name or "(unknown)")
+                    )
+                    class_key = (
+                        f"{script_assembly}::{full_class}"
+                        if script_assembly
+                        else full_class
+                    )[:200]
+                    if class_key in unparsed_monobehaviour_classes:
+                        unparsed_monobehaviour_classes[class_key] += 1
+                    elif len(unparsed_monobehaviour_classes) < 100:
+                        unparsed_monobehaviour_classes[class_key] = 1
                     continue
 
                 read_tree = getattr(obj, "read_typetree", None)
@@ -684,7 +764,13 @@ def _inspect_unity_bundle(
                         raise RuntimeError("UnityPy object exposes no TypeTree reader.")
                     serialized_tree = parse_tree()
 
-                fields = extract_japanese_text_fields(serialized_tree)
+                mb_result = extract_japanese_text_fields_detailed(
+                    serialized_tree,
+                    bounds=CORPUS_EXTRACTION_BOUNDS,
+                )
+                fields = mb_result.fields
+                if mb_result.truncated:
+                    text_truncation_reasons_set.update(mb_result.truncation_reasons)
                 if not object_name and isinstance(serialized_tree, dict):
                     object_name = str(serialized_tree.get("m_Name", "") or "")
                 _append_text_samples(
@@ -729,6 +815,12 @@ def _inspect_unity_bundle(
     report.successfully_read_payload_objects = successfully_read_payload_objects
     report.unparsed_script_objects = script_unparsed
     report.text_decode_failures = decode_failures
+    report.text_extraction_truncated = bool(text_truncation_reasons_set)
+    report.text_truncation_reasons = sorted(text_truncation_reasons_set)
+    report.text_asset_payload_kinds = dict(sorted(text_asset_payload_kinds.items()))
+    report.unparsed_monobehaviour_classes = dict(
+        sorted(unparsed_monobehaviour_classes.items())
+    )
 
     if iterator_error:
         _add_stage(
@@ -792,7 +884,7 @@ def _inspect_unity_bundle(
 
     extraction_status: StageStatus = (
         "partial"
-        if decode_failures
+        if (decode_failures or report.text_extraction_truncated)
         else ("skipped" if supported_payload_objects == 0 else "passed")
     )
     extracted_count = report.japanese_text_field_count - text_samples_before
@@ -801,7 +893,7 @@ def _inspect_unity_bundle(
         "text_decode_extraction",
         extraction_status,
         (
-            "At least one non-Story TextAsset payload could not be decoded as supported UTF-8 text."
+            "Text extraction was truncated by configured bounds or at least one TextAsset payload could not be decoded as supported UTF-8 text."
             if extraction_status == "partial"
             else (
                 "Text extraction was skipped because no supported text/script payload object was available."
@@ -817,6 +909,7 @@ def _inspect_unity_bundle(
             "japanese_text_fields": extracted_count,
             "supported_payload_objects": supported_payload_objects,
             "text_decode_failures": decode_failures,
+            "text_extraction_truncated": report.text_extraction_truncated,
             "sampled_fields": min(extracted_count, max_text_samples),
         },
     )
@@ -829,15 +922,22 @@ def _inspect_unity_bundle(
     report.story_command_id_counts = dict(sorted(story_command_id_counts.items()))
     report.story_command_id_counts_truncated = story_command_id_counts_truncated
     report.story_parse_failures = story_parse_failures
+    report.story_decode_warnings = story_decode_warnings
     report.story_text_assets = story_text_assets
     if story_text_asset_count == 0 and not story_scan_incomplete:
         _add_stage(
             report,
             "story_command_decode",
             "skipped",
-            "No TextAsset with a storydata_ name was found in this sample.",
+            "No Story TextAsset was found in this sample.",
         )
-    elif story_parse_failures or story_payload_limit_exceeded or story_scan_incomplete:
+    elif (
+        story_parse_failures
+        or story_payload_limit_exceeded
+        or story_scan_incomplete
+        or story_decode_warnings > 0
+        or story_truncated
+    ):
         _add_stage(
             report,
             "story_command_decode",
@@ -848,7 +948,11 @@ def _inspect_unity_bundle(
                 else (
                     "One or more Story TextAsset payloads were empty, malformed, or could not be decoded."
                     if story_parse_failures
-                    else "The Story TextAsset byte budget was reached; remaining Story payloads were skipped."
+                    else (
+                        "The Story TextAsset byte budget was reached; remaining Story payloads were skipped."
+                        if story_payload_limit_exceeded
+                        else "Story command extraction completed with truncation or decode/structural warnings."
+                    )
                 )
             ),
             metrics={
@@ -863,6 +967,8 @@ def _inspect_unity_bundle(
                 ),
                 "command_id_counts_truncated": story_command_id_counts_truncated,
                 "parse_failures": story_parse_failures,
+                "decode_warnings": story_decode_warnings,
+                "truncated": story_truncated,
                 "payload_limit_exceeded": story_payload_limit_exceeded,
                 "scan_incomplete": story_scan_incomplete,
                 "payload_budget_bytes": MAX_PARSER_LAB_STORY_PAYLOAD_BYTES,

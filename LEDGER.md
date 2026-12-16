@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.119
+**Ledger revision:** 1.0.120
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -25,7 +25,7 @@ Do not add wishlists, speculative ideas, current bug backlogs, or narratives of 
 
 ## Current revision
 
-**1.0.119 — M-04B:** Adds schema-agnostic, three-scope standalone CDB text extraction and Download-panel scope selection. See the [Master DB contract](docs/ledger/MASTER_DB.md#schema-agnostic-full-cdb-jp-text-extraction-m-04b) and [Delta and GUI contract](docs/ledger/DELTA_AND_GUI.md#cdb-export-scope-and-m-04b-reporting).
+**1.0.120 — M-04C.1:** Adds lossless bounded Unity text and Story command extraction, versioned text-scan inventory/index metadata, structured ConstText and subtitle outputs, and a streaming CLI corpus exporter. See the [Unity pipeline contract](docs/ledger/UNITY_PIPELINE.md).
 
 ## Subsystem index
 

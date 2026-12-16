@@ -13,9 +13,25 @@ from .translation_export import build_translation_entry, contains_japanese_text
 
 
 INVENTORY_FILENAME = ".kyouka_asset_inventory.sqlite3"
-INVENTORY_SCHEMA_VERSION = 6
-UNITY_TEXT_SCAN_VERSION = 2
+INVENTORY_SCHEMA_VERSION = 7
+UNITY_TEXT_SCAN_VERSION = 3
 LEGACY_MIGRATION_BATCH_SIZE = 512
+MAX_INVENTORY_TEXT_FIELDS_PER_OBJECT = 100_000
+MAX_INVENTORY_TEXT_LENGTH = 1_048_576
+VALID_TEXT_SCAN_STATUSES = frozenset({"complete", "partial", "failed"})
+VALID_TEXT_BOUNDS_PROFILES = frozenset({"preview", "corpus"})
+
+
+def _bounded_inventory_field_path(path: str, max_len: int = 600) -> str:
+    """Cap SQLite field_path length without colliding distinct deep paths."""
+    normalized = str(path or "").strip()
+    if len(normalized) <= max_len:
+        return normalized
+    digest = hashlib.sha256(
+        normalized.encode("utf-8", errors="surrogateescape")
+    ).hexdigest()[:16]
+    prefix_len = max(1, max_len - len(digest) - 2)
+    return f"{normalized[:prefix_len]}~#{digest}"
 
 
 def _iter_cursor_batches(
@@ -56,6 +72,9 @@ class UnityObjectRecord:
     content_parser: str = ""
     content_parse_status: str = ""
     content_parse_error: str = ""
+    text_truncated: bool = False
+    text_truncation_reason: str = ""
+    payload_kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -153,8 +172,20 @@ class AssetInventory:
                     "Asset inventory was created by a newer application version "
                     f"(schema {current_version}; supported {INVENTORY_SCHEMA_VERSION})."
                 )
+            if current_version == INVENTORY_SCHEMA_VERSION:
+                existing_tables = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+                if {"bundles", "unity_objects", "unity_object_texts"}.issubset(existing_tables):
+                    return
 
-            connection.executescript(
+            # Run all schema creation, legacy table migrations, index creation,
+            # and PRAGMA user_version = 7 in a single atomic transaction.
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS bundles (
                     bundle_id INTEGER PRIMARY KEY,
@@ -171,9 +202,14 @@ class AssetInventory:
                     local_path TEXT NOT NULL,
                     indexed_at TEXT NOT NULL,
                     text_scan_version INTEGER NOT NULL DEFAULT 0,
+                    text_scan_status TEXT NOT NULL DEFAULT 'complete',
+                    text_bounds_profile TEXT NOT NULL DEFAULT 'preview',
                     UNIQUE (truth_version, manifest_name, raw_path, pool_token)
-                );
-
+                )
+                """
+            )
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS unity_objects (
                     object_id INTEGER PRIMARY KEY,
                     bundle_id INTEGER NOT NULL
@@ -190,9 +226,15 @@ class AssetInventory:
                     content_parser TEXT NOT NULL DEFAULT '',
                     content_parse_status TEXT NOT NULL DEFAULT '',
                     content_parse_error TEXT NOT NULL DEFAULT '',
+                    text_truncated INTEGER NOT NULL DEFAULT 0,
+                    text_truncation_reason TEXT NOT NULL DEFAULT '',
+                    payload_kind TEXT NOT NULL DEFAULT '',
                     UNIQUE (bundle_id, object_index)
-                );
-
+                )
+                """
+            )
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS unity_object_texts (
                     text_id INTEGER PRIMARY KEY,
                     object_id INTEGER NOT NULL
@@ -200,19 +242,11 @@ class AssetInventory:
                     field_path TEXT NOT NULL,
                     source_text TEXT NOT NULL,
                     UNIQUE (object_id, field_path, source_text)
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_unity_objects_name
-                    ON unity_objects(object_name COLLATE NOCASE);
-                CREATE INDEX IF NOT EXISTS idx_unity_objects_type
-                    ON unity_objects(object_type);
-                CREATE INDEX IF NOT EXISTS idx_unity_object_texts_object
-                    ON unity_object_texts(object_id);
-                CREATE INDEX IF NOT EXISTS idx_unity_object_texts_source
-                    ON unity_object_texts(source_text);
-                CREATE INDEX IF NOT EXISTS idx_bundles_raw_path
-                    ON bundles(raw_path);
+                )
                 """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_bundles_raw_path ON bundles(raw_path)"
             )
             # Upgrade pre-existing local inventories without discarding object rows.
             bundle_columns = {
@@ -237,18 +271,19 @@ class AssetInventory:
                     bundle_migrations.append(("add", f"{column_name} {declaration}"))
             if "text_scan_version" not in bundle_columns:
                 bundle_migrations.append(("add", "text_scan_version INTEGER NOT NULL DEFAULT 0"))
-            if bundle_migrations:
-                connection.execute("BEGIN IMMEDIATE")
-                for operation, declaration in bundle_migrations:
-                    if operation == "rename_content_hash":
-                        connection.execute(
-                            "ALTER TABLE bundles RENAME COLUMN content_hash TO pool_token"
-                        )
-                    else:
-                        connection.execute(
-                            f"ALTER TABLE bundles ADD COLUMN {declaration}"
-                        )
-                connection.commit()
+            if "text_scan_status" not in bundle_columns:
+                bundle_migrations.append(("add", "text_scan_status TEXT NOT NULL DEFAULT 'complete'"))
+            if "text_bounds_profile" not in bundle_columns:
+                bundle_migrations.append(("add", "text_bounds_profile TEXT NOT NULL DEFAULT 'preview'"))
+            for operation, declaration in bundle_migrations:
+                if operation == "rename_content_hash":
+                    connection.execute(
+                        "ALTER TABLE bundles RENAME COLUMN content_hash TO pool_token"
+                    )
+                else:
+                    connection.execute(
+                        f"ALTER TABLE bundles ADD COLUMN {declaration}"
+                    )
 
             object_columns = {
                 str(row[1])
@@ -261,24 +296,14 @@ class AssetInventory:
                 ("content_parser", "TEXT NOT NULL DEFAULT ''"),
                 ("content_parse_status", "TEXT NOT NULL DEFAULT ''"),
                 ("content_parse_error", "TEXT NOT NULL DEFAULT ''"),
+                ("text_truncated", "INTEGER NOT NULL DEFAULT 0"),
+                ("text_truncation_reason", "TEXT NOT NULL DEFAULT ''"),
+                ("payload_kind", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column_name not in object_columns:
                     connection.execute(
                         f"ALTER TABLE unity_objects ADD COLUMN {column_name} {declaration}"
                     )
-
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS unity_object_texts (
-                    text_id INTEGER PRIMARY KEY,
-                    object_id INTEGER NOT NULL
-                        REFERENCES unity_objects(object_id) ON DELETE CASCADE,
-                    field_path TEXT NOT NULL,
-                    source_text TEXT NOT NULL,
-                    UNIQUE (object_id, field_path, source_text)
-                )
-                """
-            )
 
             # Path IDs are scoped to a SerializedFile, not necessarily to the
             # entire AssetBundle. Use the stable enumeration ordinal within the
@@ -288,11 +313,6 @@ class AssetInventory:
                 for row in connection.execute("PRAGMA table_info(unity_objects)")
             }
             if "object_index" not in object_columns:
-                # The schema rebuild must be one SQLite transaction. Without an
-                # explicit transaction, CREATE TABLE statements can persist even
-                # if copying legacy rows fails, leaving stale *_v4 tables that
-                # make the next startup migration fail.
-                connection.execute("BEGIN IMMEDIATE")
                 legacy_objects_cursor = connection.execute(
                     "SELECT * FROM unity_objects ORDER BY bundle_id, object_id"
                 )
@@ -315,6 +335,9 @@ class AssetInventory:
                         content_parser TEXT NOT NULL DEFAULT '',
                         content_parse_status TEXT NOT NULL DEFAULT '',
                         content_parse_error TEXT NOT NULL DEFAULT '',
+                        text_truncated INTEGER NOT NULL DEFAULT 0,
+                        text_truncation_reason TEXT NOT NULL DEFAULT '',
+                        payload_kind TEXT NOT NULL DEFAULT '',
                         UNIQUE (bundle_id, object_index)
                     )
                     """
@@ -325,9 +348,10 @@ class AssetInventory:
                         object_id, bundle_id, object_index, path_id, object_type,
                         object_name, container, name_error, script_name,
                         script_namespace, script_assembly, content_parser,
-                        content_parse_status, content_parse_error
+                        content_parse_status, content_parse_error,
+                        text_truncated, text_truncation_reason, payload_kind
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """
                 for batch in _iter_cursor_batches(legacy_objects_cursor):
                     object_values = []
@@ -335,6 +359,7 @@ class AssetInventory:
                         bundle_id = int(row["bundle_id"])
                         object_index = next_index.get(bundle_id, 0)
                         next_index[bundle_id] = object_index + 1
+                        row_keys = set(row.keys())
                         object_values.append(
                             (
                                 row["object_id"],
@@ -351,6 +376,9 @@ class AssetInventory:
                                 row["content_parser"],
                                 row["content_parse_status"],
                                 row["content_parse_error"],
+                                int(row["text_truncated"]) if "text_truncated" in row_keys else 0,
+                                str(row["text_truncation_reason"] or "") if "text_truncation_reason" in row_keys else "",
+                                str(row["payload_kind"] or "") if "payload_kind" in row_keys else "",
                             )
                         )
                     connection.executemany(object_insert_sql, object_values)
@@ -398,6 +426,22 @@ class AssetInventory:
                 connection.execute(
                     "ALTER TABLE unity_object_texts_v4 RENAME TO unity_object_texts"
                 )
+
+            # Ensure v7 columns exist even after any legacy table rebuild.
+            post_object_columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(unity_objects)")
+            }
+            for column_name, declaration in (
+                ("text_truncated", "INTEGER NOT NULL DEFAULT 0"),
+                ("text_truncation_reason", "TEXT NOT NULL DEFAULT ''"),
+                ("payload_kind", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column_name not in post_object_columns:
+                    connection.execute(
+                        f"ALTER TABLE unity_objects ADD COLUMN {column_name} {declaration}"
+                    )
+
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_unity_objects_name "
                 "ON unity_objects(object_name COLLATE NOCASE)"
@@ -438,6 +482,9 @@ class AssetInventory:
                 record.content_parser,
                 record.content_parse_status,
                 record.content_parse_error,
+                record.text_truncated,
+                record.text_truncation_reason,
+                record.payload_kind,
             )
         else:
             values = (
@@ -452,6 +499,9 @@ class AssetInventory:
                 record.get("content_parser", ""),
                 record.get("content_parse_status", ""),
                 record.get("content_parse_error", ""),
+                record.get("text_truncated", False),
+                record.get("text_truncation_reason", ""),
+                record.get("payload_kind", ""),
             )
 
         try:
@@ -473,6 +523,9 @@ class AssetInventory:
             str(values[8] or ""),
             str(values[9] or ""),
             str(values[10] or "")[:1000],
+            1 if bool(values[11]) else 0,
+            str(values[12] or "")[:500],
+            str(values[13] or "")[:64],
         )
 
     @staticmethod
@@ -488,7 +541,7 @@ class AssetInventory:
             return ()
         output: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
-        for item in raw_texts[:500]:
+        for item in raw_texts[:MAX_INVENTORY_TEXT_FIELDS_PER_OBJECT]:
             if isinstance(item, UnityTextField):
                 field_path, source_text = item.field_path, item.source_text
             elif isinstance(item, dict):
@@ -496,20 +549,42 @@ class AssetInventory:
                 source_text = item.get("source_text", "")
             else:
                 continue
-            normalized_path = str(field_path or "").strip()[:600]
+            raw_path = str(field_path or "").strip()
             text = str(source_text or "")
             if (
-                not normalized_path
+                not raw_path
                 or not text
-                or len(text) > 20000
+                or len(text) > MAX_INVENTORY_TEXT_LENGTH
                 or not contains_japanese_text(text)
             ):
                 continue
-            key = (normalized_path, text)
-            if key not in seen:
-                seen.add(key)
-                output.append(key)
+            # Deduplicate on full untruncated path; store collision-free bounded path in SQLite.
+            full_key = (raw_path, text)
+            if full_key not in seen:
+                seen.add(full_key)
+                output.append((_bounded_inventory_field_path(raw_path, 600), text))
         return tuple(output)
+
+    @staticmethod
+    def _derive_bundle_scan_status(rows: list[tuple]) -> str:
+        """Derive bundle-level text scan status from persisted object rows."""
+        for row in rows:
+            parse_status = str(row[9] or "").strip().casefold()
+            text_truncated = bool(row[11])
+            name_error = str(row[4] or "")
+            if (
+                text_truncated
+                or parse_status in {
+                    "partial",
+                    "failed",
+                    "no_commands",
+                    "unparsed_typetree",
+                    "opaque_binary",
+                }
+                or "TypeTree unavailable:" in name_error
+            ):
+                return "partial"
+        return "complete"
 
     def index_bundle(
         self,
@@ -525,6 +600,8 @@ class AssetInventory:
         manifest_content_md5: str = "",
         content_hash: str | None = None,
         expected_local_sha256: str | None = None,
+        text_scan_status: str | None = None,
+        text_bounds_profile: str = "preview",
     ) -> int:
         """Atomically index a bundle with separate CDN and local-file provenance.
 
@@ -547,6 +624,12 @@ class AssetInventory:
         normalized_local = str(normalized_local_path)
         version = max(0, int(truth_version or 0))
         size = max(0, int(expected_size or 0))
+        normalized_bounds_profile = str(text_bounds_profile or "preview").strip().casefold()
+        if normalized_bounds_profile not in VALID_TEXT_BOUNDS_PROFILES:
+            raise ValueError(
+                f"Invalid text_bounds_profile {text_bounds_profile!r}; "
+                f"expected one of {sorted(VALID_TEXT_BOUNDS_PROFILES)}."
+            )
         actual_size, local_md5, local_sha256 = _local_file_integrity(
             normalized_local_path,
             expected_size=size,
@@ -565,6 +648,18 @@ class AssetInventory:
         timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         records = list(objects)
         rows = [self._record_values(record) for record in records]
+        derived_scan_status = self._derive_bundle_scan_status(rows)
+        if text_scan_status is None:
+            resolved_scan_status = derived_scan_status
+        else:
+            resolved_scan_status = str(text_scan_status).strip().casefold()
+            if resolved_scan_status not in VALID_TEXT_SCAN_STATUSES:
+                raise ValueError(
+                    f"Invalid text_scan_status {text_scan_status!r}; "
+                    f"expected one of {sorted(VALID_TEXT_SCAN_STATUSES)}."
+                )
+            if resolved_scan_status == "complete" and derived_scan_status != "complete":
+                resolved_scan_status = derived_scan_status
 
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -574,9 +669,9 @@ class AssetInventory:
                     truth_version, manifest_name, raw_path, original_name,
                     pool_token, manifest_content_md5, expected_size, actual_size,
                     local_md5, local_sha256, local_path, indexed_at,
-                    text_scan_version
+                    text_scan_version, text_scan_status, text_bounds_profile
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (truth_version, manifest_name, raw_path, pool_token)
                 DO UPDATE SET
                     original_name = excluded.original_name,
@@ -587,7 +682,9 @@ class AssetInventory:
                     local_sha256 = excluded.local_sha256,
                     local_path = excluded.local_path,
                     indexed_at = excluded.indexed_at,
-                    text_scan_version = excluded.text_scan_version
+                    text_scan_version = excluded.text_scan_version,
+                    text_scan_status = excluded.text_scan_status,
+                    text_bounds_profile = excluded.text_bounds_profile
                 """,
                 (
                     version,
@@ -603,6 +700,8 @@ class AssetInventory:
                     normalized_local,
                     timestamp,
                     UNITY_TEXT_SCAN_VERSION,
+                    resolved_scan_status,
+                    normalized_bounds_profile,
                 ),
             )
             bundle_row = connection.execute(
@@ -629,9 +728,10 @@ class AssetInventory:
                     INSERT INTO unity_objects (
                         bundle_id, object_index, path_id, object_type, object_name, container, name_error,
                         script_name, script_namespace, script_assembly,
-                        content_parser, content_parse_status, content_parse_error
+                        content_parser, content_parse_status, content_parse_error,
+                        text_truncated, text_truncation_reason, payload_kind
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (bundle_id, object_index, *row)
@@ -722,11 +822,18 @@ class AssetInventory:
         content_hash: str | None = None,
         manifest_content_md5: str = "",
         local_sha256: str | None = None,
+        required_bounds_profile: str = "preview",
     ) -> bool:
-        """Return whether this CDN identity and supplied byte digests have a current scan."""
+        """Return whether this CDN identity has a current, complete scan for the required bounds."""
+        required_profile = str(required_bounds_profile or "preview").strip().casefold()
+        if required_profile not in VALID_TEXT_BOUNDS_PROFILES:
+            raise ValueError(
+                f"Invalid required_bounds_profile {required_bounds_profile!r}; "
+                f"expected one of {sorted(VALID_TEXT_BOUNDS_PROFILES)}."
+            )
         resolved_pool_token = pool_token if pool_token is not None else content_hash
         sql = """
-            SELECT text_scan_version FROM bundles
+            SELECT text_scan_version, text_scan_status, text_bounds_profile FROM bundles
             WHERE truth_version = ?
               AND manifest_name = ?
               AND raw_path = ?
@@ -753,10 +860,17 @@ class AssetInventory:
         sql += " LIMIT 1"
         with self._connection() as connection:
             row = connection.execute(sql, tuple(parameters)).fetchone()
-        return (
-            row is not None
-            and int(row["text_scan_version"] or 0) >= UNITY_TEXT_SCAN_VERSION
-        )
+        if row is None:
+            return False
+        if int(row["text_scan_version"] or 0) < UNITY_TEXT_SCAN_VERSION:
+            return False
+        scan_status = str(row["text_scan_status"] or "").strip().casefold()
+        if scan_status != "complete":
+            return False
+        bounds_profile = str(row["text_bounds_profile"] or "preview").strip().casefold()
+        if required_profile == "corpus" and bounds_profile != "corpus":
+            return False
+        return True
 
     def search_objects(
         self,
@@ -783,6 +897,8 @@ class AssetInventory:
                 b.expected_size,
                 b.local_path,
                 b.indexed_at,
+                b.text_scan_status,
+                b.text_bounds_profile,
                 o.path_id,
                 o.object_type,
                 o.object_name,
@@ -792,6 +908,7 @@ class AssetInventory:
                 o.script_namespace,
                 o.script_assembly,
                 o.content_parser, o.content_parse_status, o.content_parse_error,
+                o.text_truncated, o.text_truncation_reason, o.payload_kind,
                 (
                     SELECT COUNT(*)
                     FROM unity_object_texts AS t
@@ -836,9 +953,11 @@ class AssetInventory:
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                 b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
+                b.text_scan_status, b.text_bounds_profile,
                 o.path_id, o.object_type, o.object_name, o.container, o.name_error,
                 o.script_name, o.script_namespace, o.script_assembly,
                 o.content_parser, o.content_parse_status, o.content_parse_error,
+                o.text_truncated, o.text_truncation_reason, o.payload_kind,
                 (
                     SELECT COUNT(*)
                     FROM unity_object_texts AS t
@@ -879,8 +998,10 @@ class AssetInventory:
                 o.path_id, o.object_type, o.object_name, o.container,
                 o.script_name, o.script_namespace, o.script_assembly,
                 o.content_parser, o.content_parse_status, o.content_parse_error,
+                o.text_truncated, o.text_truncation_reason, o.payload_kind,
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
+                b.text_scan_status, b.text_bounds_profile
             FROM unity_object_texts AS t
             JOIN unity_objects AS o ON o.object_id = t.object_id
             JOIN bundles AS b ON b.bundle_id = o.bundle_id
@@ -914,8 +1035,10 @@ class AssetInventory:
                     o.path_id, o.object_type, o.object_name, o.container,
                     o.script_name, o.script_namespace, o.script_assembly,
                     o.content_parser, o.content_parse_status, o.content_parse_error,
+                    o.text_truncated, o.text_truncation_reason, o.payload_kind,
                     b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                    b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
+                    b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
+                    b.text_scan_status, b.text_bounds_profile
                 FROM unity_object_texts AS t
                 JOIN unity_objects AS o ON o.object_id = t.object_id
                 JOIN bundles AS b ON b.bundle_id = o.bundle_id
@@ -959,6 +1082,11 @@ class AssetInventory:
                         "content_parser": values["content_parser"],
                         "content_parse_status": values["content_parse_status"],
                         "content_parse_error": values["content_parse_error"],
+                        "text_truncated": bool(values["text_truncated"]),
+                        "text_truncation_reason": values["text_truncation_reason"],
+                        "payload_kind": values["payload_kind"],
+                        "text_scan_status": values["text_scan_status"],
+                        "text_bounds_profile": values["text_bounds_profile"],
                     }
                     title = (
                         str(values["object_name"] or "").strip()
@@ -1047,9 +1175,11 @@ class AssetInventory:
             SELECT
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
                 b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
+                b.text_scan_status, b.text_bounds_profile,
                 o.object_id, o.path_id, o.object_type, o.object_name, o.container,
                 o.name_error, o.script_name, o.script_namespace, o.script_assembly,
-                o.content_parser, o.content_parse_status, o.content_parse_error
+                o.content_parser, o.content_parse_status, o.content_parse_error,
+                o.text_truncated, o.text_truncation_reason, o.payload_kind
             FROM unity_objects AS o
             JOIN bundles AS b ON b.bundle_id = o.bundle_id
         """
@@ -1204,8 +1334,10 @@ class AssetInventory:
                 o.path_id, o.object_type, o.object_name, o.container,
                 o.script_name, o.script_namespace, o.script_assembly,
                 o.content_parser, o.content_parse_status, o.content_parse_error,
+                o.text_truncated, o.text_truncation_reason, o.payload_kind,
                 b.truth_version, b.manifest_name, b.raw_path, b.original_name,
-                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at
+                b.pool_token, b.pool_token AS content_hash, b.manifest_content_md5, b.expected_size, b.actual_size, b.local_md5, b.local_sha256, b.local_path, b.indexed_at,
+                b.text_scan_status, b.text_bounds_profile
             FROM unity_object_texts AS t
             JOIN unity_objects AS o ON o.object_id = t.object_id
             JOIN bundles AS b ON b.bundle_id = o.bundle_id

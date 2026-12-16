@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.119** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.120** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -63,6 +63,10 @@ CAT/translation automation, Story editing, asset-swap application, and game depl
 The read-only `--export-cdb-text` command accepts `--export-scope {tier1,tier1_plus_residual,full_jp}`. The default is `tier1`, which exports the curated category set. `tier1_plus_residual` adds schema-agnostic Japanese-text candidates not covered by the selected Tier 1 tables and writes `unmapped_jp.{csv,tsv,json}`; `full_jp` performs anchor-free extraction and writes `all_jp.{csv,tsv,json}`. The available formats are selected with `--export-format`.
 
 Residual and full exports also write `cdb_jp_coverage.json`, a structural coverage report sanitized to contain zero Japanese text. It records discovery, twin-deduplication, and export counts without replacing the original CDB bytes.
+
+## Unity text export (M-04C.1)
+
+Use `python kyouka_asset_explorer.py --export-unity-text path/to/bundles --export-dir out_unity --export-format all` to stream one local bundle or a directory tree into `unity_jp_text.csv`, `.tsv`, and `.json`, plus a zero-Japanese-character `unity_jp_coverage.json`. G-07 format and magic checks reject non-Unity inputs before UnityPy is called. The exporter preserves the input bundles and reports partial or failed scans explicitly; `--unity-overwrite` permits replacing existing outputs and `--include-non-japanese` adds decoded non-Japanese strings.
 
 Unity AssetBundle inspection requires UnityPy. Audio/video conversion requires the corresponding external tools. Raw downloads remain available without UnityPy.
 

@@ -1,7 +1,15 @@
+from __future__ import annotations
+
 import base64
+import binascii
+from dataclasses import dataclass, field
 from enum import Enum
 from struct import unpack
 from threading import Lock
+from typing import Any
+
+from .asset_inventory import UnityTextField
+from .translation_export import contains_japanese_text
 
 
 _COMMAND_ID_LOCK = Lock()
@@ -257,3 +265,394 @@ def clean_text(text: str) -> str:
     for pair in replace_pairs:
         text = text.replace(*pair)
     return text
+
+
+MAX_STORY_STRUCTURAL_WARNINGS = 50
+MAX_STORY_COMMAND_ID_KEYS = 256
+
+
+@dataclass(frozen=True)
+class StoryCommandRecord:
+    """Lossless decoded representation of one binary Story command record."""
+
+    command_index: int
+    command_id: int
+    command_name: str
+    is_unknown: bool
+    arguments: tuple[str, ...]
+    japanese_arg_indices: tuple[int, ...] = ()
+    decode_warnings: tuple[str, ...] = ()
+    raw_argument_bytes_hex: tuple[tuple[int, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class StoryTextExtractionResult:
+    """Bounded, lossless streaming Story extraction result with provenance."""
+
+    commands: tuple[StoryCommandRecord, ...]
+    total_commands: int
+    japanese_command_count: int
+    text_fields: tuple[UnityTextField, ...]
+    unknown_command_counts: dict[str, int] = field(default_factory=dict)
+    command_id_counts: dict[str, int] = field(default_factory=dict)
+    command_id_counts_truncated: bool = False
+    decode_warning_count: int = 0
+    structural_warnings: tuple[str, ...] = ()
+    oversized_text_count: int = 0
+    total_commands_exact: bool = True
+    truncated: bool = False
+    truncation_reasons: tuple[str, ...] = ()
+
+
+def _decode_story_argument_strict(
+    raw_arg: bytes,
+) -> tuple[str, tuple[str, ...], bool]:
+    """Decode one Story argument with strict Base64 and UTF-8 diagnostics.
+
+    Returns ``(decoded_text, warnings, had_anomaly)``. When ``had_anomaly`` is
+    True, callers should preserve ``raw_arg.hex()`` so original bytes remain
+    losslessly recoverable.
+    """
+    unmasked = bytes(255 - byte if byte > 127 else byte for byte in raw_arg)
+    warnings: list[str] = []
+    had_anomaly = False
+
+    try:
+        decoded_bytes = base64.b64decode(unmasked, validate=True)
+        if base64.b64encode(decoded_bytes) != unmasked:
+            warnings.append("base64_non_canonical")
+            had_anomaly = True
+    except (binascii.Error, ValueError):
+        warnings.append("base64_fallback_raw_utf8")
+        had_anomaly = True
+        decoded_bytes = unmasked
+
+    try:
+        text = decoded_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        warnings.append("utf8_decode_error")
+        had_anomaly = True
+        text = decoded_bytes.decode("utf-8", errors="replace")
+
+    return text, tuple(warnings), had_anomaly
+
+
+def deserialize_command_detailed(
+    data: list[bytes | int] | tuple[bytes | int, ...],
+) -> tuple[CommandId, list[str], tuple[str, ...], tuple[tuple[int, str], ...]]:
+    """Decode one raw Story command with explicit Base64/UTF-8 warnings."""
+    index = int(data[0])
+    raw_args = data[1:] if len(data) > 1 else []
+    decoded_args: list[str] = []
+    warnings: list[str] = []
+    raw_anomalies: list[tuple[int, str]] = []
+
+    for arg_idx, raw_arg in enumerate(raw_args):
+        arg_bytes = bytes(raw_arg) if not isinstance(raw_arg, bytes) else raw_arg
+        text, arg_warnings, had_anomaly = _decode_story_argument_strict(arg_bytes)
+        decoded_args.append(text)
+        if arg_warnings:
+            for item in arg_warnings:
+                warnings.append(f"arg[{arg_idx}]:{item}")
+        if had_anomaly:
+            raw_anomalies.append((arg_idx, arg_bytes.hex()))
+
+    try:
+        cmd_id = CommandId(index)
+    except ValueError:
+        cmd_id = CommandId.UNKNOWN
+    return cmd_id, decoded_args, tuple(warnings), tuple(raw_anomalies)
+
+
+def extract_story_command_texts(
+    bytes_: bytes | bytearray | memoryview,
+    *,
+    include_non_japanese: bool = False,
+    max_commands: int | None = None,
+    max_fields: int | None = None,
+    max_text_length: int | None = None,
+    collect_commands: bool = True,
+) -> StoryTextExtractionResult:
+    """Stream-parse binary Story payloads losslessly under explicit bounds.
+
+    Enforces ``max_commands``, ``max_fields``, and ``max_text_length`` during
+    byte parsing without materializing an unbounded command list first. Never
+    calls ``clean_text()``, preserves all 16-bit opcodes (including unknown
+    opcodes), records structural/decode anomalies explicitly, and preserves
+    ``story[{idx}].arguments[{arg_idx}]`` field paths.
+    """
+    view = memoryview(bytes_)
+    total_len = len(view)
+
+    cmd_limit = None if max_commands is None else max(0, int(max_commands))
+    field_limit = None if max_fields is None else max(0, int(max_fields))
+    text_limit = None if max_text_length is None else max(1, int(max_text_length))
+    max_raw_arg_bytes = (
+        None if text_limit is None else ((4 * text_limit + 2) // 3) * 4
+    )
+
+    commands: list[StoryCommandRecord] = []
+    text_fields: list[UnityTextField] = []
+    unknown_counts: dict[str, int] = {}
+    command_id_counts: dict[str, int] = {}
+    command_id_counts_truncated = False
+    structural_warnings: list[str] = []
+    truncation_reasons: set[str] = set()
+
+    total_commands = 0
+    total_commands_exact = True
+    japanese_command_count = 0
+    decode_warning_count = 0
+    oversized_text_count = 0
+
+    def _add_structural_warning(message: str) -> None:
+        nonlocal decode_warning_count
+        decode_warning_count += 1
+        if len(structural_warnings) < MAX_STORY_STRUCTURAL_WARNINGS:
+            structural_warnings.append(message)
+
+    fs = 0
+    stop_stream = False
+    while fs < total_len and not stop_stream:
+        if total_len - fs < 2:
+            _add_structural_warning(
+                f"trailing_bytes_eof: {total_len - fs} trailing byte(s) at offset {fs}"
+            )
+            break
+
+        if cmd_limit is not None and total_commands >= cmd_limit:
+            truncation_reasons.add("max_commands")
+            total_commands_exact = False
+            break
+
+        cmd_offset = fs
+        raw_index = int(unpack(">H", view[fs : fs + 2])[0])
+        fs += 2
+
+        decoded_args: list[str] = []
+        record_warnings: list[str] = []
+        raw_anomalies: list[tuple[int, str]] = []
+        terminator_seen = False
+        malformed_record = False
+        arg_idx = 0
+
+        while fs + 4 <= total_len:
+            length_offset = fs
+            length = int(unpack(">i", view[fs : fs + 4])[0])
+            fs += 4
+            if length == 0:
+                terminator_seen = True
+                break
+            if length < 0:
+                msg = (
+                    f"negative_arg_length: command[{total_commands}] "
+                    f"(id={raw_index}) at offset {length_offset}: length={length}"
+                )
+                record_warnings.append(msg)
+                _add_structural_warning(msg)
+                malformed_record = True
+                break
+            if fs + length > total_len:
+                remaining_bytes = bytes(view[fs:total_len])
+                msg = (
+                    f"eof_mid_record: command[{total_commands}] (id={raw_index}) "
+                    f"at offset {fs}: declared {length} byte(s), "
+                    f"only {len(remaining_bytes)} remain"
+                )
+                record_warnings.append(msg)
+                _add_structural_warning(msg)
+                raw_anomalies.append((arg_idx, remaining_bytes.hex()))
+                fs = total_len
+                malformed_record = True
+                break
+
+            if max_raw_arg_bytes is not None and length > max_raw_arg_bytes:
+                fs += length
+                decoded_args.append("")
+                oversized_text_count += 1
+                truncation_reasons.add("max_text_length")
+                arg_idx += 1
+                continue
+
+            arg_bytes = bytes(view[fs : fs + length])
+            fs += length
+            text, arg_warnings, had_anomaly = _decode_story_argument_strict(arg_bytes)
+            decoded_args.append(text)
+            if arg_warnings:
+                for warning_code in arg_warnings:
+                    record_warnings.append(f"arg[{arg_idx}]:{warning_code}")
+                    decode_warning_count += 1
+            if had_anomaly:
+                raw_anomalies.append((arg_idx, arg_bytes.hex()))
+            arg_idx += 1
+
+        if not terminator_seen and not malformed_record:
+            remaining = total_len - fs
+            if 0 < remaining < 4:
+                msg = (
+                    f"trailing_bytes_eof: command[{total_commands}] (id={raw_index}) "
+                    f"had {remaining} trailing byte(s) at offset {fs}"
+                )
+                record_warnings.append(msg)
+                _add_structural_warning(msg)
+                fs = total_len
+            else:
+                msg = (
+                    f"missing_terminator: command[{total_commands}] (id={raw_index}) "
+                    f"at offset {cmd_offset} reached EOF without 0-length terminator"
+                )
+                record_warnings.append(msg)
+                _add_structural_warning(msg)
+
+        if not decoded_args and not terminator_seen and not malformed_record:
+            # Bare 2-byte trailing opcode with no arguments and no terminator.
+            break
+
+        try:
+            cmd_id_enum = CommandId(raw_index)
+        except ValueError:
+            cmd_id_enum = CommandId.UNKNOWN
+        cmd_name = cmd_id_enum.name
+        is_unknown = cmd_id_enum == CommandId.UNKNOWN or cmd_name.startswith("UNKNOWN_")
+
+        jp_arg_indices: list[int] = []
+        hit_field_limit = False
+        emitted_in_cmd = 0
+        for current_arg_idx, arg_text in enumerate(decoded_args):
+            is_jp = contains_japanese_text(arg_text)
+            if is_jp:
+                jp_arg_indices.append(current_arg_idx)
+            wants_emit = is_jp or (include_non_japanese and arg_text != "")
+            if not wants_emit:
+                continue
+            if text_limit is not None and len(arg_text) > text_limit:
+                oversized_text_count += 1
+                truncation_reasons.add("max_text_length")
+                continue
+            if field_limit is not None and len(text_fields) >= field_limit:
+                truncation_reasons.add("max_fields")
+                total_commands_exact = False
+                hit_field_limit = True
+                break
+            text_fields.append(
+                UnityTextField(
+                    field_path=f"story[{total_commands}].arguments[{current_arg_idx}]",
+                    source_text=arg_text,
+                )
+            )
+            emitted_in_cmd += 1
+
+        if hit_field_limit:
+            stop_stream = True
+            if emitted_in_cmd == 0:
+                break
+
+        command_key = f"{cmd_id_enum.value}:{cmd_name}"
+        if command_key in command_id_counts:
+            command_id_counts[command_key] += 1
+        elif len(command_id_counts) < MAX_STORY_COMMAND_ID_KEYS:
+            command_id_counts[command_key] = 1
+        else:
+            command_id_counts_truncated = True
+
+        if is_unknown:
+            if cmd_name in unknown_counts:
+                unknown_counts[cmd_name] += 1
+            elif len(unknown_counts) < MAX_STORY_COMMAND_ID_KEYS:
+                unknown_counts[cmd_name] = 1
+            else:
+                command_id_counts_truncated = True
+
+        if jp_arg_indices:
+            japanese_command_count += 1
+
+        if collect_commands:
+            commands.append(
+                StoryCommandRecord(
+                    command_index=total_commands,
+                    command_id=raw_index,
+                    command_name=cmd_name,
+                    is_unknown=is_unknown,
+                    arguments=tuple(decoded_args),
+                    japanese_arg_indices=tuple(jp_arg_indices),
+                    decode_warnings=tuple(record_warnings),
+                    raw_argument_bytes_hex=tuple(raw_anomalies),
+                )
+            )
+
+        total_commands += 1
+        if malformed_record:
+            # Structural framing is compromised; stop to avoid desynced garbage.
+            if fs < total_len:
+                total_commands_exact = False
+            break
+
+    return StoryTextExtractionResult(
+        commands=tuple(commands),
+        total_commands=total_commands,
+        japanese_command_count=japanese_command_count,
+        text_fields=tuple(text_fields),
+        unknown_command_counts=dict(sorted(unknown_counts.items())),
+        command_id_counts=dict(sorted(command_id_counts.items())),
+        command_id_counts_truncated=command_id_counts_truncated,
+        decode_warning_count=decode_warning_count,
+        structural_warnings=tuple(structural_warnings),
+        oversized_text_count=oversized_text_count,
+        total_commands_exact=total_commands_exact,
+        truncated=bool(truncation_reasons),
+        truncation_reasons=tuple(sorted(truncation_reasons)),
+    )
+
+
+def serialize_story_commands_lossless(
+    bytes_: bytes | bytearray | memoryview,
+    *,
+    include_non_japanese: bool = False,
+    max_commands: int | None = None,
+    max_fields: int | None = None,
+    max_text_length: int | None = None,
+) -> dict[str, Any]:
+    """Serialize a Story binary payload into a lossless schema v1 dictionary."""
+    result = extract_story_command_texts(
+        bytes_,
+        include_non_japanese=include_non_japanese,
+        max_commands=max_commands,
+        max_fields=max_fields,
+        max_text_length=max_text_length,
+        collect_commands=True,
+    )
+    return {
+        "schema_version": 1,
+        "format": "story_commands_raw_v1",
+        "total_commands": result.total_commands,
+        "total_commands_exact": result.total_commands_exact,
+        "japanese_command_count": result.japanese_command_count,
+        "unknown_command_counts": result.unknown_command_counts,
+        "decode_warning_count": result.decode_warning_count,
+        "structural_warnings": list(result.structural_warnings),
+        "oversized_text_count": result.oversized_text_count,
+        "truncated": result.truncated,
+        "truncation_reasons": list(result.truncation_reasons),
+        "commands": [
+            {
+                "command_index": rec.command_index,
+                "command_id": rec.command_id,
+                "command_name": rec.command_name,
+                "is_unknown": rec.is_unknown,
+                "arguments": list(rec.arguments),
+                "japanese_arg_indices": list(rec.japanese_arg_indices),
+                "decode_warnings": list(rec.decode_warnings),
+                **(
+                    {
+                        "raw_argument_bytes_hex": {
+                            str(idx): hex_val
+                            for idx, hex_val in rec.raw_argument_bytes_hex
+                        }
+                    }
+                    if rec.raw_argument_bytes_hex
+                    else {}
+                ),
+            }
+            for rec in result.commands
+        ],
+    }
