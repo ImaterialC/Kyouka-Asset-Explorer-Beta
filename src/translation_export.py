@@ -14,7 +14,10 @@ _JAPANESE_TEXT_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
     r"\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]"
 )
-JAPANESE_TEXT_GLOB = "*[ぁ-ヿ㐀-鿿豈-﫿𠀀-𯿿ｦ-ﾟ]*"
+JAPANESE_TEXT_GLOB = (
+    "*[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+    "\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]*"
+)
 
 _CONTEXT_KEYS = frozenset(
     {

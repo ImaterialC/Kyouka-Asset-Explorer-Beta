@@ -831,6 +831,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--export-scope",
+        choices=("tier1", "tier1_plus_residual", "full_jp"),
+        default=None,
+        help=(
+            "Extraction scope for --export-cdb-text: 'tier1' (default, 12 curated categories), "
+            "'tier1_plus_residual' (Tier 1 + all remaining JP text), or 'full_jp' (anchor-free all JP text)"
+        ),
+    )
+    parser.add_argument(
         "--expected-size",
         type=int,
         help="Optional manifest byte size for --validate-sample / --inspect-cdb",
@@ -877,7 +886,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--report",
         dest="report_json",
         metavar="PATH",
-        help="Optional JSON report destination for --validate-sample / --inspect-cdb",
+        help="Optional JSON report destination for --validate-sample / --inspect-cdb / --export-cdb-text",
     )
     parser.add_argument(
         "--max-objects",
@@ -925,10 +934,12 @@ def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> 
             args.export_dir,
             categories=categories,
             export_format=getattr(args, "export_format", None) or "csv",
+            export_scope=getattr(args, "export_scope", None) or "tier1",
             certificate_path=getattr(args, "cdb_cert", None),
             tally_path=getattr(args, "cdb_tally", None),
             skip_signature=bool(getattr(args, "cdb_skip_signature", False)),
             output_sqlite_path=getattr(args, "cdb_output", None),
+            report_json_path=getattr(args, "report_json", None),
             overwrite=bool(getattr(args, "cdb_overwrite", False)),
             expected_size=getattr(args, "expected_size", None),
             expected_md5=getattr(args, "expected_md5", None),
@@ -1107,6 +1118,7 @@ def _print_cli_help() -> None:
     print("  python kyouka_asset_explorer.py --validate-sample path/to/sample.unity3d")
     print("  python kyouka_asset_explorer.py --inspect-cdb path/to/masterdata_master_0003.cdb --cdb-cert cert.bin --cdb-output decoded.sqlite")
     print("  python kyouka_asset_explorer.py --export-cdb-text path/to/masterdata_master_0003.cdb --export-dir out_text --export-format csv --cdb-cert cert.bin")
+    print("  Add --export-scope tier1_plus_residual or --export-scope full_jp for schema-agnostic full JP extraction + cdb_jp_coverage.json.")
     print("  Add --expected-size N --expected-md5 HEX --expected-sha256 HEX to check manifest identity.")
     print("  Add --report-json report.json (or --report report.json) to save the staged diagnostic.")
     print("  Use --cdb-skip-signature for partial V3 extraction (exit code 2); 0004.cdb and .sig exit 3 (unsupported).")
@@ -1226,6 +1238,14 @@ def main(argv: list[str] | None = None) -> None:
         or args.export_categories is not None
     ):
         parser.error("--export-dir, --export-format, and --export-categories require --export-cdb-text")
+    if not has_export_cdb and args.export_scope is not None:
+        parser.error("--export-scope requires --export-cdb-text")
+    if (
+        args.export_scope == "full_jp"
+        and args.export_categories is not None
+        and bool(args.export_categories.strip())
+    ):
+        parser.error("--export-categories cannot be combined with --export-scope full_jp")
     if args.export_categories is not None:
         from .cdb_anchor_map import EXPORT_CATEGORIES
 

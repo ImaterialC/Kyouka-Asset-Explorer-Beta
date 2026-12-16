@@ -491,6 +491,53 @@ class UserPresetStoreTests(unittest.TestCase):
                 self.assertFalse(holder.is_alive())
                 self.assertEqual(holder.exitcode, 0)
 
+    def test_cdb_export_scope_backward_compatibility_and_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "user_presets.json"
+            # Legacy saved preset lacking cdb_export_scope defaults to "tier1".
+            legacy_payload = [
+                {
+                    "id": "legacy-cdb-1",
+                    "name": "Legacy CDB",
+                    "preset_kind": "cdb",
+                    "cdb_export_nonstory": True,
+                    "cdb_export_format": "csv",
+                }
+            ]
+            path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+            loaded_legacy = load_user_presets(path)
+            self.assertEqual(len(loaded_legacy), 1)
+            self.assertEqual(loaded_legacy[0]["cdb_export_scope"], "tier1")
+
+            # Round-trip all 3 valid scopes and fallback for invalid scope.
+            for scope in ("tier1", "tier1_plus_residual", "full_jp"):
+                save_user_preset(
+                    f"Scope {scope}",
+                    {
+                        "preset_kind": "cdb",
+                        "cdb_export_nonstory": True,
+                        "cdb_export_scope": scope,
+                    },
+                    path,
+                )
+            save_user_preset(
+                "Invalid Scope",
+                {
+                    "preset_kind": "cdb",
+                    "cdb_export_nonstory": True,
+                    "cdb_export_scope": "unknown_scope",
+                },
+                path,
+            )
+            by_name = {p["name"]: p for p in load_user_presets(path)}
+            self.assertEqual(by_name["Scope tier1"]["cdb_export_scope"], "tier1")
+            self.assertEqual(
+                by_name["Scope tier1_plus_residual"]["cdb_export_scope"],
+                "tier1_plus_residual",
+            )
+            self.assertEqual(by_name["Scope full_jp"]["cdb_export_scope"], "full_jp")
+            self.assertEqual(by_name["Invalid Scope"]["cdb_export_scope"], "tier1")
+
 
 if __name__ == "__main__":
     unittest.main()

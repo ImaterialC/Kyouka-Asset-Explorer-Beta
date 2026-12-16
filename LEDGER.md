@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.118
+**Ledger revision:** 1.0.119
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -22,6 +22,10 @@ The ledger records **current implementation contracts**: architecture, module bo
 - Current session recovery information belongs in `ACTIVE_AUDIT_HANDOFF.md`.
 
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
+
+## Current revision
+
+**1.0.119 — M-04B:** Adds schema-agnostic, three-scope standalone CDB text extraction and Download-panel scope selection. See the [Master DB contract](docs/ledger/MASTER_DB.md#schema-agnostic-full-cdb-jp-text-extraction-m-04b) and [Delta and GUI contract](docs/ledger/DELTA_AND_GUI.md#cdb-export-scope-and-m-04b-reporting).
 
 ## Subsystem index
 

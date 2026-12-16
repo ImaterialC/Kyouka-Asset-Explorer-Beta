@@ -2767,7 +2767,19 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                         panel.cdb_export_dir_browse_btn, panel.btn_cdb_local_run):
             self.assertTrue(control.instate(["disabled"]))
         app._set_busy(False)
+        root.update()
         self.assertTrue(panel.cdb_export_format_combo.instate(["readonly", "!disabled"]))
+        self.assertTrue(panel.cdb_export_scope_combo.instate(["readonly", "!disabled"]))
+        for combo in (panel.cdb_export_scope_combo, panel.cdb_export_format_combo):
+            self.assertTrue(combo.winfo_ismapped())
+            left = combo.winfo_rootx() - canvas.winfo_rootx()
+            self.assertGreaterEqual(left, 0)
+            self.assertLessEqual(left + combo.winfo_width(), canvas.winfo_width())
+        sx1, sy1 = panel.cdb_export_scope_combo.winfo_rootx(), panel.cdb_export_scope_combo.winfo_rooty()
+        sx2, sy2 = sx1 + panel.cdb_export_scope_combo.winfo_width(), sy1 + panel.cdb_export_scope_combo.winfo_height()
+        fx1, fy1 = panel.cdb_export_format_combo.winfo_rootx(), panel.cdb_export_format_combo.winfo_rooty()
+        fx2, fy2 = fx1 + panel.cdb_export_format_combo.winfo_width(), fy1 + panel.cdb_export_format_combo.winfo_height()
+        self.assertTrue(sx2 <= fx1 or fx2 <= sx1 or sy2 <= fy1 or fy2 <= sy1)
         app._resume_queue()
         root.update()
         movie = next(i for i, p in enumerate(app._preset_entries) if p.get("cdn") == "m/")
@@ -3043,6 +3055,28 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             self.assertIn("run_YYYYMMDD_HHMMSS", export_entry_tip)
             self.assertIn("cdb_text_export_provenance.json", export_entry_tip)
             self.assertIn("fails safely", export_entry_tip)
+
+            # Explicit tooltip coverage & state sync for cdb_export_scope_combo (M-04B)
+            self.assertIsNotNone(panel.cdb_export_scope_combo)
+            self.assertIn(panel.cdb_export_scope_combo, app._explicit_widget_tooltips)
+            scope_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, panel.cdb_export_scope_combo)
+            self.assertIn("cdb_jp_coverage.json", scope_tip)
+
+            # Switching into full_jp disables category checkboxes while preserving prior picks
+            panel.cdb_export_nonstory_var.set(True)
+            panel.cdb_category_vars["homescreen"].set(True)
+            panel.cdb_category_vars["skill"].set(False)
+            panel.cdb_export_scope_var.set("All JP Text Only (Anchor-Free)")
+            panel.sync_cdb_option_states()
+            self.assertEqual(str(panel.cdb_export_scope_combo.cget("state")), "readonly")
+            self.assertEqual(str(panel.cdb_category_checks["homescreen"].cget("state")), "disabled")
+            self.assertTrue(panel.cdb_category_vars["homescreen"].get())
+            self.assertFalse(panel.cdb_category_vars["skill"].get())
+            panel.cdb_export_scope_var.set("Tier 1 + Unmapped JP (Full Coverage)")
+            panel.sync_cdb_option_states()
+            self.assertEqual(str(panel.cdb_category_checks["homescreen"].cget("state")), "normal")
+            self.assertTrue(panel.cdb_category_vars["homescreen"].get())
+            self.assertFalse(panel.cdb_category_vars["skill"].get())
 
             # Global "Browse..." fallback outside Settings is workspace-neutral
             other_frame = ttk.Frame(root)

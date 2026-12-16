@@ -544,21 +544,26 @@ def _build_synthetic_obfuscated_db(
 class CdbMasterAdapterTests(unittest.TestCase):
     def test_sources_and_adapter_contain_zero_japanese_dialogue(self) -> None:
         japanese_re = re.compile(
-            r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]"
+            r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]"
         )
         repo_root = Path(__file__).resolve().parents[1]
         wave4b_paths = (
             repo_root / "src" / "cdb_master_adapter.py",
             repo_root / "src" / "cdb_anchor_map.py",
+            repo_root / "src" / "cdb_full_extract.py",
             repo_root / "src" / "db_updater.py",
             repo_root / "src" / "delta_update.py",
             repo_root / "src" / "preset_store.py",
+            repo_root / "src" / "translation_export.py",
+            repo_root / "src" / "ui" / "__init__.py",
+            repo_root / "src" / "ui" / "completion_dialog.py",
             repo_root / "src" / "ui" / "download_right_panel.py",
             repo_root / "src" / "config.py",
             repo_root / "src" / "dataminer.py",
             repo_root / "src" / "mdb.py",
             repo_root / "src" / "cli.py",
             repo_root / "src" / "gui.py",
+            repo_root / "tests" / "test_cdb_full_extract.py",
             Path(__file__),
         )
         forbidden_binary_exts = frozenset({

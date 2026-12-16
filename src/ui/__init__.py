@@ -15,7 +15,12 @@ from .completion_dialog import (
     format_elapsed_duration,
     resolve_completion_output_dir,
 )
-from .download_right_panel import DownloadRightPanelWidgets, build_download_right_panel
+from .download_right_panel import (
+    DownloadRightPanelWidgets,
+    build_download_right_panel,
+    cdb_export_scope_code,
+    cdb_export_scope_label,
+)
 from .explorer_icons import (
     EXPLORER_ICON_KEYS,
     compute_explorer_rowheight,
@@ -151,6 +156,8 @@ __all__ = [
     "build_gradient_palette",
     "build_metadata_footer",
     "build_progress_telemetry_footer",
+    "cdb_export_scope_code",
+    "cdb_export_scope_label",
     "compute_banner_wraplength",
     "compute_chip_grid_layout",
     "compute_explorer_rowheight",
