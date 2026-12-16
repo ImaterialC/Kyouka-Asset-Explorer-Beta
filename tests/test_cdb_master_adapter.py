@@ -550,6 +550,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
         wave4b_paths = (
             repo_root / "src" / "cdb_master_adapter.py",
             repo_root / "src" / "cdb_anchor_map.py",
+            repo_root / "src" / "cdb_full_extract.py",
             repo_root / "src" / "db_updater.py",
             repo_root / "src" / "delta_update.py",
             repo_root / "src" / "preset_store.py",
@@ -559,6 +560,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
             repo_root / "src" / "mdb.py",
             repo_root / "src" / "cli.py",
             repo_root / "src" / "gui.py",
+            repo_root / "tests" / "test_cdb_full_extract.py",
             Path(__file__),
         )
         forbidden_binary_exts = frozenset({

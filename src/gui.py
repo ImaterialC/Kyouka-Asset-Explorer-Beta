@@ -132,6 +132,8 @@ from .ui import (
     build_glossary_aliases_panel,
     build_metadata_footer,
     build_progress_telemetry_footer,
+    cdb_export_scope_code,
+    cdb_export_scope_label,
     flash_window,
     resolve_close_action,
     resolve_completion_attention,
@@ -2255,6 +2257,7 @@ class KyoukaAssetExplorerApp:
         self.cdb_export_nonstory_var = panel.cdb_export_nonstory_var
         self.cdb_category_vars = panel.cdb_category_vars
         self.cdb_export_format_var = panel.cdb_export_format_var
+        self.cdb_export_scope_var = panel.cdb_export_scope_var
         self.cdb_export_dir_var = panel.cdb_export_dir_var
         self.cdb_skip_signature_var = panel.cdb_skip_signature_var
         self.cdb_overwrite_var = panel.cdb_overwrite_var
@@ -7269,6 +7272,9 @@ class KyoukaAssetExplorerApp:
         if fmt not in {"csv", "tsv", "json", "all"}:
             fmt = "csv"
         panel.cdb_export_format_var.set(fmt)
+        scope_var = getattr(panel, "cdb_export_scope_var", None)
+        if scope_var is not None:
+            scope_var.set(cdb_export_scope_label(preset.get("cdb_export_scope", "tier1")))
         panel.cdb_skip_signature_var.set(bool(preset.get("cdb_skip_signature", False)))
         if hasattr(panel, "cdb_overwrite_var"):
             panel.cdb_overwrite_var.set(bool(preset.get("cdb_overwrite", False)))
@@ -7637,6 +7643,7 @@ class KyoukaAssetExplorerApp:
         cdb_fields: dict[str, Any] = {}
         if panel is not None:
             overwrite_var = getattr(panel, "cdb_overwrite_var", None)
+            scope_var = getattr(panel, "cdb_export_scope_var", None)
             cdb_fields = {
                 "cdb_decode_sqlite": bool(panel.cdb_decode_sqlite_var.get()),
                 "cdb_export_nonstory": bool(panel.cdb_export_nonstory_var.get()),
@@ -7644,6 +7651,11 @@ class KyoukaAssetExplorerApp:
                     cat for cat, var in panel.cdb_category_vars.items() if var.get()
                 ],
                 "cdb_export_format": str(panel.cdb_export_format_var.get() or "csv"),
+                "cdb_export_scope": (
+                    cdb_export_scope_code(scope_var.get())
+                    if scope_var is not None
+                    else "tier1"
+                ),
                 "cdb_skip_signature": bool(panel.cdb_skip_signature_var.get()),
                 "cdb_overwrite": bool(overwrite_var.get()) if overwrite_var is not None else False,
                 "cdb_cert_path": str(panel.cdb_cert_path_var.get() or "").strip(),
@@ -9528,6 +9540,10 @@ class KyoukaAssetExplorerApp:
             cat for cat, var in panel.cdb_category_vars.items() if var.get()
         ]
         export_format = str(panel.cdb_export_format_var.get() or "csv").strip().casefold()
+        scope_var = getattr(panel, "cdb_export_scope_var", None)
+        export_scope = (
+            cdb_export_scope_code(scope_var.get()) if scope_var is not None else "tier1"
+        )
         skip_signature = bool(panel.cdb_skip_signature_var.get())
         overwrite_var = getattr(panel, "cdb_overwrite_var", None)
         overwrite = bool(overwrite_var.get()) if overwrite_var is not None else False
@@ -9548,7 +9564,7 @@ class KyoukaAssetExplorerApp:
                 "Select a 472-byte certificate / 524-byte tally, or check "
                 "'Skip RSA signature verification (partial outcome)'."
             )
-        if export_nonstory and not categories:
+        if export_nonstory and export_scope != "full_jp" and not categories:
             raise ValueError(
                 "Select at least one non-Story export category."
             )
@@ -9557,6 +9573,7 @@ class KyoukaAssetExplorerApp:
             "export_nonstory": export_nonstory,
             "categories": categories,
             "export_format": export_format,
+            "export_scope": export_scope,
             "skip_signature": skip_signature,
             "overwrite": overwrite,
             "certificate_path": Path(cert_raw) if cert_raw else None,
@@ -9616,9 +9633,20 @@ class KyoukaAssetExplorerApp:
             "decode_sqlite": decode_sqlite,
             "export_nonstory": export_nonstory,
             "export_format": str(opts.get("export_format", "csv")) if export_nonstory else None,
+            "export_scope": (
+                str(report.get("export_scope") or opts.get("export_scope") or "tier1")
+                if export_nonstory
+                else None
+            ),
             "by_category": by_category,
             "category_statuses": dict(report.get("category_statuses") or {}),
             "table_statuses": dict(report.get("table_statuses") or {}),
+            "full_jp_extract": dict(report.get("full_jp_extract") or {}) or None,
+            "coverage_report_path": (
+                str(report["coverage_report_path"])
+                if report.get("coverage_report_path")
+                else None
+            ),
             "warnings": list(report.get("warnings") or []),
             "total_exported_entries": total_exported,
             "sqlite_path": str(sqlite_path) if sqlite_path else None,
@@ -9657,6 +9685,17 @@ class KyoukaAssetExplorerApp:
                     f"Exported entries ({int(cdb_info.get('total_exported_entries', 0)):,} total): "
                     + ", ".join(cat_parts)
                 )
+        full_jp = cdb_info.get("full_jp_extract") or {}
+        if isinstance(full_jp, Mapping) and full_jp:
+            label = "All JP (anchor-free)" if full_jp.get("export_scope") == "full_jp" else "Residual JP (M-04B)"
+            lines.append(
+                f"{label}: {int(full_jp.get('canonical_tables_exported', 0)):,} tables, "
+                f"{int(full_jp.get('jp_columns_exported', 0)):,} cols, "
+                f"{int(full_jp.get('jp_cells_exported', 0)):,} entries "
+                f"({int(full_jp.get('unique_jp_strings_by_sha256', 0)):,} unique)"
+            )
+        if cdb_info.get("coverage_report_path"):
+            lines.append(f"Coverage report: {cdb_info['coverage_report_path']}")
         warnings = cdb_info.get("warnings") or []
         if warnings:
             warning_text = "; ".join(str(w) for w in warnings[:3])
@@ -9717,7 +9756,12 @@ class KyoukaAssetExplorerApp:
             output_sqlite = source_cdb.with_suffix(".sqlite")
 
         if export_nonstory:
-            categories = opts.get("categories") or CDB_EXPORT_CATEGORIES
+            export_scope = cdb_export_scope_code(opts.get("export_scope", "tier1"))
+            categories = (
+                None
+                if export_scope == "full_jp"
+                else (opts.get("categories") or CDB_EXPORT_CATEGORIES)
+            )
             export_format = str(opts.get("export_format", "csv"))
             explicit_export_dir = opts.get("export_dir")
             if explicit_export_dir is not None:
@@ -9727,6 +9771,7 @@ class KyoukaAssetExplorerApp:
                     output_dir / "cdb_nonstory_export",
                     categories=categories,
                     export_format=export_format,
+                    export_scope=export_scope,
                     overwrite=overwrite,
                 )
             cb.on_stage(f"Running Phase C1/C2 read-only export on {source_cdb.name}...")
@@ -9735,6 +9780,7 @@ class KyoukaAssetExplorerApp:
                 export_dir,
                 categories=categories,
                 export_format=export_format,
+                export_scope=export_scope,
                 certificate_path=cert_path,
                 tally_path=tally_path,
                 skip_signature=skip_signature,

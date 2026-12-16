@@ -170,6 +170,22 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 - Atomically writes `cdb_text_export_provenance.json` recording input metadata/hashes, CDB RSA & AES-GCM statuses (`partial` preserved when `--cdb-skip-signature` is used), decoded SQLite SHA-256, resolved twin-pair table names & column hashes, exported row/entry counts, and output file SHA-256s.
 - Exposed via `src/cli.py` (`--export-cdb-text`, `--export-dir`, `--export-format`, `--export-categories` supporting all 12 categories or `all`, plus existing `--cdb-*` and `--expected-*` flags), independent of `RuntimeSettings` and never touching `UnityPy` or `src/gui.py`. Regression coverage: `tests/test_cdb_anchor_map.py`.
 
+## Schema-Agnostic Full CDB JP Text Extraction (M-04B)
+
+**`src/cdb_full_extract.py` (`1.0.119`)** adds read-only extraction of Japanese-bearing runtime SQLite `TEXT` cells without requiring anchor specs. The scope contract, exposed through `src/cli.py --export-scope {tier1,tier1_plus_residual,full_jp}`, is:
+
+- `tier1` (default): preserve the curated category export described above.
+- `tier1_plus_residual`: keep Tier 1 rows and add residual cells from physical table/column pairs not covered by the selected Tier 1 export across verified twins. The additional files use `unmapped_jp` as their stem.
+- `full_jp`: anchor-free extraction across ordinary runtime tables. The files use the `all_jp` stem; this scope cannot be combined with category selection.
+
+CSV, TSV, JSON, or all three formats can be selected. M-04B output rows use `CDB_FULL_EXPORT_FIELDS` (`entry_id`, `scope`, `source_table`, `obfuscated_table`, `twin_status`, `twin_count`, `record_key`, `field`, `declared_type`, `text_sha256`, `source_text`, `translation`). Rows are streamed in bounded batches. Raw input bytes are never rewritten.
+
+The pipeline has three work phases: Stage 1 inventories ordinary tables and discovers JP-bearing `TEXT` columns; Stages 2–3 structurally bucket candidates, then compare row multisets within each clique to classify exact twins, divergent peers, ambiguous peers, and singletons; Stage 4 streams canonical table rows into the selected export format. Every JP-bearing table classification is exported, including divergent, ambiguous, unexpected-name, and singleton tables; failed or ambiguous matching does not silently discard data.
+
+`tier1_plus_residual` and `full_jp` also emit `cdb_jp_coverage.json`. The recursive sanitizer keeps this report free of Japanese text while retaining structural inventory, classification counts, exported table/column/cell totals, and SHA-256-based unique-string counts. A separate `unique_jp_strings` file is explicitly deferred; the count in coverage is the only unique-string summary.
+
+Tier 1, residual/all-JP data files, and coverage are prepared in a unified two-tier staging set. The exporter promotes the complete set together and restores prior outputs if promotion fails, preventing a partial Tier 1/Tier 2 result. The 34-table `MASTER_ADAPTER_ANCHOR_SPECS` used by the derived read-only Master DB remain a separate contract and are unchanged by M-04B. Regression coverage: `tests/test_cdb_full_extract.py` and the integrated export cases in `tests/test_cdb_anchor_map.py`.
+
 ---
 
 ## Derived Read-Only `0003.cdb` SQLite Adapter (`src/cdb_master_adapter.py`)
@@ -186,7 +202,7 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 ## Stage 1 Synonym, Alias & Romaji Catalog (`src/alias_catalog.py`)
 
 **src/alias_catalog.py** + **config/aliases.json** implement three deterministic, stdlib-only resolution layers for English/Romaji/variant/feature search without modifying `src/gui.py` layout:
-1. **Layer 1 (Dynamic Kana → Romaji index):** `kana_to_romaji` and `normalize_romaji` perform NFKC width normalization, Katakana/Hiragana digraphs, geminate `ッ`, long vowel `ー`, `ン`, and Hepburn/Kunrei folding (`ou`/`oo`/`o`, `uu`/`u`, `shi`/`si`, `chi`/`ti`, `tsu`/`tu`, `fu`/`hu`, `ji`/`zi`) over live `unit_data` rows loaded read-only via `load_units_from_mdb` or `load_units_from_sqlite` (supporting both `master.db` and obfuscated `v1_<hash>` decoded `0003.cdb` SQLite). Ambiguous Romaji collisions preserve all surviving `unit_id`s and mark `ambiguous=True`.
+1. **Layer 1 (dynamic syllabary-to-Romaji index):** `kana_to_romaji` and `normalize_romaji` perform NFKC width normalization, Hiragana and Katakana digraph handling, geminate-consonant and long-vowel normalization, nasal-consonant handling, and Hepburn/Kunrei folding (`ou`/`oo`/`o`, `uu`/`u`, `shi`/`si`, `chi`/`ti`, `tsu`/`tu`, `fu`/`hu`, `ji`/`zi`) over live `unit_data` rows loaded read-only via `load_units_from_mdb` or `load_units_from_sqlite` (supporting both `master.db` and obfuscated `v1_<hash>` decoded `0003.cdb` SQLite). Ambiguous Romaji collisions preserve all surviving `unit_id`s and mark `ambiguous=True`.
 2. **Layer 2 (Curated & user-overridable aliases):** packaged defaults (`config/aliases.json`, `schema_version=1`) merged with optional `runtime_state_path("user_aliases.json")` (user-over-packaged precedence, bounded schema, persistent cross-process lock, atomic replacement, read-only fallback with warnings on malformed JSON, and refusal + `.corrupt.*.bak` preservation before mutation). Supports delimiter-bounded composite variant queries (`s.kyouka`, `ny peco`, `summer karyl`, `p.kokkoro`, `6* kokkoro`), longest-phrase-first parsing, and strict short-token/standalone-variant guards (`s`, `ny`, `p.`, `v.`, `o.`, `w.`, `6*` do not expand alone).
 3. **Layer 3 (Feature/table/CDN synonyms):** maps `homescreen`/`lobby`/`mypage`, `guildhouse`/`dorm`, `monster`/`boss`/`enemy`, `skill`/`ub`, `event`, `side story`, `subtitle`, etc. to canonical DB tables and CDN prefixes while bridging `src/glossary.py` vocabulary.
 

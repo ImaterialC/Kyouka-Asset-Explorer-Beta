@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.118** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.119** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -58,6 +58,12 @@ CAT/translation automation, Story editing, asset-swap application, and game depl
 - Story, Spine, and optional audio/video conversion tools.
 - GUI guidance and command-line workflows.
 
+## Standalone CDB text export (M-04B)
+
+The read-only `--export-cdb-text` command accepts `--export-scope {tier1,tier1_plus_residual,full_jp}`. The default is `tier1`, which exports the curated category set. `tier1_plus_residual` adds schema-agnostic Japanese-text candidates not covered by the selected Tier 1 tables and writes `unmapped_jp.{csv,tsv,json}`; `full_jp` performs anchor-free extraction and writes `all_jp.{csv,tsv,json}`. The available formats are selected with `--export-format`.
+
+Residual and full exports also write `cdb_jp_coverage.json`, a structural coverage report sanitized to contain zero Japanese text. It records discovery, twin-deduplication, and export counts without replacing the original CDB bytes.
+
 Unity AssetBundle inspection requires UnityPy. Audio/video conversion requires the corresponding external tools. Raw downloads remain available without UnityPy.
 
 ## Documentation and research
@@ -71,9 +77,9 @@ Unity AssetBundle inspection requires UnityPy. Audio/video conversion requires t
 
 ## Important boundaries
 
-For the current Master DB CDB / Coneshell research gate, AI contributors must start with [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md). It records the current evidence, the independent raw-acquisition milestone, unresolved reader gates, and the explicit boundary that no CDB reader is integrated into Kyouka.
+For the current Master DB CDB / Coneshell scope, AI contributors should consult [CDB_PHASE_B_STATUS.md](CDB_PHASE_B_STATUS.md) for research evidence and the [Master DB ledger](docs/ledger/MASTER_DB.md) for implemented contracts. Kyouka supports read-only Coneshell V3 `0003.cdb` inspection, standalone non-Story export, and a derived read-only Master DB; `0004.cdb`, detached `.sig` verification, and CDB writing remain unsupported.
 
-Kyouka is currently a discovery, datamining, download, inspection, indexing, and extraction tool. Raw Master Data CDB/.sig acquisition is a datamining operation only; Parser Lab still reports these formats as unsupported. **CDB decryption, SQLite extraction, generic asset replacement/repacking, and Master DB CDB rebuilding are not implemented.** Finding a matching filename or ID does not prove that a bundle contains the target text.
+Kyouka is currently a discovery, datamining, download, inspection, indexing, and extraction tool. Raw Master Data CDB/.sig acquisition is a datamining operation; supported read-only Coneshell V3 `0003.cdb` decoding and SQLite extraction are available through the CDB reader/export workflow. `0004.cdb`, detached `.sig` verification, CDB writing/signing/repacking, generic asset replacement, and game deployment are unsupported. Finding a matching filename or ID does not prove that a bundle contains the target text.
 
 ## Project and license
 

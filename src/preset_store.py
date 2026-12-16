@@ -42,6 +42,7 @@ _CDB_EXPORT_CATEGORIES = (
     "abyss_deep",
 )
 _CDB_EXPORT_FORMATS = frozenset({"csv", "tsv", "json", "all"})
+_CDB_EXPORT_SCOPES = frozenset({"tier1", "tier1_plus_residual", "full_jp"})
 _CDB_PATH_KEYS = (
     "cdb_cert_path",
     "cdb_tally_path",
@@ -180,6 +181,9 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
     cdb_export_format = str(raw.get("cdb_export_format", "csv") or "csv").strip().casefold()
     if cdb_export_format not in _CDB_EXPORT_FORMATS:
         cdb_export_format = "csv"
+    cdb_export_scope = str(raw.get("cdb_export_scope", "tier1") or "tier1").strip().casefold()
+    if cdb_export_scope not in _CDB_EXPORT_SCOPES:
+        cdb_export_scope = "tier1"
     result: dict[str, Any] = {
         "id": preset_id,
         "name": name,
@@ -215,6 +219,7 @@ def _normalize_preset(raw: Any) -> dict[str, Any] | None:
         "cdb_export_nonstory": bool(raw.get("cdb_export_nonstory", False)),
         "cdb_export_categories": _normalize_cdb_categories(raw.get("cdb_export_categories")),
         "cdb_export_format": cdb_export_format,
+        "cdb_export_scope": cdb_export_scope,
         "cdb_skip_signature": bool(raw.get("cdb_skip_signature", False)),
         "cdb_overwrite": bool(raw.get("cdb_overwrite", False)),
         "cdb_cert_path": str(raw.get("cdb_cert_path", "") or "").strip(),

@@ -445,6 +445,17 @@ class DownloadCompleteDialog:
         elif cdb_info.get("export_nonstory"):
             total_entries = int(cdb_info.get("total_exported_entries", 0) or 0)
             lines.append(f"Exported entries: {total_entries:,}")
+        full_jp = cdb_info.get("full_jp_extract") or {}
+        if isinstance(full_jp, Mapping) and full_jp:
+            label = "All JP (anchor-free)" if full_jp.get("export_scope") == "full_jp" else "Residual JP (M-04B)"
+            lines.append(
+                f"{label}: {int(full_jp.get('canonical_tables_exported', 0)):,} tables, "
+                f"{int(full_jp.get('jp_columns_exported', 0)):,} cols, "
+                f"{int(full_jp.get('jp_cells_exported', 0)):,} entries "
+                f"({int(full_jp.get('unique_jp_strings_by_sha256', 0)):,} unique)"
+            )
+        if cdb_info.get("coverage_report_path"):
+            lines.append(f"Coverage report: {cdb_info['coverage_report_path']}")
         warnings = cdb_info.get("warnings") or []
         if warnings:
             warning_text = "; ".join(str(w) for w in warnings[:3])

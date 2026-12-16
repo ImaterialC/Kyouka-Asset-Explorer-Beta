@@ -8,7 +8,7 @@ import re
 import sqlite3
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -2497,6 +2497,61 @@ class CdbAnchorMapTests(unittest.TestCase):
             self.assertTrue((out_dir / "talent_knight.csv").is_file())
             self.assertTrue((out_dir / "abyss_deep.csv").is_file())
             self.assertFalse((out_dir / "homescreen.csv").exists())
+
+    def test_cli_export_scope_validation_report_distinctness_and_default_dir_collisions(self) -> None:
+        # --export-scope without --export-cdb-text fails cleanly without altering legacy error wording.
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf), self.assertRaises(SystemExit) as ex_scope:
+            cli_main(["--export-scope", "full_jp"])
+        self.assertEqual(ex_scope.exception.code, 2)
+        self.assertIn("--export-scope requires --export-cdb-text", err_buf.getvalue())
+
+        # --export-categories combined with --export-scope full_jp is rejected.
+        err_buf2 = io.StringIO()
+        with redirect_stderr(err_buf2), self.assertRaises(SystemExit) as ex_combo:
+            cli_main([
+                "--export-cdb-text", "dummy.sqlite",
+                "--export-dir", "out",
+                "--export-scope", "full_jp",
+                "--export-categories", "homescreen",
+            ])
+        self.assertEqual(ex_combo.exception.code, 2)
+        self.assertIn("cannot be combined", err_buf2.getvalue())
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            base_dir = tmp_path / "cdb_nonstory_export"
+            base_dir.mkdir()
+            # Only homescreen.csv exists -> full_jp does NOT collide with Tier 1 category files.
+            (base_dir / "homescreen.csv").write_text("dummy", encoding="utf-8")
+            self.assertEqual(
+                cam.resolve_default_cdb_export_dir(base_dir, export_scope="full_jp"),
+                base_dir,
+            )
+            # Adding cdb_jp_coverage.json triggers run_* subfolder for full_jp.
+            (base_dir / cam.COVERAGE_FILENAME).write_text("{}", encoding="utf-8")
+            resolved_full = cam.resolve_default_cdb_export_dir(base_dir, export_scope="full_jp")
+            self.assertNotEqual(resolved_full, base_dir)
+            self.assertTrue(resolved_full.name.startswith("run_"))
+
+            # --report-json colliding with cdb_jp_coverage.json fails cleanly at path distinctness.
+            db_path = tmp_path / "empty.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute('CREATE TABLE "v1_x" ("k" INTEGER PRIMARY KEY, "v" TEXT)')
+                conn.commit()
+            finally:
+                conn.close()
+            out_dir = tmp_path / "out_distinct"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ex_dist:
+                    cli_main([
+                        "--export-cdb-text", str(db_path),
+                        "--export-dir", str(out_dir),
+                        "--export-scope", "full_jp",
+                        "--report-json", str(out_dir / cam.COVERAGE_FILENAME),
+                    ])
+            self.assertEqual(ex_dist.exception.code, 1)
 
 
 if __name__ == "__main__":

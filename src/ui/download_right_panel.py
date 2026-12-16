@@ -31,6 +31,30 @@ CDB_EXPORT_CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
     ("talent_knight", "Talent / Knight"),
     ("abyss_deep", "Abyss / Deep"),
 )
+CDB_EXPORT_SCOPE_CHOICES: tuple[tuple[str, str], ...] = (
+    ("tier1", "Tier 1 Curated (12 Categories)"),
+    ("tier1_plus_residual", "Tier 1 + Unmapped JP (Full Coverage)"),
+    ("full_jp", "All JP Text Only (Anchor-Free)"),
+)
+_CDB_EXPORT_SCOPE_LABEL_TO_CODE: dict[str, str] = {
+    label.casefold(): code for code, label in CDB_EXPORT_SCOPE_CHOICES
+}
+_CDB_EXPORT_SCOPE_CODE_TO_LABEL: dict[str, str] = {
+    code: label for code, label in CDB_EXPORT_SCOPE_CHOICES
+}
+
+
+def cdb_export_scope_code(raw_value: Any) -> str:
+    """Resolve a CDB export scope display label or code to its canonical code."""
+    text = str(raw_value or "tier1").strip().casefold()
+    if text in _CDB_EXPORT_SCOPE_CODE_TO_LABEL:
+        return text
+    return _CDB_EXPORT_SCOPE_LABEL_TO_CODE.get(text, "tier1")
+
+
+def cdb_export_scope_label(raw_value: Any) -> str:
+    """Resolve a CDB export scope code or display label to its UI display label."""
+    return _CDB_EXPORT_SCOPE_CODE_TO_LABEL[cdb_export_scope_code(raw_value)]
 _CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
     "homescreen": "Include Homescreen unit comments (unit_comments) in the non-Story CDB export.",
     "guildhouse": "Include Guildhouse / Room unit comments (room_unit_comments) in the non-Story CDB export.",
@@ -232,6 +256,8 @@ class DownloadRightPanelWidgets:
     quick_prefix_filenames_check: ttk.Checkbutton
     _cdb_default_output_dir: str = "."
     cdb_category_toggle_buttons: tuple[ttk.Button, ...] = ()
+    cdb_export_scope_var: tk.StringVar | None = None
+    cdb_export_scope_combo: ttk.Combobox | None = None
     cdb_info_banner: ttk.Label | None = None
     delta_info_label: ttk.Label | None = None
     delta_baseline_status_label: ttk.Label | None = None
@@ -374,6 +400,13 @@ class DownloadRightPanelWidgets:
         decode_on = bool(self.cdb_decode_sqlite_var.get())
         export_on = bool(self.cdb_export_nonstory_var.get())
         skip_sig = bool(self.cdb_skip_signature_var.get())
+        scope_var = getattr(self, "cdb_export_scope_var", None)
+        scope_code = (
+            cdb_export_scope_code(scope_var.get())
+            if scope_var is not None
+            else "tier1"
+        )
+        cats_enabled = export_on and scope_code != "full_jp"
         try:
             self.cdb_output_sqlite_entry.configure(
                 state="normal" if decode_on else "disabled"
@@ -381,10 +414,13 @@ class DownloadRightPanelWidgets:
             self.cdb_output_sqlite_browse_btn.configure(
                 state="normal" if decode_on else "disabled"
             )
+            scope_combo = getattr(self, "cdb_export_scope_combo", None)
+            if scope_combo is not None:
+                scope_combo.configure(state="readonly" if export_on else "disabled")
             for check in self.cdb_category_checks.values():
-                check.configure(state="normal" if export_on else "disabled")
+                check.configure(state="normal" if cats_enabled else "disabled")
             for btn in getattr(self, "cdb_category_toggle_buttons", ()):
-                btn.configure(state="normal" if export_on else "disabled")
+                btn.configure(state="normal" if cats_enabled else "disabled")
             self.cdb_export_format_combo.configure(
                 state="readonly" if export_on else "disabled"
             )
@@ -734,6 +770,7 @@ def build_download_right_panel(
         cat: tk.BooleanVar(value=True) for cat, _label in CDB_EXPORT_CATEGORY_LABELS
     }
     cdb_export_format_var = tk.StringVar(value="csv")
+    cdb_export_scope_var = tk.StringVar(value=cdb_export_scope_label("tier1"))
     cdb_export_dir_var = tk.StringVar(value="")
     cdb_export_dir_hint_var = tk.StringVar(
         value=(
@@ -832,14 +869,28 @@ def build_download_right_panel(
     ttk.Label(cdb_c12_box, text="Export Format:", style="Card.TLabel").grid(
         row=5, column=0, sticky="w", padx=(16, 6), pady=2
     )
+    cdb_format_scope_row = ttk.Frame(cdb_c12_box, style="Card.TFrame")
+    cdb_format_scope_row.grid(row=5, column=1, columnspan=2, sticky="ew", pady=2)
+    cdb_format_scope_row.columnconfigure(2, weight=1)
     cdb_export_format_combo = ttk.Combobox(
-        cdb_c12_box,
+        cdb_format_scope_row,
         textvariable=cdb_export_format_var,
         state="readonly",
         values=("csv", "tsv", "json", "all"),
-        width=12,
+        width=8,
     )
-    cdb_export_format_combo.grid(row=5, column=1, sticky="w", pady=2)
+    cdb_export_format_combo.grid(row=0, column=0, sticky="w")
+    ttk.Label(cdb_format_scope_row, text="Scope:", style="Card.TLabel").grid(
+        row=0, column=1, sticky="w", padx=(10, 4)
+    )
+    cdb_export_scope_combo = ttk.Combobox(
+        cdb_format_scope_row,
+        textvariable=cdb_export_scope_var,
+        state="readonly",
+        values=tuple(label for _code, label in CDB_EXPORT_SCOPE_CHOICES),
+        width=28,
+    )
+    cdb_export_scope_combo.grid(row=0, column=2, sticky="ew")
 
     ttk.Label(cdb_c12_box, text="Export Directory:", style="Card.TLabel").grid(
         row=6, column=0, sticky="w", padx=(16, 6), pady=2
@@ -1005,6 +1056,14 @@ def build_download_right_panel(
         lambda _e: (
             "Output format for Phase C2/C3 non-Story CDB export: csv, tsv, json, or all "
             "(writes all three formats). Exported scalars are formula-hardened."
+        ),
+    )
+    bind_tooltip(
+        cdb_export_scope_combo,
+        lambda _e: (
+            "Choose CDB text extraction scope: Tier 1 Curated (12 named categories), "
+            "Tier 1 + Unmapped JP (adds unmapped_jp + cdb_jp_coverage.json for 100% JP coverage), "
+            "or All JP Text Only (anchor-free all_jp + cdb_jp_coverage.json without Tier 1 categories)."
         ),
     )
     bind_tooltip(
@@ -1568,6 +1627,8 @@ def build_download_right_panel(
         quick_prefix_filenames_var=quick_prefix_filenames_var,
         quick_prefix_filenames_check=quick_prefix_filenames_check,
         cdb_category_toggle_buttons=cdb_category_toggle_buttons,
+        cdb_export_scope_var=cdb_export_scope_var,
+        cdb_export_scope_combo=cdb_export_scope_combo,
         cdb_info_banner=cdb_info_banner,
         delta_info_label=delta_info_label,
         delta_baseline_status_label=delta_baseline_status_label,
@@ -1577,6 +1638,14 @@ def build_download_right_panel(
     cdb_decode_sqlite_check.configure(command=widgets.sync_cdb_option_states)
     cdb_export_nonstory_check.configure(command=widgets.sync_cdb_option_states)
     cdb_skip_signature_check.configure(command=widgets.sync_cdb_option_states)
+    cdb_export_scope_combo.bind(
+        "<<ComboboxSelected>>",
+        lambda _event: widgets.sync_cdb_option_states(),
+    )
+    cdb_export_scope_var.trace_add(
+        "write",
+        lambda *_args: widgets.sync_cdb_option_states(),
+    )
     cdb_local_input_var.trace_add(
         "write",
         lambda *_args: widgets.update_cdb_default_path_hints(widgets._cdb_default_output_dir),
