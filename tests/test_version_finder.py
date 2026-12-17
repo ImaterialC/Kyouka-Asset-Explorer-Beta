@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from src import version_finder as vf
 from src.config import PricoHost
 from src.version_finder import (
     VersionDetectionCancelled,
@@ -204,6 +205,115 @@ class VersionFinderCancellationTests(unittest.TestCase):
         self.assertTrue(created)
         self.assertTrue(all(session.closed for session in created))
 
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "versions.json"
+        self.enterContext(patch.object(vf, "runtime_state_path", return_value=self.path))
+        self.enterContext(patch.dict(vf._published, clear=True))
+        self.host = PricoHost.JP
+
+    def discover(self, cache, endpoint, scan):
+        self.path.write_text(json.dumps({self.host.value: cache}), encoding="utf-8")
+        with (
+            patch.object(vf, "find_version_fallback", return_value=endpoint,
+                         side_effect=endpoint if isinstance(endpoint, Exception) else None),
+            patch.object(vf, "find_version", return_value=scan,
+                         side_effect=scan if isinstance(scan, Exception) else None),
+        ):
+            return vf._discover_version(self.host, cancel_event=None)
+
+    def test_endpoint_requires_exact_positive_integer(self):
+        session = self.enterContext(patch.object(vf.requests, "Session"))
+        response = session.return_value.__enter__.return_value.get.return_value
+        for value in [True, False, None, 1.1, 0, -1, "", "-1", " 100", "1e3", "１２", [], {}]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                response.json.return_value = {"TruthVersion": value}
+                find_version_fallback(self.host)
+        for value in ["100", 100]:
+            response.json.return_value = {"TruthVersion": value}
+            self.assertEqual(find_version_fallback(self.host), 100)
+
+    def test_evidence_belongs_to_selected_number(self):
+        for cache, endpoint, scan, number, source in [
+            (200, 100, 200, 200, "cache"),
+            (200, 100, OSError(), 200, "cache"),
+            (200, OSError(), 200, 200, "cache"),
+            (200, 200, 200, 200, "endpoint"),
+            (200, 300, OSError(), 300, "endpoint"),
+            (200, 100, 310, 310, "manifest"),
+            (None, 100, 100, 100, "endpoint"),
+            (None, OSError(), 10068510, 10068510, "builtin"),
+        ]:
+            with self.subTest(cache=cache, endpoint=endpoint, scan=scan):
+                result = self.discover(cache, endpoint, scan)
+                self.assertEqual((result.version, result.source), (number, source))
+                self.assertEqual(get_cached_version(self.host), cache)
+                vf._publish_version(result)
+                self.assertEqual(get_cached_version(self.host), number if result.confirmed else cache)
+
+    def test_public_writer_supersedes_older_ticket_and_merges_hosts(self):
+        old = self.discover(100, 310, 310)
+        with (
+            patch.object(vf, "find_version_fallback", return_value=200),
+            patch.object(vf, "find_version", return_value=200),
+        ):
+            self.assertEqual(get_latest_version(self.host, on_log=lambda *_: None), 200)
+        other = PricoHost.EN
+        vf._publish_version(vf._VersionResult(other, vf._issue_sequence(other), 101, "manifest"))
+        stale = vf._publish_version(old)
+        self.assertEqual((stale.version, stale.source), (200, "cache"))
+        self.assertEqual(get_cached_version(self.host), 200)
+        lower = vf._VersionResult(self.host, vf._issue_sequence(self.host), 110, "endpoint")
+        actual = vf._publish_version(lower)
+        self.assertEqual((actual.version, actual.source), (200, "cache"))
+        self.assertEqual(get_cached_version(other), 101)
+
+    def test_cancellation_after_staging_retains_original(self):
+        result = self.discover(100, 200, 200)
+        cancel = threading.Event()
+        write = Path.write_text
+
+        def stage(path, *args, **kwargs):
+            write(path, *args, **kwargs)
+            cancel.set()
+
+        with patch.object(Path, "write_text", stage), self.assertRaises(VersionDetectionCancelled):
+            vf._publish_version(result, cancel)
+        self.assertEqual(get_cached_version(self.host), 100)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_replace_failure_preserves_previous_cache(self):
+        result = self.discover(100, 200, 200)
+        with patch.object(Path, "replace", side_effect=OSError("locked")):
+            accepted = vf._publish_version(result)
+        self.assertTrue(accepted.confirmed)
+        self.assertIn("failed", accepted.diagnostic)
+        self.assertEqual(get_cached_version(self.host), 100)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_serial_scan_uses_one_session_and_never_an_executor(self):
+        with (
+            patch.object(vf, "ThreadPoolExecutor", side_effect=AssertionError),
+            patch.object(vf.requests, "Session") as session,
+            patch.object(vf, "_probe_url", side_effect=[True] + [False] * 59) as probe,
+        ):
+            self.assertEqual(vf._serial_scan(self.host, 100, None), 110)
+            self.assertEqual(probe.call_count, 60)
+            session.assert_called_once()
+            session.return_value.__exit__.assert_called_once()
+
+    def test_parallel_scan_reserves_automatic_slot(self):
+        with (
+            vf._AUTOMATIC_SLOT,
+            patch.object(vf, "ThreadPoolExecutor", wraps=vf.ThreadPoolExecutor) as executor,
+            patch.object(vf, "_probe_url", return_value=False),
+        ):
+            self.assertEqual(find_version(self.host, 100), 100)
+            executor.assert_called_once_with(max_workers=9)
 
 if __name__ == "__main__":
     unittest.main()

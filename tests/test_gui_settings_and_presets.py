@@ -1176,7 +1176,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._render_download_workspace()
         self.assertIn("current", app.action_preview_summary_var.get())
         generation = app._preview_render_generation
-        app._handle_ui_event("version", 101)
+        app._set_detected_truth_version(101)
         self.assertGreater(app._preview_render_generation, generation)
         self.assertIsNone(app._last_queue_preview_sig)
         self.assertTrue(app._queue_summary().truth_version_mismatch)
@@ -1297,7 +1297,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         )
 
         with patch("src.gui.resolve_delta_targets", return_value=2) as resolve_mock:
-            app._download_delta_selection(object(), [added_target, changed_target])
+            app._download_delta_selection(SimpleNamespace(current_truth_version=123), [added_target, changed_target])
 
         resolve_mock.assert_called_once()
         self.assertEqual(dataminer.download_cdn_assets.call_count, 2)
@@ -1324,7 +1324,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         dataminer.download_cdn_assets.reset_mock()
         app.delta_include_media_var.set(False)
         with patch("src.gui.resolve_delta_targets", return_value=1):
-            app._download_delta_selection(object(), [added_target])
+            app._download_delta_selection(SimpleNamespace(current_truth_version=123), [added_target])
         gated_kw = dataminer.download_cdn_assets.call_args.kwargs
         self.assertFalse(gated_kw["settings"].convert_audio)
         self.assertFalse(gated_kw["settings"].convert_video)
@@ -1519,7 +1519,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._dm = active = SimpleNamespace(version=100, settings=object())
         app._startup_truth_version = 100
         app._last_preview = object()
-        app._handle_ui_event("version", 101)
+        app._set_detected_truth_version(101)
         self.assertIsNone(app.settings.version)
         self.assertIsNone(app._last_preview)
         self.assertEqual(app._resolve_active_truth_version_int(), 101)
@@ -1534,7 +1534,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             constructor.assert_called_once()
             self.assertEqual(constructor.call_args.kwargs["version"], 101)
             app.version_var.get.assert_not_called()
-            app._queue_ui_event.assert_called_once_with("version", 101)
+            app._queue_ui_event.assert_not_called()
 
     def test_version_event_respects_pinned_settings_and_preview(self):
         app = object.__new__(KyoukaAssetExplorerApp)
@@ -1543,68 +1543,11 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._dm_lock = threading.Lock()
         app._dm = pinned = SimpleNamespace(version=100)
         app._last_preview = preview = object()
-        app._handle_ui_event("version", 101)
+        app._set_detected_truth_version(101)
         self.assertEqual(app.version_var.get(), "100")
         self.assertEqual(app.settings.version, 100)
         self.assertIs(app._get_dataminer(), pinned)
         self.assertIs(app._last_preview, preview)
-
-    def test_cancelled_version_detection_does_not_mark_unverified_result_ready(self) -> None:
-        app = object.__new__(KyoukaAssetExplorerApp)
-        app._busy = False
-        app._cancel_event = threading.Event()
-        app._cancel_event.set()
-        app._startup_ready = False
-        app._startup_truth_version = None
-        app._startup_status = "Checking the latest TruthVersion..."
-        app.settings = RuntimeSettings(version=None)
-        app.version_var = FakeValue("Detecting...")
-        app.stage_var = FakeValue("Detecting...")
-        callbacks = {}
-
-        def capture_worker(_task_fn, *, on_done=None, on_error=None, **_kwargs) -> None:
-            callbacks["on_done"] = on_done
-            callbacks["on_error"] = on_error
-
-        app._run_in_background = capture_worker
-        with patch("src.gui.messagebox.showinfo"):
-            KyoukaAssetExplorerApp._start_version_detection(
-                app,
-                silent_if_cached=False,
-            )
-            callbacks["on_done"](12345678)
-
-        self.assertFalse(app._startup_ready)
-        self.assertIn("cancelled", app._startup_status.casefold())
-        self.assertIn("cancelled", app.stage_var.get().casefold())
-
-    def test_cancelled_version_detection_keeps_an_existing_cached_version(self) -> None:
-        app = object.__new__(KyoukaAssetExplorerApp)
-        app._busy = False
-        app._cancel_event = threading.Event()
-        app._cancel_event.set()
-        app._startup_ready = False
-        app._startup_truth_version = 12345678
-        app._startup_status = "Checking cached TruthVersion..."
-        app.settings = RuntimeSettings(version=None)
-        app.version_var = FakeValue("12345678")
-        app.stage_var = FakeValue("Detecting...")
-        callbacks = {}
-
-        def capture_worker(_task_fn, *, on_done=None, on_error=None, **_kwargs) -> None:
-            callbacks["on_done"] = on_done
-
-        app._run_in_background = capture_worker
-        KyoukaAssetExplorerApp._start_version_detection(
-            app,
-            silent_if_cached=True,
-        )
-        callbacks["on_done"](99999999)
-
-        self.assertTrue(app._startup_ready)
-        self.assertEqual(app.version_var.get(), "12345678")
-        self.assertIn("Keeping cached TruthVersion 12345678", app._startup_status)
-        self.assertNotIn("Ready · TruthVersion 99999999", app._startup_status)
 
     def test_legacy_user_presets_coexist_nondestructively_with_stage2_builtins(self) -> None:
         import json

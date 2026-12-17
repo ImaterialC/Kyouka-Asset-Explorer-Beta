@@ -1,7 +1,7 @@
 # Kyouka Asset Explorer — Active Roadmap
 
-**Reviewed baseline:** application 1.0.121 · main at bb169ff7b1602d52d352df72d50abb9a4094ce68 · tag v1.0.121
-**Checkpoint:** 17 December 2026.
+**Reviewed baseline** · application 1.0.121 · main at `9a9b0fa4bf1dfa36667e97c8932089c72fbb4373` · proposed release 1.0.122
+**Checkpoint** · 18 December 2026.
 
 This file records the approved order of unfinished work and a compact closeout of completed milestones. It is not a wishlist, audit archive, or feature catalogue. Current capabilities belong in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md); technical contracts belong in the relevant specification indexed by [LEDGER.md](LEDGER.md). The post-M-04 priorities and scope amendments are ratified in [GitHub Issue #170](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/170#issuecomment-7790941014).
 
@@ -18,17 +18,7 @@ Downstream boundaries remain fixed:
 
 ## Ordered active work
 
-### 1. UX-04 — Fast Non-Blocking Startup
-
-**Status:** ratified; next execution item.
-
-- Remove the 12-second TruthVersion splash hold. Show the main window immediately after widget construction, keeping only a short initialization splash and using cached TruthVersion data from versions.json when available.
-- Move the live TruthVersion probe to a lightweight daemon worker, decoupled from the main _busy lock.
-- Keep the header responsive while the probe runs, with a non-blocking status such as “TruthVersion: 10071800 (Checking...)”; report the resolved value or failure without holding the startup UI.
-
-**Exit:** the usable main window appears without a fixed 12-second wait, and a slow or unavailable network probe never blocks normal UI interaction.
-
-### 2. M-09 — Incremental Monolith Decomposition & Hygiene Refactor
+### 1. M-09 — Incremental Monolith Decomposition & Hygiene Refactor
 
 **Status:** ratified; complete the behavior-preserving decomposition before adding major new GUI tabs.
 
@@ -41,7 +31,7 @@ The housekeeping prerequisites from the ratified plan are already reflected in t
 
 **Exit:** the GUI, anchor specifications, and dataminer responsibilities have clear module boundaries without changing established behavior or introducing forbidden import cycles.
 
-### 3. M-08 — All-in-One Atlas Utility
+### 2. M-08 — All-in-One Atlas Utility
 
 **Status:** owner-approved Option B scope amendment; execute after M-09.
 
@@ -53,7 +43,7 @@ The housekeeping prerequisites from the ratified plan are already reflected in t
 
 **Exit:** deterministic derivative-only operations are covered by fixtures for both atlas families, including rotated and multi-page Spine cases, with source-file identity preserved.
 
-### 4. M-01 and M-02 — Master DB Browser and Optional Handoff
+### 3. M-01 and M-02 — Master DB Browser and Optional Handoff
 
 **Status:** approved, separately scoped follow-on work.
 
@@ -62,7 +52,7 @@ The housekeeping prerequisites from the ratified plan are already reflected in t
 
 **Exit:** each feature has a bounded read-only contract, explicit user initiation, and tests for large or partially available local databases/corpora before being treated as complete.
 
-### 5. M-03 — Evaluate a Structured Who × What Quick Filter
+### 4. M-03 — Evaluate a Structured Who × What Quick Filter
 
 **Status:** evaluation only; wait for the owner's local Windows field test of v1.0.113–v1.0.121.
 
@@ -83,7 +73,7 @@ These items are not in the active execution order unless the owner explicitly re
 
 ## Completed — do not reopen as active tasks
 
-The following work is integrated by the v1.0.121 baseline. This is a closeout index, not a new feature queue.
+The following milestones are complete through v1.0.122.
 
 - **v1.0.99 — Inventory byte-identity binding ([PR #144](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/144)):** bind metadata-only inventory results to the exact inspected bundle bytes using pre/post size, MD5, and SHA-256 checks, plus an expected-local-SHA-256 check at the inventory commit boundary. Reject results when the file changes during inspection.
 - **v1.0.100 — Alias Catalog Stage 1 ([PR #147](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/147)):** add synonym, variant, and Romaji resolution with strict numeric-ID/token boundaries, active-database authority, normalization, and hardened user-alias validation.
@@ -117,6 +107,10 @@ The following work is integrated by the v1.0.121 baseline. This is a closeout in
 - **M-04B — v1.0.119 ([PR #173](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/173)):** add the read-only Tier 2 schema-agnostic full-CDB JP text harvester, with tier1, tier1_plus_residual, and full_jp scopes, twin-table deduplication, and a structural coverage report.
 - **M-04C.1 — v1.0.120 ([PR #174](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/174)):** add lossless streaming Story command extraction, explicit preview/corpus bounds and truncation reporting, structured ConstText and Subtitle derivatives, and the streaming --export-unity-text CSV/TSV/JSON exporter with a sanitized coverage report.
 - **M-04C.2 — v1.0.121 ([PR #175](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/175)):** add opt-in read-only TypeTree JSON/DummyDll providers, provider-fingerprint-scoped inventory/content caches, UI prefab .uitext.json extraction, and --typetree-path support in the CLI and Settings. An unset provider preserves v1.0.120 behavior.
+
+### UX-04 — Fast Non-Blocking Startup (v1.0.122)
+
+The main window opens after widget construction while the header tracks automatic TruthVersion discovery. See [Issue #170](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/170#issuecomment-7791555693).
 
 ## Explicitly deferred / outside scope
 

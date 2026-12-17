@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, replace
 from threading import Lock, get_ident, local
-from typing import Callable
+from typing import Callable, Literal
 
 import requests
 
@@ -12,6 +13,35 @@ from .config import ManifestType, PricoHost, runtime_state_path
 
 
 _VERSION_CACHE_LOCK = Lock()
+# Only the GUI automatic worker reserves this slot. Foreground discovery
+# remains independent even when its predecessor is stuck inside requests.
+_AUTOMATIC_SLOT = Lock()
+_issued: dict[PricoHost, int] = {}
+_published: dict[PricoHost, int] = {}
+
+
+@dataclass(frozen=True)
+class _VersionResult:
+    host: PricoHost
+    sequence: int
+    version: int
+    source: Literal["endpoint", "manifest", "cache", "builtin"]
+    diagnostic: str = ""
+
+    @property
+    def confirmed(self) -> bool:
+        return self.source in {"endpoint", "manifest"}
+
+
+def _issue_sequence(host: PricoHost) -> int:
+    with _VERSION_CACHE_LOCK:
+        _issued[host] = _issued.get(host, 0) + 1
+        return _issued[host]
+
+
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
 
 
 class VersionDetectionCancelled(RuntimeError):
@@ -47,6 +77,29 @@ def _probe_url(
         return False
 
 
+def _candidate_urls(host: PricoHost, version: int) -> list[str]:
+    return [
+        f"https://{host.value}/{ManifestType.ASSET.value % (version + i * 10, 'manifest_assetmanifest')}"
+        for i in range(1, 31)
+    ]
+
+
+def _serial_scan(host: PricoHost, version: int, cancel_event: threading.Event | None) -> int:
+    """Run entirely on the startup daemon. Executor threads are joined at exit."""
+    with requests.Session() as session:
+        session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
+        for _ in range(40):
+            highest = version
+            for index, url in enumerate(_candidate_urls(host, version), 1):
+                _check_cancel(cancel_event)
+                if _probe_url(session, url, cancel_event=cancel_event):
+                    highest = version + index * 10
+            if highest == version:
+                break
+            version = highest
+    return version
+
+
 def find_version(
     host: PricoHost,
     default_version: int,
@@ -55,8 +108,6 @@ def find_version(
     timeout: float = 8.0,
     cancel_event: threading.Event | None = None,
 ) -> int:
-    max_test_amount = 30
-    test_multiplier = 10
     version = default_version
 
     # requests.Session is mutable and is not shared between concurrent workers.
@@ -78,14 +129,11 @@ def find_version(
         return _probe_url(session, url, timeout, cancel_event=cancel_event)
 
     try:
-        with ThreadPoolExecutor(max_workers=10) as pool:
+        with ThreadPoolExecutor(max_workers=9 if _AUTOMATIC_SLOT.locked() else 10) as pool:
             for _ in range(max_rounds):
                 if cancel_event is not None and cancel_event.is_set():
                     raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
-                urls = [
-                    f"https://{host.value}/{ManifestType.ASSET.value % (version + (i + 1) * test_multiplier, 'manifest_assetmanifest')}"
-                    for i in range(max_test_amount)
-                ]
+                urls = _candidate_urls(host, version)
                 pending = {
                     pool.submit(_probe, url): index
                     for index, url in enumerate(urls)
@@ -108,7 +156,7 @@ def find_version(
                     raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
                 if not any(results):
                     return version
-                version += (max_test_amount - results[::-1].index(True)) * test_multiplier
+                version += (len(urls) - results[::-1].index(True)) * 10
     finally:
         for session in sessions:
             session.close()
@@ -136,15 +184,26 @@ def find_version_fallback(
             latest = resp.json()
         if cancel_event is not None and cancel_event.is_set():
             raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
-        return int(latest["TruthVersion"])
+        value = latest.get("TruthVersion") if isinstance(latest, dict) else None
+        if isinstance(value, str) and value.isascii() and value.isdecimal():
+            value = int(value)
+        if type(value) is not int or value <= 0:
+            raise ValueError("Invalid TruthVersion from version endpoint.")
+        return value
     raise RuntimeError(f"Could not find version for unsupported host: {host.name}")
 
 
-def _load_version_cache(path) -> dict[str, int]:
+def _load_version_cache(path, *, writing: bool = False) -> dict[str, int]:
     """Load only positive integer TruthVersion values from a JSON object."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        if writing:
+            raise
+        return {}
+    except (TypeError, ValueError):
         return {}
     if not isinstance(raw, dict):
         return {}
@@ -170,11 +229,89 @@ def _load_version_cache(path) -> dict[str, int]:
 
 
 def get_cached_version(host: PricoHost) -> int | None:
-    path = runtime_state_path("versions.json")
-    if not path.exists():
-        return None
     with _VERSION_CACHE_LOCK:
-        return _load_version_cache(path).get(host.value)
+        return _load_version_cache(runtime_state_path("versions.json")).get(host.value)
+
+
+def _discover_version(
+    host: PricoHost,
+    *,
+    cancel_event: threading.Event | None,
+    automatic: bool = False,
+    sequence: int | None = None,
+) -> _VersionResult:
+    """Select evidence for the exact candidate. Never publish a probe here."""
+    _check_cancel(cancel_event)
+    if sequence is None:
+        sequence = _issue_sequence(host)
+    cached = get_cached_version(host)
+    result = _VersionResult(host, sequence, cached or 10068510, "cache" if cached else "builtin")
+    try:
+        endpoint = find_version_fallback(host, cancel_event=cancel_event)
+        if cached is None or endpoint >= cached:
+            result = _VersionResult(host, sequence, endpoint, "endpoint")
+        else:
+            result = replace(result, diagnostic=f"Endpoint {endpoint} is older than cache {cached}.")
+    except VersionDetectionCancelled:
+        raise
+    except Exception as exc:
+        result = replace(result, diagnostic=f"Endpoint unavailable ({type(exc).__name__}).")
+
+    _check_cancel(cancel_event)
+    try:
+        scan = _serial_scan if automatic else find_version
+        probed = scan(host, result.version, cancel_event=cancel_event)
+        # Both scans return the search seed when no manifest returned HTTP 200.
+        if probed > result.version:
+            result = _VersionResult(host, sequence, probed, "manifest")
+    except VersionDetectionCancelled:
+        raise
+    except Exception as exc:
+        if result.source == "builtin" and not automatic:
+            # Preserve the public API's last-chance endpoint retry.
+            _check_cancel(cancel_event)
+            result = _VersionResult(
+                host, sequence, find_version_fallback(host, cancel_event=cancel_event), "endpoint"
+            )
+        else:
+            result = replace(result, diagnostic=f"Manifest check failed ({type(exc).__name__}).")
+    _check_cancel(cancel_event)
+    return result
+
+
+def _publish_version(
+    result: _VersionResult, cancel_event: threading.Event | None = None,
+) -> _VersionResult:
+    """Serialize accepted GUI and compatibility callers, with no network under the lock."""
+    host = result.host
+    with _VERSION_CACHE_LOCK:
+        _check_cancel(cancel_event)
+        path = runtime_state_path("versions.json")
+        temporary = path.with_name(f".{path.name}.{get_ident()}.tmp")
+        try:
+            versions = _load_version_cache(path, writing=True)
+            current = versions.get(host.value)
+            stale = result.sequence <= _published.get(host, 0)
+            if current is not None and (current > result.version or (stale and current != result.version)):
+                return replace(result, version=current, source="cache",
+                               diagnostic="A newer cache publication took precedence.")
+            if not result.confirmed or stale:
+                return result
+            if current != result.version:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                versions[host.value] = result.version
+                temporary.write_text(json.dumps(versions, indent=2), encoding="utf-8")
+                _check_cancel(cancel_event)
+                temporary.replace(path)
+            _published[host] = result.sequence
+        except OSError as exc:
+            return replace(result, diagnostic=f"Version cache update failed ({type(exc).__name__}).")
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return result
 
 
 def get_latest_version(
@@ -189,76 +326,13 @@ def get_latest_version(
         else:
             print(msg)
 
-    if cancel_event is not None and cancel_event.is_set():
-        raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
+    _check_cancel(cancel_event)
     _log("info", "Detecting the latest TruthVersion from the CDN...")
-    default_version = 10068510
-    path = runtime_state_path("versions.json")
-    with _VERSION_CACHE_LOCK:
-        versions = _load_version_cache(path)
-    cached_version = versions.get(host.value)
-    if cached_version is not None:
-        default_version = cached_version
-
-    # Only persist a value if it came from an authoritative fallback endpoint,
-    # a previously verified cache entry, or a successful CDN manifest probe.
-    cache_verified = cached_version is not None
-    version: int | None = None
-    try:
-        fallback_ver = find_version_fallback(host, cancel_event=cancel_event)
-        if fallback_ver >= default_version:
-            default_version = fallback_ver
-            cache_verified = True
-        version = fallback_ver
-    except VersionDetectionCancelled:
-        raise
-    except Exception:
-        pass
-
-    try:
-        probed = find_version(host, default_version, cancel_event=cancel_event)
-        if version is None or probed >= version:
-            version = probed
-        if probed > default_version:
-            cache_verified = True
-    except VersionDetectionCancelled:
-        raise
-    except Exception as exc:
-        if version is None:
-            if cached_version is not None:
-                _log(
-                    "warn",
-                    f"Unable to contact version server ({exc}). Using cached version: {cached_version}",
-                )
-                return cached_version
-            _log("warn", f"Version probe failed ({exc}); trying fallback endpoint...")
-            version = find_version_fallback(host, cancel_event=cancel_event)
-
-    assert version is not None
-    if cancel_event is not None and cancel_event.is_set():
-        raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
-    if not cache_verified:
-        _log(
-            "warn",
-            f"Unable to verify a newer TruthVersion for {host.value}; using built-in default {version} without caching it.",
-        )
-        return version
-    # Merge under the lock so concurrent host probes do not discard each
-    # other's cache entries, and replace atomically so interruption cannot
-    # leave a partially written versions.json.
-    with _VERSION_CACHE_LOCK:
-        if cancel_event is not None and cancel_event.is_set():
-            raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
-        versions = _load_version_cache(path)
-        versions[host.value] = version
-        temporary = path.with_name(f".{path.name}.{get_ident()}.tmp")
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(json.dumps(versions, indent=2), encoding="utf-8")
-            temporary.replace(path)
-        except OSError:
-            pass
-        finally:
-            temporary.unlink(missing_ok=True)
-    _log("success", f"Active TruthVersion: {version}")
-    return version
+    result = _publish_version(_discover_version(host, cancel_event=cancel_event), cancel_event)
+    if result.diagnostic:
+        _log("warn", result.diagnostic)
+    if result.confirmed:
+        _log("success", f"Active TruthVersion: {result.version}")
+    else:
+        _log("warn", f"Unable to confirm live TruthVersion. Using {result.source}: {result.version}")
+    return result.version

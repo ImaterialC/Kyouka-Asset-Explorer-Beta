@@ -2666,7 +2666,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         app.preset_tree.selection_remove("1")
         app._on_preset_selected(object())
         self.assertEqual(app.preset_tree.selection(), ("1",))
-        app._handle_ui_event("version", 101)
+        app._set_detected_truth_version(101)
         self.assertTrue(app._queue_summary().truth_version_mismatch)
         self.assertEqual([control.state for control in controls], ["disabled"] * len(controls))
         app.btn_cancel = FakeGridWidget("cancel")
@@ -2707,6 +2707,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         app._queued_download_items = []
         app._append_log = Mock()
         app.version_var = tk.StringVar(value="10071800")
+        app._startup_truth_version = 10071800
         app.stage_var = tk.StringVar()
         app.notebook = ttk.Notebook(root)
         app.notebook.pack(fill="both", expand=True)
@@ -2761,7 +2762,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         panel.cdb_export_nonstory_var.set(True)
         panel.sync_cdb_option_states()
         app._set_busy(True)
-        app._handle_ui_event("version", 10071801)
+        app._set_detected_truth_version(10071801)
         root.update()
         for control in (panel.cdb_output_sqlite_entry, panel.cdb_export_format_combo,
                         panel.cdb_export_dir_browse_btn, panel.btn_cdb_local_run):
