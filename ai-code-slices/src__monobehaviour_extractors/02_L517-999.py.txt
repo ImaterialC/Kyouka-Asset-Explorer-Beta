@@ -1,0 +1,483 @@
+def _write_json_atomic(target_path: Path, payload: dict[str, Any]) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(
+        f".{target_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    )
+    try:
+        with tmp_path.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, target_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _is_uiatlas_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _UIATLAS_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(
+        settings.enable_convert and (settings.convert_images or settings.convert_text)
+    )
+
+
+def _is_subtitle_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _SUBTITLE_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(
+        settings.enable_convert and (settings.convert_storydata or settings.convert_text)
+    )
+
+
+def _is_consttext_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _CONSTTEXT_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(settings.enable_convert and settings.convert_text)
+
+
+def _is_uitext_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _UITEXT_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(settings.enable_convert and settings.convert_text)
+
+
+def classify_ui_text_component(
+    script_name: str,
+    script_namespace: str = "",
+) -> str | None:
+    """Return canonical UI text component name or None for non-UI/unknown scripts."""
+    name = str(script_name or "").strip()
+    ns = str(script_namespace or "").strip()
+    if not name:
+        return None
+    if ns == "UnityEngine.UI" and name in _UI_TEXT_UNITY_UI_NAMES:
+        return f"UnityEngine.UI.{name}"
+    if name in _UI_TEXT_TMPRO_NAMES and ns in {"", "TMPro"}:
+        return name
+    if name in _UI_TEXT_NGUI_NAMES and ns in {"", "Elements", "NGUI"}:
+        return name
+    return None
+
+
+def extract_ui_component_texts(
+    component_type: str,
+    tree: Mapping[str, Any],
+    *,
+    max_text_length: int = MAX_UITEXT_TEXT_LENGTH,
+) -> UiComponentTextResult:
+    """Pure read-only extraction of text fields from an explicitly supported UI component."""
+    text_limit = max(1, int(max_text_length))
+    extracted: list[tuple[str, str]] = []
+    oversized = 0
+    reasons: set[str] = set()
+
+    def _record(field_path: str, raw_val: Any) -> bool:
+        nonlocal oversized
+        if not isinstance(raw_val, str) or not raw_val:
+            return True
+        if len(raw_val) > text_limit:
+            oversized += 1
+            reasons.add("max_uitext_length")
+            return True
+        if len(extracted) >= MAX_UITEXT_RECORDS:
+            reasons.add("max_uitext_records")
+            return False
+        extracted.append((field_path, raw_val))
+        return True
+
+    if component_type == "UnityEngine.UI.Dropdown":
+        options_root = tree.get("m_Options")
+        option_list: Any = None
+        prefix = "m_Options.m_Options"
+        if isinstance(options_root, Mapping):
+            option_list = options_root.get("m_Options")
+            if option_list is None:
+                option_list = options_root.get("options")
+                prefix = "m_Options.options"
+        elif isinstance(options_root, Sequence) and not isinstance(
+            options_root, (str, bytes, bytearray, memoryview)
+        ):
+            option_list = options_root
+            prefix = "m_Options"
+        if isinstance(option_list, Sequence) and not isinstance(
+            option_list, (str, bytes, bytearray, memoryview)
+        ):
+            for idx, item in enumerate(option_list):
+                if len(extracted) >= MAX_UITEXT_RECORDS:
+                    reasons.add("max_uitext_records")
+                    break
+                if not isinstance(item, Mapping):
+                    continue
+                if "m_Text" in item:
+                    if not _record(f"{prefix}[{idx}].m_Text", item.get("m_Text")):
+                        break
+                elif "text" in item:
+                    if not _record(f"{prefix}[{idx}].text", item.get("text")):
+                        break
+    else:
+        for field_name in _UI_TEXT_FIELD_CANDIDATES.get(component_type, ()):
+            if field_name in tree:
+                if not _record(field_name, tree.get(field_name)):
+                    break
+
+    return UiComponentTextResult(
+        fields=tuple(extracted),
+        oversized_text_count=oversized,
+        truncated=bool(reasons),
+        truncation_reasons=tuple(sorted(reasons)),
+    )
+
+
+def _sf_pptr_key(pptr: Any, sf_name: str) -> tuple[str, int] | None:
+    """Resolve a same-SerializedFile PPtr strictly within ``sf_name``."""
+    if pptr is None:
+        return None
+    file_id = _safe_int(
+        _mapping_or_attr(pptr, "m_FileID", _mapping_or_attr(pptr, "file_id", 0)),
+        -1,
+    )
+    path_id = _safe_int(
+        _mapping_or_attr(pptr, "m_PathID", _mapping_or_attr(pptr, "path_id", 0)),
+        0,
+    )
+    if file_id != 0 or path_id == 0:
+        return None
+    return (sf_name, path_id)
+
+
+def _sanitize_hierarchy_segment(name: str, path_id: int) -> str:
+    cleaned = str(name or "").replace("/", "_").replace("\x00", "").strip()
+    return cleaned or f"GameObject_{path_id}"
+
+
+class UnityHierarchyResolver:
+    """Lazy, cycle-safe, SerializedFile-scoped GameObject/Transform hierarchy resolver."""
+
+    def __init__(self, objects: Sequence[Any] | None = None) -> None:
+        self._gameobjects: dict[tuple[str, int], Any] = {}
+        self._transforms: dict[tuple[str, int], Any] = {}
+        self._go_cache: dict[tuple[str, int], _GameObjectHierarchyNode | None] = {}
+        self._tf_cache: dict[tuple[str, int], _TransformHierarchyNode | None] = {}
+        self._tf_by_go: dict[tuple[str, int], tuple[str, int]] = {}
+        self._tf_index_built = False
+        if objects is not None:
+            for obj in objects:
+                self.register_object(obj)
+
+    def register_object(self, obj: Any) -> None:
+        obj_type = str(getattr(getattr(obj, "type", None), "name", "") or "")
+        if obj_type not in {"GameObject", "Transform", "RectTransform"}:
+            return
+        sf_name = _object_sf_name(obj)
+        path_id = _object_path_id(obj)
+        if not path_id:
+            return
+        key = (sf_name, path_id)
+        if obj_type == "GameObject":
+            self._gameobjects[key] = obj
+        else:
+            self._transforms[key] = obj
+
+    def clear(self) -> None:
+        """Release cached UnityPy object references and index maps."""
+        self._gameobjects.clear()
+        self._transforms.clear()
+        self._go_cache.clear()
+        self._tf_cache.clear()
+        self._tf_by_go.clear()
+        self._tf_index_built = False
+
+    def _read_transform(self, tf_key: tuple[str, int]) -> _TransformHierarchyNode | None:
+        if tf_key in self._tf_cache:
+            return self._tf_cache[tf_key]
+        tf_obj = self._transforms.get(tf_key)
+        if tf_obj is None:
+            self._tf_cache[tf_key] = None
+            return None
+        sf_name = tf_key[0]
+        go_key: tuple[str, int] | None = None
+        father_key: tuple[str, int] | None = None
+        try:
+            data = tf_obj.read()
+            go_key = _sf_pptr_key(_mapping_or_attr(data, "m_GameObject", None), sf_name)
+            father_key = _sf_pptr_key(_mapping_or_attr(data, "m_Father", None), sf_name)
+        except Exception:
+            self._tf_cache[tf_key] = None
+            return None
+        node = _TransformHierarchyNode(gameobject_key=go_key, father_key=father_key)
+        self._tf_cache[tf_key] = node
+        if go_key is not None and go_key not in self._tf_by_go:
+            self._tf_by_go[go_key] = tf_key
+        return node
+
+    def _ensure_transform_index(self) -> None:
+        if self._tf_index_built:
+            return
+        self._tf_index_built = True
+        for tf_key in self._transforms:
+            self._read_transform(tf_key)
+
+    def _read_gameobject(self, go_key: tuple[str, int]) -> _GameObjectHierarchyNode | None:
+        if go_key in self._go_cache:
+            return self._go_cache[go_key]
+        go_obj = self._gameobjects.get(go_key)
+        if go_obj is None:
+            self._go_cache[go_key] = None
+            return None
+        sf_name = go_key[0]
+        container = _object_container(go_obj)
+        name = ""
+        tf_key: tuple[str, int] | None = None
+        try:
+            data = go_obj.read()
+            name = _bounded_str(_mapping_or_attr(data, "m_Name", ""), MAX_ATLAS_STRING_LENGTH).strip()
+            tf_pptr = _mapping_or_attr(data, "m_Transform", None)
+            if tf_pptr is not None:
+                candidate = _sf_pptr_key(tf_pptr, sf_name)
+                if candidate is not None and candidate in self._transforms:
+                    tf_key = candidate
+            if tf_key is None:
+                comps = _mapping_or_attr(data, "m_Component", None)
+                if isinstance(comps, Sequence) and not isinstance(comps, (str, bytes, bytearray, memoryview)):
+                    for entry in comps:
+                        comp_pptr = None
+                        if isinstance(entry, Sequence) and len(entry) == 2:
+                            comp_pptr = entry[1]
+                        elif isinstance(entry, Mapping):
+                            comp_pptr = entry.get("component")
+                        else:
+                            comp_pptr = getattr(entry, "component", entry)
+                        candidate = _sf_pptr_key(comp_pptr, sf_name)
+                        if candidate is not None and candidate in self._transforms:
+                            tf_key = candidate
+                            break
+        except Exception:
+            pass
+        if tf_key is None:
+            self._ensure_transform_index()
+            tf_key = self._tf_by_go.get(go_key)
+        node = _GameObjectHierarchyNode(name=name, container=container, transform_key=tf_key)
+        self._go_cache[go_key] = node
+        return node
+
+    def resolve_component_hierarchy(
+        self,
+        sf_name: str,
+        component_data: Any,
+        *,
+        max_depth: int = MAX_UITEXT_HIERARCHY_DEPTH,
+    ) -> HierarchyResolution:
+        go_pptr = _mapping_or_attr(component_data, "m_GameObject", None)
+        go_key = _sf_pptr_key(go_pptr, sf_name)
+        if go_key is None:
+            return HierarchyResolution(
+                path="",
+                root_name="",
+                root_key=None,
+                gameobject_path_id=None,
+                container=None,
+                cycle_detected=False,
+                depth_truncated=False,
+            )
+
+        depth_cap = max(1, int(max_depth))
+        visited_go: set[tuple[str, int]] = set()
+        visited_tf: set[tuple[str, int]] = set()
+        segments: list[str] = []
+        current_go: tuple[str, int] | None = go_key
+        root_key: tuple[str, int] = go_key
+        root_container: str | None = None
+        cycle_detected = False
+        depth_truncated = False
+
+        while current_go is not None:
+            if current_go in visited_go:
+                cycle_detected = True
+                break
+            visited_go.add(current_go)
+            go_node = self._read_gameobject(current_go)
+            if go_node is None:
+                if not segments:
+                    segments.append(f"GameObject_{current_go[1]}")
+                    root_key = current_go
+                break
+            if len(segments) >= depth_cap:
+                depth_truncated = True
+                break
+            root_key = current_go
+            if go_node.container:
+                root_container = go_node.container
+            segments.append(_sanitize_hierarchy_segment(go_node.name, current_go[1]))
+
+            tf_key = go_node.transform_key
+            if tf_key is None:
+                break
+            if tf_key in visited_tf:
+                cycle_detected = True
+                break
+            visited_tf.add(tf_key)
+            tf_node = self._read_transform(tf_key)
+            if tf_node is None or tf_node.father_key is None:
+                break
+            father_tf_key = tf_node.father_key
+            if father_tf_key in visited_tf:
+                cycle_detected = True
+                break
+            father_tf_node = self._read_transform(father_tf_key)
+            if father_tf_node is None or father_tf_node.gameobject_key is None:
+                break
+            if father_tf_node.gameobject_key in visited_go:
+                cycle_detected = True
+                break
+            current_go = father_tf_node.gameobject_key
+
+        segments.reverse()
+        full_path = "/".join(segments)
+        root_name = segments[0] if segments else ""
+        return HierarchyResolution(
+            path=full_path,
+            root_name=root_name,
+            root_key=root_key,
+            gameobject_path_id=go_key[1],
+            container=root_container,
+            cycle_detected=cycle_detected,
+            depth_truncated=depth_truncated,
+        )
+
+
+def _matches_consttext_data_array(data_array: Any) -> bool:
+    if not isinstance(data_array, Sequence) or isinstance(
+        data_array, (str, bytes, bytearray, memoryview)
+    ):
+        return False
+    if not data_array:
+        return True
+    for item in data_array:
+        if isinstance(item, Mapping) and "TextId" in item and "TextString" in item:
+            return True
+    return False
+
+
+def extract_consttext_records(
+    tree: Mapping[str, Any],
+    *,
+    max_records: int = MAX_CONSTTEXT_RECORDS,
+    max_text_length: int = MAX_CONSTTEXT_TEXT_LENGTH,
+) -> ConstTextExtractionResult:
+    """Pure read-only extraction of Elements.ConstTextScriptableObject.dataArray.
+
+    Performs no file I/O, logging, or cleanup-veto side effects. Preserves exact
+    row order and TextId, counts malformed/missing/duplicate rows, and reports
+    truncation explicitly without silently slicing overlong strings.
+    """
+    data_array = tree.get("dataArray")
+    if not isinstance(data_array, Sequence) or isinstance(
+        data_array, (str, bytes, bytearray, memoryview)
+    ):
+        return ConstTextExtractionResult(
+            records=(),
+            record_count=0,
+            japanese_record_count=0,
+            invalid_row_count=0,
+            missing_field_row_count=0,
+            duplicate_text_id_count=0,
+            oversized_text_count=0,
+            truncated=False,
+            truncation_reasons=(),
+            valid_shape=False,
+        )
+
+    record_limit = max(1, int(max_records))
+    text_limit = max(1, int(max_text_length))
+    records: list[dict[str, Any]] = []
+    seen_text_ids: set[int] = set()
+    japanese_count = 0
+    invalid_row_count = 0
+    missing_field_row_count = 0
+    duplicate_text_id_count = 0
+    oversized_text_count = 0
+    reasons: set[str] = set()
+    saw_valid_mapping = len(data_array) == 0
+
+    for idx, item in enumerate(data_array):
+        if len(records) >= record_limit:
+            reasons.add("max_records")
+            break
+        if not isinstance(item, Mapping):
+            invalid_row_count += 1
+            continue
+        if "TextId" not in item or "TextString" not in item:
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+        raw_id = item.get("TextId")
+        raw_text = item.get("TextString")
+        if isinstance(raw_id, bool) or raw_id is None:
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+        try:
+            text_id = int(raw_id)
+        except (TypeError, ValueError, OverflowError):
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+        if raw_text is None or not isinstance(raw_text, str):
+            invalid_row_count += 1
+            missing_field_row_count += 1
+            continue
+
+        saw_valid_mapping = True
+        if text_id in seen_text_ids:
+            duplicate_text_id_count += 1
+        else:
+            seen_text_ids.add(text_id)
+
+        if len(raw_text) > text_limit:
+            oversized_text_count += 1
+            reasons.add("max_text_length")
+            continue
+
+        if contains_japanese_text(raw_text):
+            japanese_count += 1
+
+        records.append(
+            {
+                "index": idx,
+                "text_id": text_id,
+                "text": raw_text,
+            }
+        )
+
+    return ConstTextExtractionResult(
+        records=tuple(records),
+        record_count=len(records),
+        japanese_record_count=japanese_count,
+        invalid_row_count=invalid_row_count,
+        missing_field_row_count=missing_field_row_count,
+        duplicate_text_id_count=duplicate_text_id_count,
+        oversized_text_count=oversized_text_count,
+        truncated=bool(reasons),
+        truncation_reasons=tuple(sorted(reasons)),
+        valid_shape=saw_valid_mapping,
+    )
+
+

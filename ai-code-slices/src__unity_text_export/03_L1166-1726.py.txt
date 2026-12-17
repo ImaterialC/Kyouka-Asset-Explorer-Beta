@@ -1,0 +1,561 @@
+                                    bundle_status = "partial"
+                                continue
+                            if sniffed == TextAssetPayloadKind.JSON and decoded_text:
+                                try:
+                                    json.loads(decoded_text)
+                                except (json.JSONDecodeError, UnicodeError, ValueError):
+                                    bundle_status = "partial"
+                            ta_res = extract_text_asset_fields_detailed(
+                                decoded_text,
+                                bounds=CORPUS_EXTRACTION_BOUNDS,
+                                include_non_japanese=include_non_japanese,
+                            )
+                            if ta_res.truncated:
+                                truncated_objects += 1
+                                truncation_reasons_set.update(ta_res.truncation_reasons)
+                                bundle_status = "partial"
+                            for field in ta_res.fields:
+                                occ = _next_occurrence(sf_key, path_id, field.field_path)
+                                emitted = _emit_row(
+                                    bundle_rel_path=bundle_rel_path,
+                                    serialized_file_key=sf_key,
+                                    path_id=path_id,
+                                    source_table="unity_text_asset",
+                                    category_key="text_asset",
+                                    record_key=f"{bundle_rel_path}::{object_name or path_id}",
+                                    record_title=object_name or bundle_path.name,
+                                    full_field_path=field.field_path,
+                                    occurrence_index=occ,
+                                    source_text=field.source_text,
+                                    context={
+                                        "bundle_rel_path": bundle_rel_path,
+                                        "serialized_file": sf_key,
+                                        "path_id": path_id,
+                                        "object_name": object_name,
+                                        "container": container,
+                                        "payload_kind": sniffed.value,
+                                    },
+                                )
+                                if not emitted:
+                                    bundle_status = "partial"
+                                    break
+                                bundle_entries += 1
+                        continue
+
+                    # MonoBehaviour / ScriptableObject
+                    script_name = ""
+                    script_namespace = ""
+                    script_assembly = ""
+                    if object_type == "MonoBehaviour":
+                        script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
+
+                    if not has_game_specific_typetree(
+                        obj,
+                        env,
+                        script_name=script_name,
+                        script_namespace=script_namespace,
+                        script_assembly=script_assembly,
+                    ):
+                        unparsed_monobehaviour_count += 1
+                        bundle_status = "partial"
+                        full_class = (
+                            f"{script_namespace}.{script_name}"
+                            if script_namespace and script_name
+                            else (script_name or "(unknown)")
+                        )
+                        cls_key = (
+                            f"{script_assembly}::{full_class}"
+                            if script_assembly
+                            else full_class
+                        )[:200]
+                        if cls_key in unparsed_monobehaviour_classes:
+                            unparsed_monobehaviour_classes[cls_key] += 1
+                        elif len(unparsed_monobehaviour_classes) < _MAX_UNPARSED_CLASS_KEYS:
+                            unparsed_monobehaviour_classes[cls_key] = 1
+                        continue
+
+                    try:
+                        tree = read_monobehaviour_typetree_checked(
+                            obj,
+                            env,
+                            base_data=data,
+                            script_name=script_name,
+                            script_namespace=script_namespace,
+                            script_assembly=script_assembly,
+                        )
+                    except Exception as exc:
+                        bundle_status = "partial"
+                        if not bundle_error:
+                            bundle_error = f"TypeTree path_id={path_id} {type(exc).__name__}: {exc}"[:300]
+                        continue
+
+                    if not object_name and isinstance(tree, Mapping):
+                        object_name = str(tree.get("m_Name", "") or "")
+
+                    # Structured Elements.ConstTextScriptableObject
+                    if (
+                        script_namespace == "Elements"
+                        and script_name == "ConstTextScriptableObject"
+                        and isinstance(tree, Mapping)
+                    ):
+                        ct_res = extract_consttext_records(
+                            tree,
+                            max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                        )
+                        if ct_res.valid_shape:
+                            if ct_res.truncated or ct_res.invalid_row_count > 0:
+                                bundle_status = "partial"
+                                if ct_res.truncated:
+                                    truncated_objects += 1
+                                    truncation_reasons_set.update(ct_res.truncation_reasons)
+                            seen_ct_ids: dict[int, int] = {}
+                            for rec in ct_res.records:
+                                text_val = str(rec["text"])
+                                if not include_non_japanese and not contains_japanese_text(text_val):
+                                    continue
+                                if include_non_japanese and not text_val:
+                                    continue
+                                tid = int(rec["text_id"])
+                                tid_occ = seen_ct_ids.get(tid, 0) + 1
+                                seen_ct_ids[tid] = tid_occ
+                                rec_key = (
+                                    f"text_id={tid}"
+                                    if tid_occ == 1
+                                    else f"text_id={tid}#occ{tid_occ}"
+                                )
+                                fpath = f"dataArray[{rec['index']}].TextString"
+                                occ = _next_occurrence(sf_key, path_id, fpath)
+                                emitted = _emit_row(
+                                    bundle_rel_path=bundle_rel_path,
+                                    serialized_file_key=sf_key,
+                                    path_id=path_id,
+                                    source_table="unity_consttext",
+                                    category_key="consttext",
+                                    record_key=rec_key,
+                                    record_title=object_name or "ConstText",
+                                    full_field_path=fpath,
+                                    occurrence_index=occ,
+                                    source_text=text_val,
+                                    context={
+                                        "bundle_rel_path": bundle_rel_path,
+                                        "serialized_file": sf_key,
+                                        "path_id": path_id,
+                                        "object_name": object_name,
+                                        "text_id": tid,
+                                        "array_index": rec["index"],
+                                    },
+                                )
+                                if not emitted:
+                                    bundle_status = "partial"
+                                    break
+                                bundle_entries += 1
+                            continue
+
+                    # Structured Elements.SubtitleData
+                    if (
+                        script_name == "SubtitleData"
+                        and isinstance(tree, Mapping)
+                        and (script_namespace == "Elements" or "recordList" in tree)
+                    ):
+                        sub_res = extract_subtitle_records(
+                            tree,
+                            max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                        )
+                        if sub_res.skipped_bounds:
+                            truncated_objects += 1
+                            truncation_reasons_set.add("max_subtitle_records")
+                            bundle_status = "partial"
+                            continue
+                        if sub_res.status != "invalid":
+                            if sub_res.truncated or sub_res.invalid_row_count > 0:
+                                bundle_status = "partial"
+                                if sub_res.truncated:
+                                    truncated_objects += 1
+                                    truncation_reasons_set.add("max_subtitle_text_length")
+                            for rec in sub_res.records:
+                                text_val = str(rec["text"])
+                                if not include_non_japanese and not contains_japanese_text(text_val):
+                                    continue
+                                if include_non_japanese and not text_val:
+                                    continue
+                                fpath = f"recordList[{rec['index']}].text"
+                                occ = _next_occurrence(sf_key, path_id, fpath)
+                                emitted = _emit_row(
+                                    bundle_rel_path=bundle_rel_path,
+                                    serialized_file_key=sf_key,
+                                    path_id=path_id,
+                                    source_table="unity_subtitle",
+                                    category_key="subtitle",
+                                    record_key=f"{bundle_rel_path}::{object_name or path_id}[{rec['index']}]",
+                                    record_title=object_name or bundle_path.name,
+                                    full_field_path=fpath,
+                                    occurrence_index=occ,
+                                    source_text=text_val,
+                                    context={
+                                        "bundle_rel_path": bundle_rel_path,
+                                        "serialized_file": sf_key,
+                                        "path_id": path_id,
+                                        "object_name": object_name,
+                                        "record_index": rec["index"],
+                                        "startTime": rec["startTime"],
+                                        "endTime": rec["endTime"],
+                                    },
+                                )
+                                if not emitted:
+                                    bundle_status = "partial"
+                                    break
+                                bundle_entries += 1
+                            continue
+
+                    # Structured supported UI text components (UILabel, CustomUILabel, TMP, UnityEngine.UI.*)
+                    uitext_component_type = (
+                        classify_ui_text_component(script_name, script_namespace)
+                        if object_type == "MonoBehaviour" and isinstance(tree, Mapping)
+                        else None
+                    )
+                    if uitext_component_type is not None:
+                        ui_res = extract_ui_component_texts(
+                            uitext_component_type,
+                            tree,
+                            max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                        )
+                        hierarchy = hierarchy_resolver.resolve_component_hierarchy(
+                            sf_key, data
+                        )
+                        if ui_res.truncated or hierarchy.cycle_detected or hierarchy.depth_truncated:
+                            bundle_status = "partial"
+                            if ui_res.truncated:
+                                truncated_objects += 1
+                                if ui_res.truncation_reasons:
+                                    truncation_reasons_set.update(ui_res.truncation_reasons)
+                                else:
+                                    truncation_reasons_set.add("max_uitext_length")
+                            if hierarchy.cycle_detected or hierarchy.depth_truncated:
+                                truncation_reasons_set.add("uitext_hierarchy_bounded")
+                        for fpath, text_val in ui_res.fields:
+                            if not include_non_japanese and not contains_japanese_text(text_val):
+                                continue
+                            if include_non_japanese and not text_val:
+                                continue
+                            full_field_path = (
+                                f"{hierarchy.path}::{fpath}"
+                                if hierarchy.path
+                                else fpath
+                            )
+                            occ = _next_occurrence(sf_key, path_id, full_field_path)
+                            emitted = _emit_row(
+                                bundle_rel_path=bundle_rel_path,
+                                serialized_file_key=sf_key,
+                                path_id=path_id,
+                                source_table="unity_uitext",
+                                category_key="uitext",
+                                record_key=f"{bundle_rel_path}::{hierarchy.path or object_name or path_id}",
+                                record_title=hierarchy.path or object_name or uitext_component_type,
+                                full_field_path=full_field_path,
+                                occurrence_index=occ,
+                                source_text=text_val,
+                                context={
+                                    "bundle_rel_path": bundle_rel_path,
+                                    "serialized_file": sf_key,
+                                    "path_id": path_id,
+                                    "object_name": object_name,
+                                    "hierarchy_path": hierarchy.path,
+                                    "hierarchy_truncated": hierarchy.depth_truncated,
+                                    "hierarchy_cycle": hierarchy.cycle_detected,
+                                    "component_type": uitext_component_type,
+                                    "script_name": script_name,
+                                    "script_namespace": script_namespace,
+                                    "script_assembly": script_assembly,
+                                    "field_path": fpath,
+                                },
+                            )
+                            if not emitted:
+                                bundle_status = "partial"
+                                break
+                            bundle_entries += 1
+                        continue
+
+                    # Generic readable MonoBehaviour / ScriptableObject
+                    mb_res = extract_japanese_text_fields_detailed(
+                        tree,
+                        bounds=CORPUS_EXTRACTION_BOUNDS,
+                        include_non_japanese=include_non_japanese,
+                    )
+                    if mb_res.truncated:
+                        truncated_objects += 1
+                        truncation_reasons_set.update(mb_res.truncation_reasons)
+                        bundle_status = "partial"
+                    for field in mb_res.fields:
+                        occ = _next_occurrence(sf_key, path_id, field.field_path)
+                        emitted = _emit_row(
+                            bundle_rel_path=bundle_rel_path,
+                            serialized_file_key=sf_key,
+                            path_id=path_id,
+                            source_table="unity_monobehaviour",
+                            category_key="monobehaviour",
+                            record_key=f"{bundle_rel_path}::{object_name or path_id}",
+                            record_title=object_name or script_name or bundle_path.name,
+                            full_field_path=field.field_path,
+                            occurrence_index=occ,
+                            source_text=field.source_text,
+                            context={
+                                "bundle_rel_path": bundle_rel_path,
+                                "serialized_file": sf_key,
+                                "path_id": path_id,
+                                "object_name": object_name,
+                                "script_name": script_name,
+                                "script_namespace": script_namespace,
+                                "script_assembly": script_assembly,
+                            },
+                        )
+                        if not emitted:
+                            bundle_status = "partial"
+                            break
+                        bundle_entries += 1
+
+            except _ExportWriterError:
+                raise
+            except BundleInspectionLimitError as exc:
+                bundle_status = "partial"
+                bundle_error = str(exc)[:300]
+            except Exception as exc:
+                bundle_status = "failed"
+                bundle_error = f"{type(exc).__name__}: {exc}"[:300]
+            finally:
+                bundle_object_list.clear()
+                if hierarchy_resolver is not None:
+                    hierarchy_resolver.clear()
+                    hierarchy_resolver = None
+                raw_obj = None
+                obj = None
+                data = None
+                raw_payload = None
+                tree = None
+                if env is not None:
+                    del env
+                gc.collect()
+
+            if bundle_status == "failed":
+                failed_bundles += 1
+            else:
+                processed_bundles += 1
+                if bundle_status == "partial":
+                    partial_bundles += 1
+
+            bundle_reports.append(
+                {
+                    "relative_path": bundle_rel_path,
+                    "size": bundle_size,
+                    "md5": bundle_md5,
+                    "sha256": bundle_sha256,
+                    "object_count": bundle_objects,
+                    "extracted_entries": bundle_entries,
+                    "status": bundle_status,
+                    **({"error": bundle_error} if bundle_error else {}),
+                }
+            )
+
+        if processed_bundles == 0 and failed_bundles > 0:
+            writers.abort()
+            return _base_failed_report(
+                "All discovered Unity bundle(s) failed to load or inspect.",
+                skipped=skipped_count,
+                reasons=skipped_reasons,
+                discovered=len(bundles),
+                failed=failed_bundles,
+                warnings=run_warnings,
+                bundle_list=bundle_reports,
+            )
+
+        staged_data_pairs = writers.finalize_staged()
+    except Exception as exc:
+        writers.abort()
+        return _base_failed_report(
+            f"Unexpected error during Unity text export: {type(exc).__name__}: {exc}",
+            skipped=skipped_count,
+            reasons=skipped_reasons,
+            discovered=len(bundles),
+            failed=failed_bundles,
+            warnings=run_warnings,
+            bundle_list=bundle_reports,
+        )
+
+    # Determine honest overall outcome and exit code.
+    if (
+        failed_bundles > 0
+        or partial_bundles > 0
+        or truncated_objects > 0
+        or text_decode_failures > 0
+        or story_parse_failures > 0
+        or story_decode_warnings > 0
+        or unparsed_monobehaviour_count > 0
+        or provider_degraded
+        or run_limit_hit
+        or discovery_limit_hit
+    ):
+        outcome = "partial"
+        exit_code = 2
+    else:
+        outcome = "complete"
+        exit_code = 0
+
+    read_limits = ReadLimits(max_output_bytes=active_limits.max_staged_output_bytes)
+
+    # Build coverage report, populate data output hashes, and sanitize BEFORE writing JSON.
+    coverage_report: dict[str, Any] = {
+        "schema_version": UNITY_EXPORT_SCHEMA_VERSION,
+        "inspected_at_utc": inspected_at,
+        "application_version": __version__,
+        "outcome": outcome,
+        "exit_code": exit_code,
+        "input_path": str(src_path.resolve()),
+        "export_dir": str(out_dir.resolve()),
+        "export_format": str(export_format),
+        "include_non_japanese": bool(include_non_japanese),
+        "overwrite": bool(overwrite),
+        "typetree_provider_mode": provider.mode,
+        "typetree_provider_status": provider.status,
+        "typetree_fingerprint": provider.typetree_fingerprint,
+        "discovered_unity_files": len(bundles),
+        "processed_bundles": processed_bundles,
+        "partial_bundles": partial_bundles,
+        "failed_bundles": failed_bundles,
+        "skipped_non_unity_files": skipped_count,
+        "skipped_non_unity_reasons": dict(sorted(skipped_reasons.items())),
+        "total_rows": total_rows,
+        "total_text_bytes": total_text_bytes,
+        "unique_jp_strings": len(unique_digests),
+        "unique_jp_strings_at_least": unique_digests_capped,
+        "category_counts": category_counts,
+        "payload_kind_counts": dict(sorted(payload_kind_counts.items())),
+        "truncated_objects": truncated_objects,
+        "truncation_reasons": sorted(truncation_reasons_set),
+        "text_decode_failures": text_decode_failures,
+        "story_parse_failures": story_parse_failures,
+        "story_decode_warnings": story_decode_warnings,
+        "unparsed_monobehaviour_count": unparsed_monobehaviour_count,
+        "unparsed_monobehaviour_classes": dict(
+            sorted(unparsed_monobehaviour_classes.items())
+        ),
+        "run_limit_warnings": list(run_warnings),
+        "outputs": {},
+        "bundles": bundle_reports,
+    }
+
+    staged_all: list[tuple[str, Path, Path]] = list(staged_data_pairs)
+    try:
+        for label, staged_path, dest_path in staged_data_pairs:
+            sz, sha = _hash_staged_file(staged_path, read_limits)
+            coverage_report["outputs"][label] = {
+                "path": str(dest_path.resolve()),
+                "bytes": sz,
+                "sha256": sha,
+            }
+
+        sanitized_coverage = _sanitize_no_jp(coverage_report)
+        coverage_bytes = (
+            json.dumps(sanitized_coverage, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        ).encode("utf-8")
+        coverage_stage = _create_stage_file(coverage_target)
+        with coverage_stage.open("wb") as handle:
+            handle.write(coverage_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        staged_all.append(("coverage_json", coverage_stage, coverage_target))
+
+        if report_target is not None:
+            report_stage = _create_stage_file(report_target)
+            with report_stage.open("wb") as handle:
+                handle.write(coverage_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
+            staged_all.append(("report_json", report_stage, report_target))
+
+        promoted_outputs, cleanup_warnings = _promote_staged_outputs(
+            staged_all,
+            overwrite=overwrite,
+            read_limits=read_limits,
+        )
+        sanitized_coverage["outputs"] = _sanitize_no_jp(promoted_outputs)
+        if cleanup_warnings:
+            sanitized_coverage["cleanup_warnings"] = _sanitize_no_jp(cleanup_warnings)
+    except _PromotionRollbackError as exc:
+        for _label, staged_path, _dest_path in staged_all:
+            staged_path.unlink(missing_ok=True)
+        rb_detail = "; ".join(exc.rollback_errors)
+        return _base_failed_report(
+            f"Atomic output promotion failed (rollback incomplete: {rb_detail}): {exc.cause}",
+            skipped=skipped_count,
+            reasons=skipped_reasons,
+            discovered=len(bundles),
+            failed=failed_bundles,
+            warnings=run_warnings,
+            bundle_list=bundle_reports,
+        )
+    except Exception as exc:
+        for _label, staged_path, _dest_path in staged_all:
+            staged_path.unlink(missing_ok=True)
+        return _base_failed_report(
+            f"Atomic output promotion failed (rolled back): {exc}",
+            skipped=skipped_count,
+            reasons=skipped_reasons,
+            discovered=len(bundles),
+            failed=failed_bundles,
+            warnings=run_warnings,
+            bundle_list=bundle_reports,
+        )
+
+    return sanitized_coverage
+
+
+def format_unity_export_summary(report: Mapping[str, Any]) -> str:
+    """Format a concise human-readable summary of a Unity text export run."""
+    lines = [
+        f"Unity Text Export: {report.get('outcome', 'unknown')} (exit_code={report.get('exit_code', 1)})",
+        f"  Input: {report.get('input_path', '')}",
+        f"  Output Dir: {report.get('export_dir', '')}",
+        (
+            f"  Bundles: {report.get('processed_bundles', 0)} processed "
+            f"(partial={report.get('partial_bundles', 0)}, failed={report.get('failed_bundles', 0)}, "
+            f"skipped_non_unity={report.get('skipped_non_unity_files', 0)})"
+        ),
+        (
+            f"  Rows: {report.get('total_rows', 0)} "
+            f"(unique_jp={report.get('unique_jp_strings', 0)}"
+            f"{'+' if report.get('unique_jp_strings_at_least') else ''})"
+        ),
+    ]
+    if (
+        report.get("typetree_provider_mode") not in (None, "", "none")
+        or report.get("typetree_provider_status") not in (None, "", "disabled")
+    ):
+        lines.append(
+            f"  TypeTree Provider: {report.get('typetree_provider_mode', 'none')} "
+            f"({report.get('typetree_provider_status', 'disabled')})"
+        )
+    if report.get("message"):
+        lines.append(f"  Message: {report['message']}")
+    if report.get("unparsed_monobehaviour_count"):
+        lines.append(
+            f"  Unparsed MonoBehaviours: {report['unparsed_monobehaviour_count']}"
+        )
+    if report.get("truncated_objects"):
+        lines.append(
+            f"  Truncated Objects: {report['truncated_objects']} ({', '.join(report.get('truncation_reasons', []))})"
+        )
+    warnings_list = report.get("run_limit_warnings") or ()
+    if warnings_list:
+        lines.append("  Warnings:")
+        for warn in list(warnings_list)[:5]:
+            lines.append(f"    - {warn}")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "ALLOWED_UNITY_EXTENSIONS",
+    "FORBIDDEN_NON_UNITY_EXTENSIONS",
+    "UNITY_EXPORT_SCHEMA_VERSION",
+    "UnityExportLimits",
+    "export_unity_bundle_texts",
+    "format_unity_export_summary",
+]

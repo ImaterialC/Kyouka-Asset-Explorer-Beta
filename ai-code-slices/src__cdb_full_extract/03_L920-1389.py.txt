@@ -1,0 +1,470 @@
+def _class_is_uniform_per_row(
+    cursor: sqlite3.Cursor,
+    table_name: str,
+    col_names: Sequence[str],
+) -> bool:
+    """Return True if every row has identical canonical values across ``col_names``."""
+    if len(col_names) <= 1:
+        return True
+    select_sql = ", ".join(_quote_ident(c) for c in col_names)
+    cur = cursor.connection.cursor()
+    try:
+        cur.execute(f"SELECT {select_sql} FROM {_quote_ident(table_name)}")
+        while True:
+            batch = cur.fetchmany(_BATCH_SIZE)
+            if not batch:
+                break
+            for row in batch:
+                first = _canonical_cell(row[0])
+                for val in row[1:]:
+                    if _canonical_cell(val) != first:
+                        return False
+    finally:
+        cur.close()
+    return True
+
+
+def _build_non_pk_column_permutations(
+    cursor: sqlite3.Cursor,
+    profile: _TableStage2Profile,
+) -> list[tuple[str, ...]] | None:
+    """Build all candidate column orderings for a non-fast-PK table, capped globally.
+
+    Returns ``None`` if the global permutation product exceeds
+    ``MAX_TOTAL_COLUMN_PERMUTATIONS``.
+    """
+    sig_groups: dict[tuple[str, bool, int], list[str]] = {}
+    for idx, sig in enumerate(profile.col_sigs):
+        sig_groups.setdefault(sig, []).append(profile.table.all_cols[idx])
+
+    block_choices: list[list[tuple[str, ...]]] = []
+    total_product = 1
+    for sig in sorted(sig_groups.keys()):
+        cols = sig_groups[sig]
+        if len(cols) == 1 or _class_is_uniform_per_row(cursor, profile.table.table_name, cols):
+            block_choices.append([tuple(cols)])
+            continue
+        fact = math.factorial(len(cols))
+        total_product *= fact
+        if total_product > MAX_TOTAL_COLUMN_PERMUTATIONS:
+            return None
+        block_choices.append(list(itertools.permutations(cols)))
+
+    orderings: list[tuple[str, ...]] = []
+    for combo in itertools.product(*block_choices):
+        flat: list[str] = []
+        for part in combo:
+            flat.extend(part)
+        orderings.append(tuple(flat))
+    return orderings
+
+
+def deduplicate_jp_tables(
+    sqlite_path: Path,
+    discovery: DiscoveryResult,
+    limits: ReadLimits,
+) -> DedupResult:
+    """Stages 2 & 3: anchor-free structural bucketing and exact row-multiset dedup."""
+    result = DedupResult(candidate_physical_tables=len(discovery.candidate_tables))
+
+    v1_candidates: list[DiscoveredTable] = []
+    for table in discovery.candidate_tables:
+        if not table.is_v1:
+            result.groups.append(
+                CanonicalTableGroup(
+                    canonical_table=table,
+                    twin_tables=(table.table_name,),
+                    twin_status="unexpected_name",
+                    origin="unexpected_table",
+                )
+            )
+            result.by_classification["unexpected_name"] += 1
+            result.warnings.append(
+                f"Unexpected non-v1 JP-bearing table '{_sanitize_no_jp(table.table_name)}' "
+                "excluded from twin dedup and exported in full."
+            )
+        else:
+            v1_candidates.append(table)
+
+    structural_buckets: dict[tuple[Any, ...], list[DiscoveredTable]] = {}
+    for table in v1_candidates:
+        structural_buckets.setdefault(table.structural_bucket_key, []).append(table)
+
+    connection, ticks = _open_readonly_sqlite(sqlite_path, limits, stage="full_jp_dedup")
+    try:
+        cursor = connection.cursor()
+
+        for struct_key in sorted(structural_buckets.keys()):
+            bucket = sorted(structural_buckets[struct_key], key=lambda t: t.table_name)
+            if len(bucket) == 1:
+                only = bucket[0]
+                origin = (
+                    "tier1_residual_column"
+                    if (only.tier1_logical_table is not None or only.excluded_tier1_cols)
+                    else "residual_unmapped"
+                )
+                result.groups.append(
+                    CanonicalTableGroup(
+                        canonical_table=only,
+                        twin_tables=(only.table_name,),
+                        twin_status="singleton",
+                        origin=origin,
+                    )
+                )
+                result.by_classification["singleton"] += 1
+                result.singleton_tables.append(
+                    {
+                        "table": only.table_name,
+                        "row_count": only.row_count,
+                        "col_count": only.col_count,
+                        "pk_arity": only.pk_arity,
+                    }
+                )
+                result.warnings.append(
+                    f"Singleton JP-bearing v1 table {only.table_name} has no twin; exported in full."
+                )
+                continue
+
+            result.structural_buckets_ge2 += 1
+
+            # Stage 2: compute column-multiset signatures for all tables in structural bucket.
+            profiles = [_compute_stage2_profile(cursor, tbl) for tbl in bucket]
+            sub_buckets: dict[tuple[tuple[str, bool, int], ...], list[_TableStage2Profile]] = {}
+            for prof in profiles:
+                sub_buckets.setdefault(prof.sorted_table_sig, []).append(prof)
+
+            for sub_key in sorted(sub_buckets.keys()):
+                sub_profiles = sorted(
+                    sub_buckets[sub_key], key=lambda p: p.table.table_name
+                )
+                if len(sub_profiles) == 1:
+                    lone = sub_profiles[0].table
+                    origin = (
+                        "tier1_residual_column"
+                        if (lone.tier1_logical_table is not None or lone.excluded_tier1_cols)
+                        else "residual_unmapped"
+                    )
+                    result.groups.append(
+                        CanonicalTableGroup(
+                            canonical_table=lone,
+                            twin_tables=(lone.table_name,),
+                            twin_status="divergent_bucket_peer",
+                            origin=origin,
+                        )
+                    )
+                    result.by_classification["divergent_bucket_peer"] += 1
+                    result.divergent_buckets.append(
+                        {
+                            "reason": "stage2_column_signature_mismatch",
+                            "tables": [lone.table_name],
+                            "structural_peer_count": len(bucket),
+                            "row_count": lone.row_count,
+                            "col_count": lone.col_count,
+                            "pk_arity": lone.pk_arity,
+                        }
+                    )
+                    result.warnings.append(
+                        f"Divergent structural peer {lone.table_name} (bucket size {len(bucket)}) "
+                        "exported in full."
+                    )
+                    continue
+
+                # Stage 3: exact row-multiset verification inside identical column-sig sub-bucket.
+                sample_prof = sub_profiles[0]
+                pk_sigs = [sig for sig in sample_prof.col_sigs if sig[1]]
+                pks_unique_sig = len(pk_sigs) == len(set(pk_sigs)) and len(pk_sigs) > 0
+                fast_pk_eligible = (
+                    pks_unique_sig
+                    and all((not p.pk_has_null) and p.pk_all_int for p in sub_profiles)
+                )
+
+                cliques: list[list[_TableStage2Profile]] = []
+                ambiguous = False
+
+                if fast_pk_eligible:
+                    # Canonical PK order by col_sig (independent of physical PRAGMA ordinal).
+                    pk_order_by_table: dict[str, tuple[str, ...]] = {}
+                    col_order_by_table: dict[str, tuple[str, ...]] = {}
+                    for prof in sub_profiles:
+                        pk_indexed = sorted(
+                            (
+                                (prof.col_sigs[idx], idx)
+                                for idx in range(prof.table.col_count)
+                                if prof.col_sigs[idx][1]
+                            ),
+                            key=lambda item: item[0],
+                        )
+                        canon_pk_indices = tuple(idx for _sig, idx in pk_indexed)
+                        pk_order_by_table[prof.table.table_name] = tuple(
+                            prof.table.all_cols[idx] for idx in canon_pk_indices
+                        )
+                        col_order_by_table[prof.table.table_name] = _pk_ordered_col_order(
+                            cursor, prof, canon_pk_indices
+                        )
+
+                    for prof in sub_profiles:
+                        placed = False
+                        for clique in cliques:
+                            rep = clique[0]
+                            eq = _streaming_pk_tables_equal(
+                                connection,
+                                rep.table.table_name,
+                                col_order_by_table[rep.table.table_name],
+                                pk_order_by_table[rep.table.table_name],
+                                prof.table.table_name,
+                                col_order_by_table[prof.table.table_name],
+                                pk_order_by_table[prof.table.table_name],
+                            )
+                            if eq is None:
+                                eq = _sorted_tables_equal(
+                                    connection,
+                                    rep.table.table_name,
+                                    col_order_by_table[rep.table.table_name],
+                                    prof.table.table_name,
+                                    col_order_by_table[prof.table.table_name],
+                                    rep.table.row_count,
+                                )
+                            if eq:
+                                clique.append(prof)
+                                placed = True
+                                break
+                        if not placed:
+                            cliques.append([prof])
+                else:
+                    # Non-fast-PK path: check global permutation product cap first.
+                    perms_by_table: dict[str, list[tuple[str, ...]]] = {}
+                    for prof in sub_profiles:
+                        orderings = _build_non_pk_column_permutations(cursor, prof)
+                        if orderings is None:
+                            ambiguous = True
+                            break
+                        perms_by_table[prof.table.table_name] = orderings
+
+                    if ambiguous:
+                        amb_names = [p.table.table_name for p in sub_profiles]
+                        for prof in sub_profiles:
+                            tbl = prof.table
+                            origin = (
+                                "tier1_residual_column"
+                                if (tbl.tier1_logical_table is not None or tbl.excluded_tier1_cols)
+                                else "residual_unmapped"
+                            )
+                            result.groups.append(
+                                CanonicalTableGroup(
+                                    canonical_table=tbl,
+                                    twin_tables=(tbl.table_name,),
+                                    twin_status="ambiguous_bucket_peer",
+                                    origin=origin,
+                                )
+                            )
+                            result.by_classification["ambiguous_bucket_peer"] += 1
+                        result.ambiguous_buckets.append(
+                            {
+                                "tables": amb_names,
+                                "row_count": sample_prof.table.row_count,
+                                "col_count": sample_prof.table.col_count,
+                                "pk_arity": sample_prof.table.pk_arity,
+                                "reason": f"column_permutation_product_exceeds_{MAX_TOTAL_COLUMN_PERMUTATIONS}",
+                            }
+                        )
+                        result.warnings.append(
+                            f"Ambiguous column-equivalence bucket ({len(amb_names)} tables) "
+                            "exceeded permutation cap; exported all tables without merging."
+                        )
+                        continue
+
+                    for prof in sub_profiles:
+                        placed = False
+                        for clique in cliques:
+                            rep = clique[0]
+                            rep_cols = perms_by_table[rep.table.table_name][0]
+                            matched = any(
+                                _sorted_tables_equal(
+                                    connection,
+                                    rep.table.table_name,
+                                    rep_cols,
+                                    prof.table.table_name,
+                                    cand_cols,
+                                    rep.table.row_count,
+                                )
+                                for cand_cols in perms_by_table[prof.table.table_name]
+                            )
+                            if matched:
+                                clique.append(prof)
+                                placed = True
+                                break
+                        if not placed:
+                            cliques.append([prof])
+
+                if len(cliques) >= 2:
+                    result.divergent_buckets.append(
+                        {
+                            "reason": "stage3_row_multiset_split",
+                            "cliques": [[p.table.table_name for p in clq] for clq in cliques],
+                            "row_count": sample_prof.table.row_count,
+                            "col_count": sample_prof.table.col_count,
+                            "pk_arity": sample_prof.table.pk_arity,
+                        }
+                    )
+                    result.warnings.append(
+                        f"Identical-column-signature sub-bucket split into {len(cliques)} distinct "
+                        "row-multiset cliques; exported each clique independently."
+                    )
+
+                # Per-clique classification (healthy pairs inside shared structural buckets stay verified_pair).
+                for clique in cliques:
+                    clique_sorted = sorted(clique, key=lambda p: p.table.table_name)
+                    canon = clique_sorted[0].table
+                    member_names = tuple(p.table.table_name for p in clique_sorted)
+                    origin = (
+                        "tier1_residual_column"
+                        if (canon.tier1_logical_table is not None or canon.excluded_tier1_cols)
+                        else "residual_unmapped"
+                    )
+                    if len(member_names) == 2:
+                        twin_status = "verified_pair"
+                        result.by_classification["verified_pair"] += 2
+                        result.exact_duplicate_groups += 1
+                    elif len(member_names) >= 3:
+                        twin_status = "multi_identical"
+                        result.by_classification["multi_identical"] += len(member_names)
+                        result.exact_duplicate_groups += 1
+                        result.multi_identical_groups.append(
+                            {
+                                "canonical_table": canon.table_name,
+                                "group_size": len(member_names),
+                                "physical_tables": list(member_names),
+                                "row_count": canon.row_count,
+                                "col_count": canon.col_count,
+                                "pk_arity": canon.pk_arity,
+                            }
+                        )
+                    else:
+                        twin_status = "divergent_bucket_peer"
+                        result.by_classification["divergent_bucket_peer"] += 1
+                        if len(cliques) < 2:
+                            result.divergent_buckets.append(
+                                {
+                                    "reason": "stage3_singleton_peer",
+                                    "tables": list(member_names),
+                                    "row_count": canon.row_count,
+                                    "col_count": canon.col_count,
+                                    "pk_arity": canon.pk_arity,
+                                }
+                            )
+                        result.warnings.append(
+                            f"Divergent bucket peer {canon.table_name} exported in full."
+                        )
+
+                    result.largest_group_size = max(result.largest_group_size, len(member_names))
+                    result.groups.append(
+                        CanonicalTableGroup(
+                            canonical_table=canon,
+                            twin_tables=member_names,
+                            twin_status=twin_status,
+                            origin=origin,
+                        )
+                    )
+
+        result.groups.sort(key=lambda g: g.canonical_table.table_name)
+        result.dedup_ticks = ticks["count"]
+        return result
+    except sqlite3.OperationalError as exc:
+        if ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                "full_jp_dedup",
+                f"SQLite deduplication aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
+    finally:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+
+
+def _iter_table_export_rows(
+    connection: sqlite3.Connection,
+    table: DiscoveredTable,
+    jp_cols_sorted: tuple[str, ...],
+):
+    """Yield ``(pk_token, record_key, jp_values_tuple)`` in deterministic order."""
+    q_tbl = _quote_ident(table.table_name)
+    if table.pk_cols:
+        select_cols = list(table.pk_cols)
+        for col in jp_cols_sorted:
+            if col not in select_cols:
+                select_cols.append(col)
+        col_idx = {name: i for i, name in enumerate(select_cols)}
+        sel_sql = ", ".join(_quote_ident(c) for c in select_cols)
+        ord_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in table.pk_cols)
+        cur = connection.execute(f"SELECT {sel_sql} FROM {q_tbl} ORDER BY {ord_sql}")
+        pending_pk_token: str | None = None
+        pending_group: list[tuple[str, tuple[Any, ...]]] = []
+
+        def _flush_pk_group():
+            if not pending_group or pending_pk_token is None:
+                return
+            if len(pending_group) == 1:
+                rec_key, jp_vals = pending_group[0]
+                yield pending_pk_token, rec_key, jp_vals
+            else:
+                sorted_group = sorted(
+                    pending_group,
+                    key=lambda item: _encode_canonical_row(item[1]),
+                )
+                for occ_idx, (rec_key, jp_vals) in enumerate(sorted_group, start=1):
+                    yield f"{pending_pk_token}#occ{occ_idx}", rec_key, jp_vals
+            pending_group.clear()
+
+        try:
+            while True:
+                batch = cur.fetchmany(_BATCH_SIZE)
+                if not batch:
+                    break
+                for row in batch:
+                    pk_vals = [row[col_idx[c]] for c in table.pk_cols]
+                    pk_token, record_key = _format_pk_tokens(table.pk_cols, pk_vals)
+                    jp_vals = tuple(row[col_idx[c]] for c in jp_cols_sorted)
+                    if pending_pk_token is not None and pk_token != pending_pk_token:
+                        yield from _flush_pk_group()
+                    pending_pk_token = pk_token
+                    pending_group.append((record_key, jp_vals))
+            yield from _flush_pk_group()
+        finally:
+            cur.close()
+        return
+
+    rowid_alias = _resolve_rowid_alias(table.all_cols)
+    if rowid_alias is not None:
+        sel_sql = ", ".join([rowid_alias, *(_quote_ident(c) for c in jp_cols_sorted)])
+        cur = connection.execute(f"SELECT {sel_sql} FROM {q_tbl} ORDER BY {rowid_alias} ASC")
+        try:
+            while True:
+                batch = cur.fetchmany(_BATCH_SIZE)
+                if not batch:
+                    break
+                for row in batch:
+                    rid = row[0]
+                    token = f"rowid={rid}"
+                    yield token, token, tuple(row[1:])
+        finally:
+            cur.close()
+        return
+
+    # All three rowid aliases are shadowed by user columns: bounded external merge-sort.
+    jp_idx = tuple(table.all_cols.index(c) for c in jp_cols_sorted)
+    with tempfile.TemporaryDirectory(prefix="kyouka-cdb-export-sort-") as tmp_name:
+        for row_num, encoded_row in enumerate(
+            _iter_sorted_canonical_rows(
+                connection,
+                table.table_name,
+                table.all_cols,
+                table.row_count,
+                Path(tmp_name),
+            ),
+            start=1,
+        ):
+            decoded = _decode_canonical_row(encoded_row)
+            token = f"row#{row_num}"
+            yield token, token, tuple(decoded[i] for i in jp_idx)
+
+

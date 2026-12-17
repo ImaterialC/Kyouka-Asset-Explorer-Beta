@@ -1,0 +1,502 @@
+    def _save_current_preset(self) -> None:
+        """Save the complete current download recipe, not just its visible filter strings."""
+        if getattr(self, "_busy", False):
+            return
+        if self._queue_active():
+            messagebox.showinfo("Download Queue", "Apply filters before saving a preset.")
+            return
+        name = simpledialog.askstring(
+            "Save Download Preset",
+            "Name this download recipe (for example: Event text translation):",
+            parent=self.root,
+        )
+        if name is None:
+            return
+        profile = self.asset_content_profile_options.get(
+            self.asset_content_profile_var.get(),
+            self.settings.asset_content_profile,
+        )
+        active_cap = self._active_capability_profile()
+        if active_cap.kind == PresetCapabilityKind.DELTA:
+            preset_kind = "delta"
+        elif active_cap.kind == PresetCapabilityKind.CDB:
+            preset_kind = "cdb"
+        else:
+            preset_kind = "download"
+
+        panel = getattr(self, "_download_right_panel", None)
+        cdb_fields: dict[str, Any] = {}
+        if panel is not None:
+            overwrite_var = getattr(panel, "cdb_overwrite_var", None)
+            scope_var = getattr(panel, "cdb_export_scope_var", None)
+            cdb_fields = {
+                "cdb_decode_sqlite": bool(panel.cdb_decode_sqlite_var.get()),
+                "cdb_export_nonstory": bool(panel.cdb_export_nonstory_var.get()),
+                "cdb_export_categories": [
+                    cat for cat, var in panel.cdb_category_vars.items() if var.get()
+                ],
+                "cdb_export_format": str(panel.cdb_export_format_var.get() or "csv"),
+                "cdb_export_scope": (
+                    cdb_export_scope_code(scope_var.get())
+                    if scope_var is not None
+                    else "tier1"
+                ),
+                "cdb_skip_signature": bool(panel.cdb_skip_signature_var.get()),
+                "cdb_overwrite": bool(overwrite_var.get()) if overwrite_var is not None else False,
+                "cdb_cert_path": str(panel.cdb_cert_path_var.get() or "").strip(),
+                "cdb_tally_path": str(panel.cdb_tally_path_var.get() or "").strip(),
+                "cdb_output_sqlite_path": str(panel.cdb_output_sqlite_var.get() or "").strip(),
+                "cdb_export_dir": str(panel.cdb_export_dir_var.get() or "").strip(),
+            }
+
+        raw_mode = ""
+        if hasattr(self, "quick_mode_var"):
+            raw_mode = str(self.quick_mode_var.get() or "")
+        if not raw_mode and hasattr(self, "quick_mode_combo"):
+            raw_mode = str(self.quick_mode_combo.get() or "")
+        download_mode_val = raw_mode.split(" ", 1)[0].strip() or self.settings.mode.value
+
+        if preset_kind == "cdb":
+            recipe = {
+                "cdn_path_filter": CDB_CDN_PATH_FILTER,
+                "manifest_filter": CDB_MANIFEST_FILTER,
+                "assetbundle_filter": CDB_ASSETBUNDLE_FILTER,
+                "file_filter": "",
+                "except_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.ALL.value,
+                "skip_unindexed_content_bundles": False,
+                "download_mode": download_mode_val,
+                "enable_convert": False,
+                "convert_images": False,
+                "convert_text": False,
+                "convert_storydata": False,
+                "convert_spine": False,
+                "convert_audio": False,
+                "convert_video": False,
+                "preset_kind": "cdb",
+                "target_family": "cdb",
+                **cdb_fields,
+                "desc": "User-recorded CDB raw acquisition and read-only C1/C2 recipe.",
+            }
+        else:
+            recipe = {
+                "cdn_path_filter": self._cdn_path_filter_value(),
+                "manifest_filter": self.manifest_filter_var.get().strip(),
+                "assetbundle_filter": self.bundle_filter_var.get().strip(),
+                "file_filter": self.file_filter_var.get().strip(),
+                "except_filter": self.except_filter_var.get().strip(),
+                "literal": bool(self.literal_search_var.get()),
+                "asset_content_profile": profile,
+                "skip_unindexed_content_bundles": bool(self.skip_unindexed_content_var.get()),
+                "download_mode": download_mode_val,
+                "enable_convert": bool(self.quick_enable_conv_var.get()),
+                "convert_images": bool(self.quick_conv_img.get()),
+                "convert_text": bool(self.quick_conv_text.get()),
+                "convert_storydata": bool(self.quick_conv_story.get()),
+                "convert_spine": bool(self.quick_conv_spine.get()),
+                "convert_audio": bool(self.quick_conv_audio.get()),
+                "convert_video": bool(self.quick_conv_video.get()),
+                "flatten_extracted_output": (
+                    bool(self.quick_flatten_output_var.get())
+                    if hasattr(self, "quick_flatten_output_var")
+                    else False
+                ),
+                "prefix_extracted_filenames": (
+                    bool(self.quick_prefix_filenames_var.get())
+                    if hasattr(self, "quick_prefix_filenames_var")
+                    else False
+                ),
+                "preset_kind": preset_kind,
+                "delta_scope": _delta_scope_code(
+                    self.delta_scope_var.get() if hasattr(self, "delta_scope_var") else "all"
+                ),
+                "delta_include_media": bool(self.delta_include_media_var.get()),
+                "desc": "User-recorded recipe for filters, content selection, existing-file handling, and conversion.",
+            }
+        try:
+            saved = save_user_preset(name, recipe)
+        except (OSError, TypeError, ValueError, PresetStoreError, TimeoutError) as exc:
+            messagebox.showerror("Unable to Save Preset", str(exc))
+            return
+        self._refresh_preset_entries()
+        for index, item in enumerate(self._preset_entries):
+            if item.get("id") == saved["id"]:
+                self.preset_tree.selection_set(str(index))
+                self.preset_tree.see(str(index))
+                break
+        self._on_preset_selected()
+        self._append_log("success", f"Saved user preset '{saved['name']}'.")
+        messagebox.showinfo(
+            "Preset Saved",
+            f"'{saved['name']}' was saved with its filters, content profile, download mode, and conversion choices.",
+        )
+
+    def _delete_selected_preset(self) -> None:
+        selection = self.preset_tree.selection()
+        if not selection:
+            return
+        preset = self._preset_entries[int(selection[0])]
+        if preset.get("preset_type") != "custom":
+            messagebox.showinfo(
+                "Built-in Preset",
+                "Built-in shortcuts and Delta Update cannot be deleted. Only user-saved recipes can be removed.",
+            )
+            return
+        if not messagebox.askyesno(
+            "Delete Saved Preset",
+            f"Delete the saved recipe '{preset['name']}'?",
+            parent=self.root,
+        ):
+            return
+        try:
+            deleted = delete_user_preset(str(preset["id"]))
+        except (OSError, ValueError, PresetStoreError, TimeoutError) as exc:
+            messagebox.showerror("Unable to Delete Preset", str(exc))
+            return
+        if deleted:
+            self._refresh_preset_entries()
+            self.btn_delete_preset.configure(state="disabled")
+            self._dispatch_download_event(DownloadTabEvent("selection_cleared"))
+            self.preset_desc_var.set("Saved preset deleted. Your active Download filters were not changed.")
+            self._append_log("info", f"Deleted saved user preset '{preset['name']}'.")
+        else:
+            messagebox.showwarning("Preset Not Found", "The saved recipe no longer exists.")
+
+    @staticmethod
+    def _merge_download_summaries(
+        first: DatamineSummary,
+        second: DatamineSummary,
+    ) -> DatamineSummary:
+        for name in (
+            "total_targets",
+            "downloaded",
+            "downloaded_bytes",
+            "unmeasured_downloads",
+            "skipped",
+            "failed_downloads",
+            "converted",
+            "skipped_convert",
+            "failed_converts",
+            "excluded_targets",
+            "content_filtered_bundles",
+            "content_indexed_bundles",
+            "content_scan_failures",
+            "unknown_content_skipped",
+            "asset_inventory_indexed_bundles",
+            "asset_inventory_indexed_objects",
+            "asset_inventory_failures",
+        ):
+            setattr(first, name, int(getattr(first, name)) + int(getattr(second, name)))
+        first.errors.extend(second.errors)
+        first.satisfied_target_keys.extend(second.satisfied_target_keys)
+        first.excluded_target_keys.extend(second.excluded_target_keys)
+        first.satisfied_queue_identities.extend(second.satisfied_queue_identities)
+        first.excluded_queue_identities.extend(second.excluded_queue_identities)
+        first.cancelled = first.cancelled or second.cancelled
+        return first
+
+    def _start_delta_update(self) -> None:
+        """Compare CDN/Master DB state, honor any legacy scope, and download with user options."""
+        raw_scope = self.delta_scope_var.get() if hasattr(self, "delta_scope_var") else "all"
+        scope = _delta_scope_code(raw_scope)
+        requested_scope = _delta_scope_display(scope)
+        include_media = bool(self.delta_include_media_var.get())
+        output_dir = self.settings.resolve_output_dir()
+
+        self.preset_desc_var.set(
+            f"Scanning current CDN TruthVersion {self.version_var.get()} and comparing its manifest entries and Master DB records..."
+        )
+        self.stage_var.set("Delta Update: comparing CDN and Master DB snapshots...")
+
+        def _task(
+            callbacks: DatamineCallbacks,
+            cancel: threading.Event,
+        ) -> tuple[Any, list[ManifestTarget], dict[str, Any]]:
+            master_db: Path | None = None
+            previous_db: Path | None = None
+            active_source = str(
+                getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+                or MASTER_DB_SOURCE_OFFICIAL_CDB
+            )
+            active_db = self._active_master_db_path()
+            callbacks.on_stage("Checking and updating the latest validated Master DB...")
+            try:
+                Dataminer.reset_database_cache()
+                legacy_candidates: tuple[Path | str, ...] = ()
+                if active_source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+                    legacy_candidates = (
+                        output_dir / "master.db",
+                        Path.cwd() / "master.db",
+                        *bundled_database_candidates(),
+                    )
+                updater = DatabaseUpdater.for_settings(
+                    self.settings, active_db
+                )
+                if hasattr(updater, "set_telemetry"):
+                    updater.set_telemetry(getattr(callbacks, "transfer_mailbox", None))
+                master_db = updater.ensure_latest(
+                    on_log=callbacks.on_log,
+                    legacy_candidates=legacy_candidates,
+                    cancel_event=cancel,
+                )
+                Dataminer.reset_database_cache()
+                previous_db = master_db.with_name(master_db.name + ".bak")
+                callbacks.on_log(
+                    "success",
+                    f"[DELTA] Master DB is ready: {master_db.name}. "
+                    "The updater's previous validated snapshot will be used as the comparison baseline when available.",
+                )
+            except DatabaseUpdateCancelledError:
+                Dataminer.reset_database_cache()
+                raise
+            except Exception as exc:
+                Dataminer.reset_database_cache()
+                min_tables = (
+                    MIN_DERIVED_TABLES
+                    if active_source == MASTER_DB_SOURCE_OFFICIAL_CDB
+                    else MIN_EXPECTED_TABLES
+                )
+                validation = DatabaseUpdater.validate_database_file(
+                    active_db, min_tables=min_tables
+                )
+                if validation.valid:
+                    master_db = active_db
+                    previous_db = master_db.with_name(master_db.name + ".bak")
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not check/update the Master DB source; "
+                        f"using the validated local database instead: {type(exc).__name__}: {exc}",
+                    )
+                else:
+                    master_db = None
+                    previous_db = None
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] No validated Master DB is available. This run will compare CDN manifests only: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            dm = self._get_dataminer(callbacks, cancel)
+            callbacks.on_stage(f"Loading current TruthVersion {dm.version} CDN manifests...")
+            manifest_downloader = RobustDownloader(
+                self.settings,
+                cancel_event=cancel,
+                on_log=callbacks.on_log,
+                telemetry=getattr(callbacks, "transfer_mailbox", None),
+            )
+            try:
+                current_manifests = dm.get_manifests(
+                    "",
+                    downloader=manifest_downloader,
+                    mode=DownloadMode.SKIP,
+                    base_dir=output_dir,
+                )
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                current_targets = build_manifest_targets(current_manifests)
+            finally:
+                manifest_downloader.close()
+
+            baseline_targets = None
+            baseline_version = None
+            state_path = output_dir / ".kyouka_delta_state.json"
+            state_exists = state_path.is_file()
+            cached_versions = (
+                discover_cached_manifest_versions(output_dir, dm.version)
+                if not state_exists
+                else []
+            )
+            for candidate_version in cached_versions:
+                if cancel.is_set():
+                    raise RuntimeError("Delta Update cancelled.")
+                callbacks.on_stage(
+                    f"Checking cached previous manifest snapshot {candidate_version}..."
+                )
+                candidate = _load_cached_manifest_snapshot(
+                    candidate_version,
+                    output_dir,
+                    on_log=callbacks.on_log,
+                    cancel_event=cancel,
+                )
+                if candidate is not None:
+                    baseline_targets = candidate
+                    baseline_version = candidate_version
+                    break
+
+            if cancel.is_set():
+                raise RuntimeError("Delta Update cancelled.")
+            callbacks.on_stage("Comparing CDN path/hash/size and changed Master DB records...")
+            plan = prepare_delta_plan(
+                output_dir=output_dir,
+                current_truth_version=dm.version,
+                current_targets=current_targets,
+                master_db_path=master_db if master_db is not None and master_db.is_file() else None,
+                previous_master_db_path=previous_db if previous_db is not None and previous_db.is_file() else None,
+                baseline_truth_version=baseline_version,
+                baseline_targets=baseline_targets,
+            )
+            delta_warnings = getattr(plan, "warnings", ())
+            if isinstance(delta_warnings, (tuple, list, set)):
+                for delta_warning in delta_warnings:
+                    callbacks.on_log("warn", f"[DELTA] {delta_warning}")
+            selected = plan.select(scope, include_media=include_media)
+            db_translation_path = None
+            db_translation_entries = 0
+            db_translation_pending = len(plan.pending_master_translation_items)
+            if (
+                plan.master_snapshot_available
+                and master_db is not None
+                and master_db.is_file()
+                and plan.pending_master_translation_items
+            ):
+                db_translation_entries, db_translation_path = export_changed_master_translation_entries(
+                    master_db,
+                    plan.pending_master_translation_items,
+                    output_dir / "translation" / f"master_db_delta_{dm.version}.json",
+                )
+                if db_translation_path is not None:
+                    try:
+                        resolved_db_rows = resolve_master_translation_records(
+                            plan,
+                            plan.pending_master_translation_items,
+                            successful=True,
+                        )
+                        db_translation_pending = max(0, db_translation_pending - resolved_db_rows)
+                        callbacks.on_log(
+                            "success",
+                            f"[DELTA] Master DB translation export saved; resolved {resolved_db_rows:,} pending row(s).",
+                        )
+                    except OSError as exc:
+                        callbacks.on_log(
+                            "warn",
+                            "[DELTA] Translation JSON was saved but the pending-row state could not "
+                            f"be updated: {type(exc).__name__}: {exc}. Rows will be checked again.",
+                        )
+                else:
+                    callbacks.on_log(
+                        "warn",
+                        "[DELTA] Could not save the Master DB translation export. "
+                        "Changed DB rows remain in the persistent Delta queue.",
+                    )
+            totals = {
+                "scope": scope,
+                "include_media": include_media,
+                "scope_label": requested_scope,
+                "estimated_bytes": sum(item.size for item in selected),
+                "current_target_count": len(current_targets),
+                "baseline_available": baseline_targets is not None,
+                "master_snapshot_available": plan.master_snapshot_available,
+                "cached_versions": cached_versions,
+                "db_translation_entries": db_translation_entries,
+                "db_translation_pending": db_translation_pending,
+                "db_translation_path": str(db_translation_path) if db_translation_path else "",
+            }
+            return plan, selected, totals
+
+        def _done(result: tuple[Any, list[ManifestTarget], dict[str, Any]]) -> None:
+            plan, selected, totals = result
+            estimated = _format_bytes(totals["estimated_bytes"])
+            breakdown = (
+                f"Added: {plan.added_count:,}\n"
+                f"Changed hash/size: {plan.changed_count:,}\n"
+                f"Changed/new Master DB records: {plan.changed_master_records:,}\n"
+                f"Pending Unit candidates: {plan.unit_candidate_count:,}\n"
+                f"Pending Event candidates: {plan.event_candidate_count:,}\n"
+                f"Targets selected ({totals['scope_label']}): {len(selected):,}\n"
+                f"Estimated download: {estimated}"
+            )
+            db_translation_note = (
+                f"\nMaster DB translation entries added or updated: {totals['db_translation_entries']:,}"
+                + (f"\nTranslation export: {totals['db_translation_path']}" if totals["db_translation_path"] else "")
+                + (
+                    f"\nWARNING: {totals['db_translation_pending']:,} changed Master DB row(s) remain queued; "
+                    "the export file could not be confirmed as saved."
+                    if totals["db_translation_pending"]
+                    else ""
+                )
+            )
+            master_coverage_note = (
+                "\n\nWARNING: Master DB snapshot is incomplete for table(s): "
+                + ", ".join(plan.master_snapshot_truncated_tables)
+                + f". Only the first {250_000:,} rows per table were scanned. "
+                "Changes outside that sample may not appear in this Delta result."
+                if plan.master_snapshot_truncated_tables
+                else ""
+            )
+            if not totals["master_snapshot_available"]:
+                master_coverage_note += (
+                    "\n\nMaster DB is unavailable or could not be inspected. "
+                    "This run can compare CDN manifests only; no Master DB row delta or "
+                    "Master DB translation export was produced."
+                )
+            if plan.baseline_initialized and not totals["baseline_available"]:
+                baseline_note = (
+                    "\n\nNo complete previous CDN manifest snapshot was available. "
+                    "The current snapshot has been saved as a baseline; CDN additions/changes "
+                    "cannot be proven until a later TruthVersion is compared. A previous Master DB "
+                    "backup, when available, can still contribute typed Unit/Event candidates."
+                )
+            else:
+                baseline_note = (
+                    f"\n\nCDN baseline: TruthVersion {plan.baseline_truth_version or 'saved local state'}."
+                )
+            if plan.master_baseline_initialized:
+                master_baseline_note = (
+                    "\nNo previous Master DB snapshot/backup was available. The current Master DB "
+                    "has been saved as a baseline; database-row changes can be detected after the next Master DB update."
+                )
+            else:
+                master_baseline_note = ""
+            baseline_note += master_baseline_note
+            evidence_note = (
+                "\n\nUnit/Event tags are candidates derived from changed typed Master DB IDs "
+                "found as exact numeric tokens in CDN path/name fields. They are not semantic proof; "
+                "targets without sufficient linkage remain available in All new / changed."
+            )
+            self.preset_desc_var.set(
+                f"DELTA READY · {len(selected):,} selected target(s) · {estimated}. "
+                "Review the breakdown and confirm to download."
+            )
+            self.stage_var.set(
+                f"Delta Update ready: {len(selected):,} target(s), estimated {estimated}."
+            )
+            self._append_log(
+                "info",
+                f"[DELTA] TruthVersion {plan.current_truth_version}; "
+                f"added={plan.added_count}, changed={plan.changed_count}, "
+                f"Master DB changed records={plan.changed_master_records}, "
+                f"DB translation entries={totals['db_translation_entries']}, selected={len(selected)}.",
+            )
+            review_notes = (
+                breakdown
+                + db_translation_note
+                + master_coverage_note
+                + baseline_note
+                + evidence_note
+                + (
+                    "\n\nMaster DB translation export was written during the scan, before this download decision. "
+                    "Cancelling the download does not undo that independent export."
+                    if totals["db_translation_path"]
+                    else ""
+                )
+            )
+            if not selected:
+                messagebox.showinfo(
+                    "Delta Update",
+                    review_notes
+                    + "\n\nNo targets match the selected scope. Unselected Event/Unit candidates remain pending in the delta state.",
+                    parent=self.root,
+                )
+                return
+            self._show_delta_review(
+                plan,
+                selected,
+                review_notes,
+                include_media=bool(totals["include_media"]),
+            )
+
+        self._run_in_background(_task, on_done=_done, show_log=True)
+

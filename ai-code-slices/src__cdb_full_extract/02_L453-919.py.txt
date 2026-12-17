@@ -1,0 +1,467 @@
+def discover_jp_tables(
+    sqlite_path: Path,
+    limits: ReadLimits,
+    *,
+    excluded_table_columns: Mapping[str, AbstractSet[str]] | None = None,
+    tier1_logical_by_phys: Mapping[str, str] | None = None,
+) -> DiscoveryResult:
+    """Stage 1: single-pass ``table_xinfo`` inventory and NUL-safe JP column discovery."""
+    excluded_map = excluded_table_columns or {}
+    logical_map = tier1_logical_by_phys or {}
+    result = DiscoveryResult()
+
+    connection, ticks = _open_readonly_sqlite(sqlite_path, limits, stage="full_jp_discovery")
+    cursor = connection.cursor()
+    try:
+        ordinary_tables: list[str] = []
+        try:
+            table_list_rows = cursor.execute("PRAGMA table_list").fetchall()
+        except sqlite3.OperationalError:
+            if ticks["count"] > limits.max_sqlite_progress_ticks:
+                raise
+            master_rows = cursor.execute(
+                "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+            ).fetchall()
+            for obj_type, name, sql_text in master_rows:
+                obj_type_s = str(obj_type or "").lower()
+                name_s = str(name or "")
+                if obj_type_s == "view":
+                    result.skipped_views.append(name_s)
+                    continue
+                if obj_type_s != "table":
+                    continue
+                if name_s.startswith("sqlite_"):
+                    result.sqlite_internal_tables.append(name_s)
+                    continue
+                if sql_text and str(sql_text).lstrip().upper().startswith("CREATE VIRTUAL TABLE"):
+                    result.skipped_virtual_tables.append(name_s)
+                    continue
+                ordinary_tables.append(name_s)
+        else:
+            main_rows = sorted(
+                (r for r in table_list_rows if str(r[0] or "").lower() == "main"),
+                key=lambda r: (str(r[2] or "").lower(), str(r[1] or "")),
+            )
+            for _schema, name, obj_type, *_rest in main_rows:
+                obj_type_s = str(obj_type or "").lower()
+                name_s = str(name or "")
+                if name_s.startswith("sqlite_"):
+                    result.sqlite_internal_tables.append(name_s)
+                    continue
+                if obj_type_s == "view":
+                    result.skipped_views.append(name_s)
+                    continue
+                if obj_type_s == "virtual":
+                    result.skipped_virtual_tables.append(name_s)
+                    continue
+                if obj_type_s == "shadow":
+                    result.skipped_shadow_tables.append(name_s)
+                    continue
+                if obj_type_s != "table":
+                    continue
+                ordinary_tables.append(name_s)
+            ordinary_tables.sort()
+
+        result.ordinary_table_count = len(ordinary_tables)
+
+        for table_name in ordinary_tables:
+            is_v1 = table_name.startswith("v1_")
+            if is_v1:
+                result.v1_table_count += 1
+            else:
+                result.unexpected_name_tables.append(table_name)
+
+            xinfo_rows = cursor.execute(
+                f"PRAGMA table_xinfo({_quote_ident(table_name)})"
+            ).fetchall()
+            # hidden: 0=ordinary, 2=virtual generated, 3=stored generated (all selectable)
+            selectable = [r for r in xinfo_rows if int(r[6] or 0) in (0, 2, 3)]
+            all_cols = tuple(str(r[1]) for r in selectable)
+            col_types = {str(r[1]): str(r[2] or "") for r in selectable}
+            col_affinities = tuple(
+                _normalize_sqlite_affinity(str(r[2] or "")) for r in selectable
+            )
+            pk_rows = sorted(
+                (r for r in selectable if int(r[5] or 0) > 0),
+                key=lambda r: int(r[5]),
+            )
+            pk_cols = tuple(str(r[1]) for r in pk_rows)
+            pk_affinities = tuple(
+                _normalize_sqlite_affinity(str(r[2] or "")) for r in pk_rows
+            )
+
+            q_tbl = _quote_ident(table_name)
+            if not all_cols:
+                row_count = int(cursor.execute(f"SELECT COUNT(*) FROM {q_tbl}").fetchone()[0] or 0)
+                if row_count == 0:
+                    result.empty_table_count += 1
+                else:
+                    result.non_empty_table_count += 1
+                continue
+
+            # Single-pass C-level prefilter (chunked at 100 columns for ultra-wide tables).
+            row_count = 0
+            candidate_cols: list[str] = []
+            for chunk_start in range(0, len(all_cols), _COLUMN_SCAN_CHUNK_SIZE):
+                chunk = all_cols[chunk_start : chunk_start + _COLUMN_SCAN_CHUNK_SIZE]
+                sum_exprs = [
+                    (
+                        f"SUM(CASE WHEN typeof({_quote_ident(col)}) = 'text' "
+                        f"AND ({_quote_ident(col)} GLOB ?1 OR instr({_quote_ident(col)}, char(0)) > 0) "
+                        f"THEN 1 ELSE 0 END)"
+                    )
+                    for col in chunk
+                ]
+                if chunk_start == 0:
+                    sql = f"SELECT COUNT(*), {', '.join(sum_exprs)} FROM {q_tbl}"
+                    row = cursor.execute(sql, (JAPANESE_TEXT_GLOB,)).fetchone()
+                    row_count = int((row[0] if row else 0) or 0)
+                    if row_count == 0:
+                        break
+                    counts = row[1:] if row else ()
+                else:
+                    sql = f"SELECT {', '.join(sum_exprs)} FROM {q_tbl}"
+                    counts = cursor.execute(sql, (JAPANESE_TEXT_GLOB,)).fetchone() or ()
+
+                for col, raw_cnt in zip(chunk, counts):
+                    if int(raw_cnt or 0) > 0:
+                        candidate_cols.append(col)
+
+            if row_count == 0:
+                result.empty_table_count += 1
+                continue
+            result.non_empty_table_count += 1
+
+            if not candidate_cols:
+                continue
+
+            # Authoritative Python confirmation via contains_japanese_text().
+            confirmed_jp_cols = tuple(
+                col
+                for col in candidate_cols
+                if _confirm_column_has_jp(cursor, table_name, col)
+            )
+            if not confirmed_jp_cols:
+                continue
+
+            result.jp_bearing_physical_tables += 1
+            if is_v1:
+                result.jp_bearing_v1_tables += 1
+            else:
+                result.jp_bearing_unexpected_name_tables += 1
+
+            affinity_by_col = dict(zip(all_cols, col_affinities))
+            for col in confirmed_jp_cols:
+                if affinity_by_col.get(col) != "TEXT":
+                    result.non_text_affinity_jp_columns += 1
+
+            excluded_set = excluded_map.get(table_name, frozenset())
+            excluded_in_jp = tuple(col for col in confirmed_jp_cols if col in excluded_set)
+            remaining_jp_cols = tuple(col for col in confirmed_jp_cols if col not in excluded_set)
+            tier1_logical = logical_map.get(table_name)
+
+            result.tier1_exported_jp_physical_columns += len(excluded_in_jp)
+            if tier1_logical is not None or excluded_set:
+                result.tier1_residual_jp_physical_columns += len(remaining_jp_cols)
+
+            if not remaining_jp_cols:
+                continue
+
+            result.candidate_tables.append(
+                DiscoveredTable(
+                    table_name=table_name,
+                    is_v1=is_v1,
+                    row_count=row_count,
+                    all_cols=all_cols,
+                    col_types=col_types,
+                    col_affinities=col_affinities,
+                    pk_cols=pk_cols,
+                    pk_affinities=pk_affinities,
+                    confirmed_jp_cols=confirmed_jp_cols,
+                    remaining_jp_cols=remaining_jp_cols,
+                    excluded_tier1_cols=excluded_in_jp,
+                    tier1_logical_table=tier1_logical,
+                )
+            )
+
+        result.discovery_ticks = ticks["count"]
+        return result
+    except sqlite3.OperationalError as exc:
+        if ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                "full_jp_discovery",
+                f"SQLite discovery aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
+    finally:
+        cursor.close()
+        connection.set_progress_handler(None, 0)
+        connection.close()
+
+
+@dataclass
+class _TableStage2Profile:
+    """Column-multiset signatures and PK runtime diagnostics from one table scan."""
+
+    table: DiscoveredTable
+    col_sigs: tuple[tuple[str, bool, int], ...]
+    sorted_table_sig: tuple[tuple[str, bool, int], ...]
+    pk_has_null: bool
+    pk_all_int: bool
+
+
+def _compute_stage2_profile(
+    cursor: sqlite3.Cursor,
+    table: DiscoveredTable,
+) -> _TableStage2Profile:
+    """Compute 256-bit additive multiset column signatures with a byte-bounded cell cache."""
+    col_count = table.col_count
+    pk_set = set(table.pk_cols)
+    pk_indices = tuple(idx for idx, col in enumerate(table.all_cols) if col in pk_set)
+    col_sums = [0] * col_count
+    pk_has_null = False
+    pk_all_int = True
+
+    cell_cache: dict[tuple[str, Any], int] = {}
+    cache_bytes = 0
+
+    select_sql = ", ".join(_quote_ident(c) for c in table.all_cols)
+    rows_cur = cursor.connection.cursor()
+    try:
+        rows_cur.execute(f"SELECT {select_sql} FROM {_quote_ident(table.table_name)}")
+        while True:
+            batch = rows_cur.fetchmany(_BATCH_SIZE)
+            if not batch:
+                break
+            for row in batch:
+                for pk_idx in pk_indices:
+                    pk_val = row[pk_idx]
+                    if pk_val is None:
+                        pk_has_null = True
+                        pk_all_int = False
+                    elif isinstance(pk_val, bool) or not isinstance(pk_val, int):
+                        pk_all_int = False
+
+                for idx, val in enumerate(row):
+                    key = _canonical_cell(val)
+                    hashed = cell_cache.get(key)
+                    if hashed is None:
+                        encoded = _encode_canonical_cell(val)
+                        hashed = int.from_bytes(
+                            hashlib.blake2b(encoded, digest_size=32).digest(), "big"
+                        )
+                        est_bytes = len(encoded) + 96
+                        if len(encoded) <= MAX_CACHED_CELL_BYTES:
+                            if cache_bytes + est_bytes > MAX_CELL_CACHE_BYTES:
+                                cell_cache.clear()
+                                cache_bytes = 0
+                            cell_cache[key] = hashed
+                            cache_bytes += est_bytes
+                    col_sums[idx] = (col_sums[idx] + hashed) & _MASK256
+    finally:
+        rows_cur.close()
+
+    col_sigs = tuple(
+        (table.col_affinities[idx], table.all_cols[idx] in pk_set, col_sums[idx])
+        for idx in range(col_count)
+    )
+    return _TableStage2Profile(
+        table=table,
+        col_sigs=col_sigs,
+        sorted_table_sig=tuple(sorted(col_sigs)),
+        pk_has_null=pk_has_null,
+        pk_all_int=pk_all_int,
+    )
+
+
+def _pk_ordered_col_order(
+    cursor: sqlite3.Cursor,
+    profile: _TableStage2Profile,
+    canonical_pk_indices: tuple[int, ...],
+) -> tuple[str, ...]:
+    """Build deterministic canonical column order using PK-aligned digests for tied non-PK cols."""
+    sig_groups: dict[tuple[str, bool, int], list[int]] = {}
+    for idx, sig in enumerate(profile.col_sigs):
+        sig_groups.setdefault(sig, []).append(idx)
+
+    ordered_cols: list[str] = []
+    pk_col_names = tuple(profile.table.all_cols[idx] for idx in canonical_pk_indices)
+    order_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in pk_col_names)
+
+    for sig in sorted(sig_groups.keys()):
+        indices = sig_groups[sig]
+        if len(indices) == 1:
+            ordered_cols.append(profile.table.all_cols[indices[0]])
+            continue
+        # Disambiguate tied columns in O(m log m) by hashing each column in canonical PK order.
+        tied_names = tuple(profile.table.all_cols[idx] for idx in indices)
+        digests = [hashlib.sha256() for _ in tied_names]
+        select_sql = ", ".join(_quote_ident(c) for c in tied_names)
+        rows_cur = cursor.connection.cursor()
+        try:
+            rows_cur.execute(
+                f"SELECT {select_sql} FROM {_quote_ident(profile.table.table_name)} "
+                f"ORDER BY {order_sql}"
+            )
+            while True:
+                batch = rows_cur.fetchmany(_BATCH_SIZE)
+                if not batch:
+                    break
+                for row in batch:
+                    for col_i, val in enumerate(row):
+                        digests[col_i].update(_encode_canonical_cell(val))
+        finally:
+            rows_cur.close()
+        ranked = sorted(
+            zip((d.digest() for d in digests), tied_names),
+            key=lambda item: item[0],
+        )
+        ordered_cols.extend(col_name for _dig, col_name in ranked)
+    return tuple(ordered_cols)
+
+
+def _streaming_pk_tables_equal(
+    connection: sqlite3.Connection,
+    table_a: str,
+    cols_a: Sequence[str],
+    pks_a: Sequence[str],
+    table_b: str,
+    cols_b: Sequence[str],
+    pks_b: Sequence[str],
+) -> bool | None:
+    """Compare two tables side-by-side in canonical PK order.
+
+    Returns ``True``/``False`` for exact equality, or ``None`` if a PK tie or
+    non-strict ordering is detected so the caller falls back to sorted row comparison.
+    """
+    sel_a = ", ".join(_quote_ident(c) for c in (*pks_a, *cols_a))
+    ord_a = ", ".join(f"{_quote_ident(c)} ASC" for c in pks_a)
+    sel_b = ", ".join(_quote_ident(c) for c in (*pks_b, *cols_b))
+    ord_b = ", ".join(f"{_quote_ident(c)} ASC" for c in pks_b)
+    pk_n = len(pks_a)
+
+    cur_a = connection.execute(f"SELECT {sel_a} FROM {_quote_ident(table_a)} ORDER BY {ord_a}")
+    cur_b = connection.execute(f"SELECT {sel_b} FROM {_quote_ident(table_b)} ORDER BY {ord_b}")
+    prev_pk_a: tuple[int, ...] | None = None
+    prev_pk_b: tuple[int, ...] | None = None
+    try:
+        while True:
+            batch_a = cur_a.fetchmany(_BATCH_SIZE)
+            batch_b = cur_b.fetchmany(_BATCH_SIZE)
+            if len(batch_a) != len(batch_b):
+                return False
+            if not batch_a:
+                return True
+            for row_a, row_b in zip(batch_a, batch_b):
+                pk_a = row_a[:pk_n]
+                pk_b = row_b[:pk_n]
+                if prev_pk_a is not None and not (prev_pk_a < pk_a):
+                    return None
+                if prev_pk_b is not None and not (prev_pk_b < pk_b):
+                    return None
+                prev_pk_a = pk_a
+                prev_pk_b = pk_b
+                if pk_a != pk_b:
+                    return False
+                for val_a, val_b in zip(row_a[pk_n:], row_b[pk_n:]):
+                    if _canonical_cell(val_a) != _canonical_cell(val_b):
+                        return False
+    finally:
+        cur_a.close()
+        cur_b.close()
+
+
+def _iter_sorted_canonical_rows(
+    connection: sqlite3.Connection,
+    table_name: str,
+    ordered_cols: Sequence[str],
+    row_count: int,
+    temp_dir: Path,
+):
+    """Yield canonical encoded rows in sorted byte order (in-memory or external merge-sort)."""
+    del row_count  # Row and byte bounds are enforced dynamically during streaming.
+    select_sql = ", ".join(_quote_ident(c) for c in ordered_cols)
+    cur = connection.execute(f"SELECT {select_sql} FROM {_quote_ident(table_name)}")
+
+    run_paths: list[Path] = []
+    chunk_rows: list[bytes] = []
+    chunk_bytes = 0
+    run_idx = 0
+
+    def _spill_chunk() -> None:
+        nonlocal chunk_bytes, run_idx
+        chunk_rows.sort()
+        fd, run_name = tempfile.mkstemp(
+            prefix=f"run_{run_idx}_",
+            suffix=".bin",
+            dir=temp_dir,
+        )
+        run_path = Path(run_name)
+        with os.fdopen(fd, "wb") as fh:
+            for item in chunk_rows:
+                fh.write(struct.pack("!I", len(item)))
+                fh.write(item)
+        run_paths.append(run_path)
+        chunk_rows.clear()
+        chunk_bytes = 0
+        run_idx += 1
+
+    try:
+        while True:
+            batch = cur.fetchmany(_BATCH_SIZE)
+            if not batch:
+                break
+            for row in batch:
+                encoded = _encode_canonical_row(row)
+                chunk_rows.append(encoded)
+                chunk_bytes += len(encoded)
+                if (
+                    len(chunk_rows) >= MAX_IN_MEMORY_SORT_ROWS
+                    or chunk_bytes >= MAX_IN_MEMORY_SORT_BYTES
+                ):
+                    _spill_chunk()
+        if not run_paths:
+            chunk_rows.sort()
+            yield from chunk_rows
+            return
+        if chunk_rows:
+            _spill_chunk()
+    finally:
+        cur.close()
+
+    def _read_run(path: Path):
+        with path.open("rb") as fh:
+            while True:
+                hdr = fh.read(4)
+                if not hdr:
+                    break
+                size = struct.unpack("!I", hdr)[0]
+                yield fh.read(size)
+
+    try:
+        yield from heapq.merge(*(_read_run(p) for p in run_paths))
+    finally:
+        for p in run_paths:
+            p.unlink(missing_ok=True)
+
+
+def _sorted_tables_equal(
+    connection: sqlite3.Connection,
+    table_a: str,
+    cols_a: Sequence[str],
+    table_b: str,
+    cols_b: Sequence[str],
+    row_count: int,
+) -> bool:
+    """Exact byte-for-byte comparison of two tables' sorted canonical typed-row multisets."""
+    with tempfile.TemporaryDirectory(prefix="kyouka-cdb-sort-") as tmp_name:
+        tmp_dir = Path(tmp_name)
+        iter_a = _iter_sorted_canonical_rows(connection, table_a, cols_a, row_count, tmp_dir)
+        iter_b = _iter_sorted_canonical_rows(connection, table_b, cols_b, row_count, tmp_dir)
+        sentinel = object()
+        for row_a, row_b in itertools.zip_longest(iter_a, iter_b, fillvalue=sentinel):
+            if row_a is sentinel or row_b is sentinel or row_a != row_b:
+                return False
+        return True
+
+

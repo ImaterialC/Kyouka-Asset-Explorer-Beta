@@ -1,0 +1,412 @@
+    def _tooltip_widget_text(self, widget: tk.Misc) -> str:
+        """Return explicit per-widget tooltip if registered, or beginner fallback text."""
+        registry = getattr(self, "_explicit_widget_tooltips", None)
+        if isinstance(registry, Mapping) and widget in registry:
+            entry = registry[widget]
+            if callable(entry):
+                try:
+                    return str(entry(None) or "")
+                except Exception:
+                    return ""
+            return str(entry)
+        context: list[str] = []
+        parent = widget.master
+        while parent is not None:
+            try:
+                if isinstance(parent, (ttk.LabelFrame, tk.LabelFrame)):
+                    label = str(parent.cget("text") or "").strip()
+                    if label:
+                        context.append(label)
+                parent = parent.master
+            except (tk.TclError, AttributeError):
+                break
+        section = " → ".join(reversed(context[-2:]))
+        try:
+            label = str(widget.cget("text") or "").strip()
+        except (tk.TclError, AttributeError):
+            label = ""
+        try:
+            kind = str(widget.winfo_class() or "Control")
+        except tk.TclError:
+            kind = "Control"
+
+        common = {
+            "Detect": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
+            "Output": "Open the folder where downloaded raw assets and converted output are stored.",
+            "Detect Version": "Check the CDN for the latest game TruthVersion. This is separate from the Kyouka application version.",
+            "Open Output Folder": "Open the folder where downloaded raw assets and converted output are stored.",
+            "Preview Targets": "Check the exact files and estimated download size before starting. The preview does not download game assets.",
+            "Start Download": "Download the exact targets selected by the Manifest, AssetBundle, File, and Exclude filters currently shown. This is the manual-filter action; it does not resolve or apply a selected Quick Target Preset. Preview first when you are unsure what the current filters match.",
+            "Download / Update Raw CDB": "Stage A raw download: fetch or update the official locked Master Data 0003.cdb / 0004.cdb and detached .sig files under your Output Folder, plus any checked post-download read-only C1/C2/C3 decode or non-Story export.",
+            "Load Manifests": "Load the CDN manifest index for the active TruthVersion so you can browse available asset categories.",
+            "Force Refresh": "Discard the in-memory manifest list and fetch the current manifest index again.",
+            "Inspect Manifest": "Open the selected CDN manifest and inspect its individual downloadable entries.",
+            "Download Selected Manifests": "Download the selected manifest targets. Review the selection first because a manifest can contain many files.",
+            "Add Files...": "Add one or more existing .unity3d, .awb, or .usm files for offline conversion.",
+            "Add Folder...": "Add a folder of supported raw assets for offline conversion. The files are not downloaded from the CDN.",
+            "Clear List": "⚠️ Remove the selected local conversion queue. This does not delete source files.",
+            "Run Local Conversion": "Convert the supported raw files already on disk using the enabled conversion options.",
+            "Decode": "Explain a Unit ID, Story ID, or asset filename using the project's known identifier conventions.",
+            "Reload List": "Reload the persisted failed download/conversion tasks from the application state file.",
+            "Retry All Failed": "Retry queued failures through their recorded stage. Existing validated raw files are reused for conversion retries.",
+            "Clear Failed List": "⚠️ Remove all saved failure records. This does not delete raw downloads or converted files.",
+            "Build .skel": "Build a Spine skeleton file from the selected Unit's available CYSP dependencies.",
+            "Download Dependencies": "Download the required Spine CYSP resources for the selected Unit before building its skeleton.",
+            "Check / Download Latest": "Validate the local Master DB, compare its published version, and download only when it is missing or outdated.",
+            "Save Settings to kyouka_config.json": "Validate and save the current output folder, worker limits, converter paths, and conversion choices.",
+            "Reset to Defaults": "⚠️ Restore the default application settings and save them. This does not delete downloaded assets.",
+            "Search Metadata": "Search the validated local Master DB by ID or text. Leave the query blank to browse the first records in the selected category.",
+            "Audit Tables": "Check required Master DB tables and lookup columns.",
+            "All DB Tables": "Browse the tables and columns discovered in the local Master DB.",
+            "Find Comment Fields": "Discover candidate comment/text columns, including fields outside the curated categories.",
+            "Export Search Results (JSON)": "Save the currently displayed Master DB records and full source fields to JSON.",
+            "Export Translation Entries": "Create translation-ready entries from the currently displayed database results, retaining source table, record key, field path, and context.",
+            "Export All Japanese Text": "Export Japanese-bearing source cells discovered across the Master DB. This may be a large file.",
+            "Export Category Corpus": "Stream all Japanese-bearing cells from the chosen metadata category, without limiting the export to the visible search results.",
+            "Export Unity Text": "Export Japanese text fields indexed from local Unity bundles. This is separate from the Master DB translation corpus.",
+            "Find Related CDN Assets": "Search current CDN manifests for candidates linked to the selected Master DB record. Matches are evidence to inspect, not guaranteed semantic ownership.",
+            "Cross-reference Unity": "Compare the selected database record with the local Unity object inventory while preserving evidence strength and source provenance.",
+            "Clear Log": "⚠️ Clear the activity history shown in the Log tab. This does not change downloaded files or saved failure records.",
+            "Save Log...": "Save the complete visible activity history to a text file for troubleshooting or sharing.",
+            "Cancel": "⚠️ Request safe cancellation. Active downloads/processes finish or stop at their next safe boundary and temporary partial files are cleaned up.",
+
+            "Close": "Close this information window. No downloaded files or saved settings are changed.",
+            "Project Repository": "Open the Kyouka Asset Explorer source repository, including releases, documentation, issues, and development history.",
+            "Support the Author": "Open the project's support page. This is optional and does not affect application features.",
+            "Download Metadata (0)": "Download the exact selected CDN resources discovered from the current Master DB search. The number in the label is the current selection count.",
+            "Clear": "⚠️ Remove the selected entries from the metadata download queue. This does not delete files already downloaded.",
+            "Send to Download Tab (Edit Filters)": "Copy the selected manifest/target into the Download tab so you can review or adjust its filters before downloading.",
+            "Download & Inspect Selected Bundle": "Download the selected exact AssetBundle if needed, then inspect its serialized Unity objects and metadata. This is a one-bundle investigation action.",
+            "Export Evidence Report (JSON)": "Save the current DB/CDN/Unity relationship findings as JSON, including evidence labels and provenance. Candidate matches are not guaranteed semantic links.",
+            "Download Selected CDN Files": "Download only the exact CDN entries selected in this results view. The application revalidates the manifest, path, hash, and size before starting.",
+            "Add Selected to Download Queue": "Add the selected exact CDN entries to the Download tab's metadata queue. You can review the combined selection before downloading.",
+            "Use as Download Target": "Transfer the selected exact CDN entry into the Download tab as a target so you can preview and process it there.",
+            "Copy Local Bundle Path": "Copy the local filesystem path of the selected Unity bundle to the clipboard.",
+            "Browse...": "Open a file or folder picker for the path field beside this button.",
+            "Double-click preset": "For an ordinary Quick Target Preset, double-click verifies the current TruthVersion against live manifests and applies the resolved filters only. A saved download recipe restores its filters and processing choices. Neither action opens Preview or starts a download; press Preview Targets and Start Download yourself. Delta recipes use the separate Run Delta Update action.",
+            "Run Delta Update": "Run the live Delta comparison, not a static filename preset. It checks the selected Master DB source and current CDN snapshot against saved baselines, applies your Bundle Content, Include A/V, and Download Options, exports changed Japanese DB rows, then presents the target breakdown for review and confirmation. This does not replace Start Download for manual filters.",
+            "Save Preset…": "Save the current Manifest/AssetBundle/File filters, exclusions, RegEx choice, content profile, existing-file mode, and conversion options as a reusable download recipe.",
+            "Delete Preset": "⚠️ Delete the selected user-saved recipe. Built-in shortcuts and Delta Update cannot be deleted.",
+            "Include A/V": "Include new or changed audio (.awb) and video (.usm) manifest targets in Delta Update. When Enable conversion after download is active, Audio (.wav) and Video (.mp4) conversion options apply to these files; otherwise they are kept as raw files.",
+            "RegEx": "Checked by default: Manifest Filter, AssetBundle Filter, and File Filter use regular expressions. Uncheck RegEx to treat those three fields as literal text. Except is always a comma-separated, case-insensitive filename exclusion and is not regex.",
+            "Strict cache-only: skip bundles not indexed yet (may miss new content)": "Only consider AssetBundles already present in the local content index when applying the selected content profile. This is faster and avoids downloading unknown bundles, but can miss new content or targets that have not been indexed.",
+            "Enable conversion after download (disable to keep raw files only)": "After each raw download, run enabled local extraction/conversion steps for selected content types. Turning this off keeps verified originals without conversion; a conversion failure does not invalidate the raw download.",
+            "Parallel Conversion / Parse Processes": "Choose how many separate Python processes may parse Unity bundles or convert files at once. More processes can improve multi-core throughput but consume more RAM. The effective count is capped by available CPUs and a hard application limit of 8.",
+            "Parallel Download Threads": "Choose how many network download threads run concurrently. This is I/O concurrency, not CPU-core usage; the application ceiling is 12 threads.",
+        }
+        if label.startswith("Download Metadata ("):
+            return (
+                "Download the exact selected CDN resources discovered from the current Master DB search. "
+                "The number in the label is the current selection count; the action revalidates each manifest target."
+            )
+        if label.startswith("Step 1:"):
+            return "Download the selected Unit's Spine CYSP dependencies from the current CDN. This prepares source assets for the skeleton builder."
+        if label.startswith("Step 2:"):
+            return "Build a Spine .skel file from the downloaded or existing CYSP dependency set for the selected Unit."
+        if label in common:
+            return common[label]
+        if isinstance(widget, (ttk.Checkbutton, ttk.Radiobutton, tk.Checkbutton, tk.Radiobutton)):
+            action = f"Turn on or off: {label or 'this option'}."
+        elif isinstance(widget, (ttk.Entry, tk.Entry, ttk.Spinbox, tk.Spinbox, ttk.Combobox)):
+            action = f"Enter or choose {label or 'a value'}."
+        elif isinstance(widget, (ttk.Button, tk.Button)):
+            action = f"Run the '{label or 'selected'}' action."
+        elif isinstance(widget, (ttk.Treeview,)):
+            action = "Select one or more rows to inspect, prepare, or act on them using the buttons below."
+        elif isinstance(widget, (ttk.Scale, tk.Scale)):
+            action = f"Adjust {label or 'this setting'}."
+        else:
+            action = f"Use this {kind.lower()} control."
+        if section:
+            return f"{section}\n{action}"
+        return action
+
+
+    def _notebook_tooltip_text(self, notebook: ttk.Notebook, event: Any) -> str:
+        """Explain workspace and nested tabs when the user hovers over a tab label."""
+        try:
+            index = notebook.index(f"@{event.x},{event.y}")
+            tab_id = notebook.tabs()[index]
+            tab_name = str(notebook.tab(tab_id, "text") or "").strip()
+        except (tk.TclError, IndexError, ValueError):
+            return ""
+        descriptions = {
+            "Download": "One continuous target-selection workspace. Double-click an ordinary preset to verify/apply its filters only; edit Manifest, AssetBundle, and File filters, set filename exclusions, post-download bundle content, and download options. Use the separate Preview tab, then Start Download.",
+            "Explorer": "Browse all CDN manifests (AssetBundles, Sound, Movie) in a 2-pane folder-and-file Explorer with clickable breadcrumbs, global alias/glossary search, Raw CDN Path toggle, tri-state checkboxes, bounded pagination, and exact handoff to Download without blanket CDN downloads.",
+            "Manifests": "Browse the CDN manifest index for the active TruthVersion. Load or refresh manifest lists, inspect individual entries, and send exact targets to Download.",
+            "Converter": "Convert existing .unity3d, .awb, and .usm files from disk without downloading them from the CDN.",
+            "Glossary": "Decode common asset paths, Story IDs, Unit IDs, and project naming conventions. Use this when a filename or identifier is unfamiliar.",
+            "Failed": "Review saved download and conversion failures. Retry routes each task through its failed stage and keeps unresolved work in the list.",
+            "Spine": "Download the CYSP dependencies for a Unit and build its Spine .skel skeleton file.",
+            "Settings": "Configure output folders, external conversion tools, network timeouts, download threads, CPU parsing/conversion processes, and conversion options.",
+            "Metadata": "Search and browse the external local Master DB, inspect Unit/skill/Event records, find related CDN/Unity evidence, and export Japanese translation data. When the database is missing, DB-dependent controls stay disabled until you click the Master DB header indicator to install a validated source.",
+            "Log": "View the session activity history, including download, parsing, conversion, retry, warning, and error messages. Download and parsing workflows open this tab automatically; logs remain available until cleared.",
+            "Preview": "Review the exact resolved manifest targets, counts, exclusions, and estimated byte size before starting a download. Preview is a main workspace tab beside Download.",
+        }
+        if tab_name in descriptions:
+            return descriptions[tab_name]
+        lowered = tab_name.casefold()
+        if "cdn filename" in lowered:
+            return "Exact CDN manifest matches for the selected metadata IDs. Select entries to download, queue, or use as a specific Download target."
+        if "unity" in lowered or "object" in lowered:
+            return "Local Unity object search results. Inspect Path IDs, object types, names, script metadata, and Japanese text without assuming a semantic DB link."
+        return f"Open the '{tab_name}' workspace/view. Hover its controls for action-specific instructions."
+
+    def _install_control_tooltips(self, container: tk.Misc | None = None) -> None:
+        """Attach a tooltip to every interactive control unless a precise one exists."""
+        widget_types = (
+            ttk.Button,
+            ttk.Checkbutton,
+            ttk.Radiobutton,
+            ttk.Entry,
+            ttk.Spinbox,
+            ttk.Combobox,
+            ttk.Treeview,
+            ttk.Scrollbar,
+            ttk.Scale,
+            ttk.Notebook,
+            ttk.Label,
+            tk.Label,
+            tk.Button,
+            tk.Checkbutton,
+            tk.Radiobutton,
+            tk.Entry,
+            tk.Spinbox,
+            tk.Scale,
+            tk.Listbox,
+            tk.Text,
+        )
+        root_widget = container or self.root
+        try:
+            if not root_widget.winfo_exists():
+                return
+            stack = list(root_widget.winfo_children())
+        except tk.TclError:
+            return
+        registry = getattr(self, "_explicit_widget_tooltips", None)
+        explicit_widgets = set(registry) if isinstance(registry, Mapping) else set()
+        while stack:
+            widget = stack.pop()
+            try:
+                stack.extend(widget.winfo_children())
+            except tk.TclError:
+                pass
+            if not isinstance(widget, widget_types):
+                continue
+            if getattr(widget, "_kyouka_tooltip_attached", False):
+                continue
+            try:
+                if isinstance(widget, ttk.Notebook):
+                    HoverTooltip(
+                        widget,
+                        lambda event, target=widget: self._notebook_tooltip_text(target, event),
+                        delay_ms=90,
+                    )
+                    continue
+                if isinstance(widget, (ttk.Label, tk.Label)) and widget not in explicit_widgets:
+                    cursor = str(widget.cget("cursor") or "").casefold()
+                    if cursor not in {"hand2", "hand"}:
+                        continue
+                HoverTooltip(
+                    widget,
+                    lambda _event, target=widget: self._tooltip_widget_text(target),
+                    delay_ms=90,
+                )
+            except (tk.TclError, AttributeError):
+                continue
+
+    def _build_menubar(self) -> None:
+        menubar = tk.Menu(self.root)
+        options_menu = tk.Menu(menubar, tearoff=False)
+        options_menu.add_command(
+            label="Edit User Aliases (user_aliases.json)...",
+            command=self._edit_user_aliases,
+        )
+        options_menu.add_command(
+            label="Open Alias Folder...",
+            command=self._open_alias_folder,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Reload Aliases",
+            command=self._reload_aliases,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Open Output Folder...",
+            command=self._open_output_folder,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Exit Kyouka",
+            command=lambda: self._on_close(force_quit=True),
+        )
+        menubar.add_cascade(label="Options", menu=options_menu)
+        self.options_menu = options_menu
+        self._options_menu_tooltip = HoverTooltip(
+            options_menu, self._options_menu_tooltip_text, delay_ms=90
+        )
+
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(label="Quick Guide", command=self._show_help, accelerator="F1")
+        help_menu.add_command(label="About Kyouka Asset Explorer", command=self._show_about)
+        help_menu.add_separator()
+        help_menu.add_command(label="Support the Author...", command=self._show_support)
+        help_menu.add_command(label="Project Repository", command=self._open_project_repository)
+        help_menu.add_command(label="Report an Issue", command=self._open_issue_tracker)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        self.help_menu = help_menu
+        self._help_menu_tooltip = HoverTooltip(
+            help_menu, self._help_menu_tooltip_text, delay_ms=90
+        )
+        self.root.configure(menu=menubar)
+        self.root.bind("<F1>", lambda _event: self._show_help())
+
+    def _options_menu_tooltip_text(self, event: Any) -> str:
+        """Explain each Options-menu command when the user hovers over its row."""
+        try:
+            index = self.options_menu.index(f"@{event.x},{event.y}")
+            if self.options_menu.type(index) != "command":
+                return ""
+            label = str(self.options_menu.entrycget(index, "label") or "")
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return ""
+        descriptions = {
+            "Edit User Aliases (user_aliases.json)...": (
+                "Open user_aliases.json in your default editor. Creates a clean schema_version=1 "
+                "template if missing, and never overwrites an existing malformed file."
+            ),
+            "Open Alias Folder...": "Open the directory containing user_aliases.json.",
+            "Reload Aliases": (
+                "Clear cached alias indexes and reload user_aliases.json and packaged aliases "
+                "without restarting the application."
+            ),
+            "Open Output Folder...": (
+                "Open the configured output directory containing downloaded raw assets, manifests, "
+                "and converted files."
+            ),
+            "Exit Kyouka": (
+                "Exit Kyouka Asset Explorer cleanly. If a background task is active, requests cancellation "
+                "and waits for safe shutdown before closing."
+            ),
+        }
+        return descriptions.get(label, "")
+
+    def _edit_user_aliases(self) -> None:
+        """Ensure a valid template exists if missing (never overwriting corrupt JSON), then open it."""
+        try:
+            target, created, warning = ensure_user_aliases_template()
+        except TimeoutError as exc:
+            self._append_log("error", f"Timed out locking user_aliases.json: {exc}")
+            messagebox.showerror(
+                "User Aliases Busy",
+                f"Could not acquire lock for user_aliases.json:\n{exc}",
+                parent=self.root,
+            )
+            return
+        if warning is not None:
+            self._append_log("warn", f"User aliases file warning ({target.name}): {warning}")
+            messagebox.showwarning(
+                "User Aliases JSON Warning",
+                (
+                    f"{warning}\n\n"
+                    "The existing file was preserved without modification. "
+                    "It will now be opened so you can review and fix it directly."
+                ),
+                parent=self.root,
+            )
+        elif created:
+            self._append_log("info", f"Created user_aliases.json template at {target}.")
+        try:
+            _open_file_in_os(target)
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Open Aliases File",
+                f"Could not open {target}:\n{exc}",
+                parent=self.root,
+            )
+
+    def _open_alias_folder(self) -> None:
+        """Open the runtime state folder containing user_aliases.json."""
+        target = runtime_state_path("user_aliases.json")
+        try:
+            _open_folder_in_os(target.parent)
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Open Alias Folder",
+                f"Could not open {target.parent}:\n{exc}",
+                parent=self.root,
+            )
+
+    def _reload_aliases(self) -> None:
+        """Clear cached AliasCatalog & IntentResolver instances, reload user_aliases.json, and refresh Glossary, Explorer, and Metadata."""
+        MetadataCatalog.clear_japanese_text_cache()
+        self._invalidate_explorer_alias_cache()
+        catalog = AliasCatalog()
+        warnings = catalog.warnings
+        if warnings:
+            joined = "; ".join(warnings)
+            self._append_log("warn", f"Aliases reloaded with warnings: {joined}")
+            if hasattr(self, "_set_metadata_alias_banner"):
+                self._set_metadata_alias_banner(f"Alias reload warning: {joined}")
+            if hasattr(self, "stage_var"):
+                self.stage_var.set("Aliases reloaded with warnings (see Log).")
+            messagebox.showwarning(
+                "Alias Reload Warnings",
+                f"Aliases were reloaded, but warnings were reported:\n\n{joined}",
+                parent=self.root,
+            )
+        else:
+            self._append_log(
+                "success",
+                "Reloaded packaged and user aliases cleanly without restarting.",
+            )
+            if hasattr(self, "_set_metadata_alias_banner"):
+                self._set_metadata_alias_banner("")
+            if hasattr(self, "stage_var"):
+                self.stage_var.set("Aliases reloaded cleanly.")
+
+    def _help_menu_tooltip_text(self, event: Any) -> str:
+        """Explain each Help-menu command when the user hovers over its row."""
+        try:
+            index = self.help_menu.index(f"@{event.x},{event.y}")
+            if self.help_menu.type(index) != "command":
+                return ""
+            label = str(self.help_menu.entrycget(index, "label") or "")
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return ""
+        descriptions = {
+            "Quick Guide": "Open the beginner guide covering Delta Update, Quick Target Presets, download filters, conversion, metadata, and the main workflows. You can also press F1.",
+            "About Kyouka Asset Explorer": "Show the application version, project identity, credits, and project links.",
+            "Support the Author...": "Open the optional support dialog. This does not unlock or change application features.",
+            "Project Repository": "Open the public GitHub repository containing source code, releases, documentation, and development history.",
+            "Report an Issue": "Open the GitHub issue tracker to report a reproducible bug or request a feature. Include steps, expected behavior, actual behavior, and relevant logs.",
+        }
+        return descriptions.get(label, "")
+
+    @staticmethod
+    def _open_external_url(url: str) -> None:
+        try:
+            webbrowser.open(url, new=2)
+        except Exception:
+            pass
+
+    def _open_project_repository(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta")
+
+    def _open_issue_tracker(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues")
+
+    def _show_support(self, parent: tk.Misc | None = None) -> None:
+        """Open one support dialog and keep it above the window that requested it."""
+        if self._support_dialog is not None:
+            try:
+                if self._support_dialog.window.winfo_exists():
+                    self._support_dialog.window.lift()
+                    self._support_dialog.window.focus_force()
+                    return
+            except tk.TclError:
+                pass
+            self._support_dialog = None
+        self._support_dialog = SupportAuthorDialog(parent or self.root)
+

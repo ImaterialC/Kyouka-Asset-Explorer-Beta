@@ -1,0 +1,419 @@
+class PayloadSnifferAndMonoBehaviourTests(unittest.TestCase):
+    def test_payload_sniffer_matrix_and_precedence(self) -> None:
+        self.assertEqual(sniff_text_asset_payload(b""), TextAssetPayloadKind.EMPTY)
+        self.assertEqual(sniff_text_asset_payload(b"CYSP\x00\x01"), TextAssetPayloadKind.SPINE_CYSP)
+        self.assertEqual(
+            sniff_text_asset_payload(b"\xef\xbb\xbf{\"k\": \"v\"}"),
+            TextAssetPayloadKind.JSON,
+        )
+        self.assertEqual(
+            sniff_text_asset_payload(b"plain utf8 text"),
+            TextAssetPayloadKind.UTF8_TEXT,
+        )
+        self.assertEqual(
+            sniff_text_asset_payload(b"\xff\xfeA\x00B\x00"),
+            TextAssetPayloadKind.UTF16_UNSUPPORTED,
+        )
+        self.assertEqual(
+            sniff_text_asset_payload(b"\xfe\xff\x00A\x00B"),
+            TextAssetPayloadKind.UTF16_UNSUPPORTED,
+        )
+        self.assertEqual(
+            sniff_text_asset_payload(b"\x80\x81\x00\xff"),
+            TextAssetPayloadKind.BINARY_OPAQUE,
+        )
+
+        # Story binary with first argument > 4096 bytes must NOT false-negative!
+        long_story = _build_story_payload([(CommandId.PRINT.value, [JP_HELLO * 2000])])
+        self.assertGreater(len(long_story), 5000)
+        self.assertEqual(sniff_text_asset_payload(long_story), TextAssetPayloadKind.STORY_BINARY)
+
+        # Conflict precedence: payload wins over filename
+        self.assertEqual(
+            classify_text_asset_name("storydata_fake.txt", payload=b"{\"a\": 1}"),
+            BundleContentProfile.TEXT_ONLY.value,
+        )
+        self.assertEqual(
+            classify_text_asset_name("notes.bytes", payload=long_story),
+            BundleContentProfile.STORY_ONLY.value,
+        )
+        self.assertEqual(
+            classify_text_asset_name("readme.txt", payload=b"CYSP1234"),
+            BundleContentProfile.SPINE_ONLY.value,
+        )
+
+    def test_consttext_and_subtitle_honest_extraction(self) -> None:
+        # Pure extract_consttext_records
+        ct_tree = {
+            "m_Name": "ConstText",
+            "dataArray": [
+                {"TextId": 10, "TextString": JP_CONST},
+                {"TextId": 10, "TextString": JP_HELLO},
+                "malformed_row",
+                {"TextId": 20},
+                {"TextId": 30, "TextString": JP_WORLD * 50},
+            ],
+        }
+        ct_res = extract_consttext_records(ct_tree, max_records=100, max_text_length=20)
+        self.assertTrue(ct_res.valid_shape)
+        self.assertEqual(ct_res.record_count, 2)
+        self.assertEqual(ct_res.duplicate_text_id_count, 1)
+        self.assertEqual(ct_res.invalid_row_count, 2)
+        self.assertEqual(ct_res.missing_field_row_count, 1)
+        self.assertEqual(ct_res.oversized_text_count, 1)
+        self.assertTrue(ct_res.truncated)
+        self.assertEqual(ct_res.truncation_reasons, ("max_text_length",))
+
+        # SubtitleData honest partial & skipped_bounds
+        sub_tree = {
+            "m_Name": "SubTest",
+            "recordList": [
+                {"startTime": 0.0, "endTime": 1.0, "text": JP_SUB},
+                "not_a_mapping",
+                {"startTime": 2.0, "endTime": 3.0, "text": JP_SUB * 10},
+            ],
+        }
+        sub_res = extract_subtitle_records(sub_tree, max_records=10, max_text_length=10)
+        self.assertEqual(sub_res.status, "partial")
+        self.assertTrue(sub_res.truncated)
+        self.assertEqual(sub_res.clipped_text_count, 1)
+        self.assertEqual(sub_res.invalid_row_count, 1)
+
+        over_sub = extract_subtitle_records(
+            {"recordList": [{"startTime": 0, "endTime": 1, "text": "a"}] * 5},
+            max_records=2,
+        )
+        self.assertTrue(over_sub.skipped_bounds)
+        self.assertEqual(over_sub.status, "skipped_bounds")
+
+        # extract_monobehaviour_structures writes .consttext.json and reports max_objects truncation
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            ct_obj = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=101,
+                data={"m_Name": "ConstText", "m_Script": _make_script_ref("ConstTextScriptableObject", "Elements")},
+                typetree={"m_Name": "ConstText", "dataArray": [{"TextId": 1, "TextString": JP_CONST}]},
+                has_custom_node=True,
+            )
+            env = SimpleNamespace(objects=[ct_obj])
+            ex, sk, errs = extract_monobehaviour_structures(
+                env=env,
+                bundle_name="consttext_consttext.unity3d",
+                bundle_path=out_dir / "consttext_consttext.unity3d",
+                bundle_raw_path="a/consttext_consttext.unity3d",
+                base_dir=out_dir,
+            )
+            self.assertEqual(ex, 1)
+            self.assertEqual(errs, [])
+            emitted = list(out_dir.rglob("*.consttext.json"))
+            self.assertEqual(len(emitted), 1)
+            payload = json.loads(emitted[0].read_text(encoding="utf-8"))
+            self.assertEqual(payload["source_type"], "Elements.ConstTextScriptableObject")
+            self.assertEqual(payload["records"][0]["text"], JP_CONST)
+
+            # max_objects truncation is explicitly reported
+            ex2, sk2, errs2 = extract_monobehaviour_structures(
+                env=SimpleNamespace(objects=[ct_obj, ct_obj]),
+                bundle_name="big.unity3d",
+                bundle_path=out_dir / "big.unity3d",
+                bundle_raw_path="a/big.unity3d",
+                base_dir=out_dir,
+                max_objects=1,
+            )
+            self.assertTrue(any("max_objects=1" in e for e in errs2))
+
+
+class UnityTextExporterAndParserLabTests(unittest.TestCase):
+    def test_g07_never_calls_unitypy_on_forbidden_files_or_magic(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            in_dir = Path(td) / "inputs"
+            out_dir = Path(td) / "out"
+            in_dir.mkdir()
+            (in_dir / "master.cdb").write_bytes(struct.pack("<I", V3_MAGIC) + b"\x00" * 16)
+            (in_dir / "master.cdb.sig").write_bytes(b"sigbytes")
+            (in_dir / "data.sqlite").write_bytes(SQLITE_MAGIC + b"\x00" * 16)
+            (in_dir / "disguised_sqlite.unity3d").write_bytes(SQLITE_MAGIC + b"\x00" * 16)
+            (in_dir / "disguised_v4.asset").write_bytes(struct.pack("<I", V4_MAGIC) + b"\x00" * 16)
+
+            fake_unitypy = SimpleNamespace(
+                load=mock.Mock(side_effect=AssertionError("UnityPy.load must NOT be called!"))
+            )
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=fake_unitypy):
+                report = export_unity_bundle_texts(in_dir, out_dir, export_format="csv")
+                self.assertEqual(report["exit_code"], 0)
+                self.assertEqual(report["processed_bundles"], 0)
+                self.assertEqual(report["skipped_non_unity_files"], 5)
+                fake_unitypy.load.assert_not_called()
+
+                # Direct unsupported file fails cleanly with exit_code 1
+                direct = export_unity_bundle_texts(
+                    in_dir / "master.cdb",
+                    Path(td) / "out_direct",
+                    export_format="csv",
+                )
+                self.assertEqual(direct["exit_code"], 1)
+                self.assertEqual(direct["outcome"], "failed")
+                fake_unitypy.load.assert_not_called()
+
+    def test_end_to_end_export_formula_hardening_zero_jp_coverage_and_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            in_dir = Path(td) / "bundles"
+            out_dir = Path(td) / "export"
+            report_path = Path(td) / "report.json"
+            in_dir.mkdir()
+            bundle_path = in_dir / "mixed.unity3d"
+            bundle_path.write_bytes(b"UnityFS-fake-header")
+
+            story_bytes = _build_story_payload([
+                (CommandId.PRINT.value, [JP_KYOUKA, f"={JP_HELLO}"]),
+                (CommandId.PLACE.value, [JP_PLACE]),
+            ])
+            story_obj = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=1,
+                data={"m_Name": "storydata_1001", "m_Script": story_bytes},
+            )
+            json_obj = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=2,
+                data={"m_Name": "config.json", "m_Script": json.dumps({"msg": f"+{JP_WORLD}"}).encode("utf-8")},
+            )
+            ct_obj = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=3,
+                data={"m_Name": "ConstText", "m_Script": _make_script_ref("ConstTextScriptableObject", "Elements")},
+                typetree={"m_Name": "ConstText", "dataArray": [{"TextId": 42, "TextString": JP_CONST}]},
+                has_custom_node=True,
+            )
+            sub_obj = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=4,
+                data={"m_Name": "MovieSub", "m_Script": _make_script_ref("SubtitleData", "Elements")},
+                typetree={"m_Name": "MovieSub", "recordList": [{"startTime": 0.0, "endTime": 1.0, "text": JP_SUB}]},
+                has_custom_node=True,
+            )
+            unparsed_mb = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=5,
+                data={"m_Name": "Label", "m_Script": _make_script_ref("UILabel", "")},
+                generic_header_only=True,
+            )
+            fake_env = SimpleNamespace(
+                objects=[story_obj, json_obj, ct_obj, sub_obj, unparsed_mb],
+                files={"CAB-test": object()},
+                version="2021.3.0f1",
+            )
+            fake_unitypy = SimpleNamespace(load=lambda _p: fake_env, __version__="1.25.0-fake")
+
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=fake_unitypy):
+                report = export_unity_bundle_texts(
+                    in_dir,
+                    out_dir,
+                    export_format="all",
+                    report_json_path=report_path,
+                )
+
+            # Unparsed MonoBehaviour makes outcome honestly partial (exit_code 2)
+            self.assertEqual(report["outcome"], "partial")
+            self.assertEqual(report["exit_code"], 2)
+            self.assertEqual(report["unparsed_monobehaviour_count"], 1)
+            self.assertIn("Assembly-CSharp.dll::UILabel", report["unparsed_monobehaviour_classes"])
+            self.assertEqual(Path(report["export_dir"]).resolve(), out_dir.resolve())
+
+            # CSV formula hardening vs raw JSON preservation
+            with (out_dir / "unity_jp_text.csv").open("r", encoding="utf-8", newline="") as fh:
+                csv_rows = list(csv.DictReader(fh))
+            json_rows = json.loads((out_dir / "unity_jp_text.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(csv_rows), len(json_rows))
+            csv_texts = {r["source_text"] for r in csv_rows}
+            json_texts = {r["source_text"] for r in json_rows}
+            self.assertIn(f"'={JP_HELLO}", csv_texts)
+            self.assertIn(f"={JP_HELLO}", json_texts)
+            self.assertIn(f"'+{JP_WORLD}", csv_texts)
+            self.assertIn(f"+{JP_WORLD}", json_texts)
+
+            # Coverage JSON & report JSON contain zero raw JP characters
+            cov_raw = (out_dir / "unity_jp_coverage.json").read_text(encoding="utf-8")
+            self.assertNotIn(JP_KYOUKA, cov_raw)
+            self.assertNotIn(JP_HELLO, cov_raw)
+            self.assertTrue(report_path.is_file())
+
+            # Rollback fault injection (overwrite=True restores original files byte-identically)
+            orig_csv = (out_dir / "unity_jp_text.csv").read_bytes()
+            orig_cov = (out_dir / "unity_jp_coverage.json").read_bytes()
+            real_promote = __import__("src.unity_text_export", fromlist=["_atomic_promote"])._atomic_promote
+            call_count = {"n": 0}
+
+            def _failing_promote(*args, **kwargs):
+                call_count["n"] += 1
+                if call_count["n"] == 2:
+                    raise OSError("Simulated promotion failure on second output")
+                return real_promote(*args, **kwargs)
+
+            with (
+                mock.patch("src.unity_text_export._get_unitypy", return_value=fake_unitypy),
+                mock.patch("src.unity_text_export._atomic_promote", side_effect=_failing_promote),
+            ):
+                failed_rep = export_unity_bundle_texts(
+                    in_dir,
+                    out_dir,
+                    export_format="csv",
+                    overwrite=True,
+                )
+            self.assertEqual(failed_rep["outcome"], "failed")
+            self.assertEqual(failed_rep["exit_code"], 1)
+            self.assertEqual((out_dir / "unity_jp_text.csv").read_bytes(), orig_csv)
+            self.assertEqual((out_dir / "unity_jp_coverage.json").read_bytes(), orig_cov)
+
+            # ParserLab honest partial reporting
+            with mock.patch("src.parser_lab._get_unitypy", return_value=fake_unitypy):
+                lab_rep = run_parser_lab(bundle_path)
+            self.assertEqual(lab_rep.outcome, "partial")
+            self.assertIn("Assembly-CSharp.dll::UILabel", lab_rep.unparsed_monobehaviour_classes)
+            self.assertEqual(lab_rep.text_asset_payload_kinds.get("story_binary"), 1)
+            self.assertEqual(lab_rep.text_asset_payload_kinds.get("json"), 1)
+
+    def test_cli_export_unity_text_argument_parsing(self) -> None:
+        parser = cli_mod._build_arg_parser()
+        args = parser.parse_args([
+            "--export-unity-text",
+            "in_dir",
+            "--export-dir",
+            "out_dir",
+            "--export-format",
+            "all",
+            "--unity-overwrite",
+            "--include-non-japanese",
+            "--report-json",
+            "rep.json",
+        ])
+        self.assertEqual(args.export_unity_text, "in_dir")
+        self.assertEqual(args.export_dir, "out_dir")
+        self.assertEqual(args.export_format, "all")
+        self.assertTrue(args.unity_overwrite)
+        self.assertTrue(args.include_non_japanese)
+        self.assertEqual(args.report_json, "rep.json")
+
+    def test_story_deserializer_mid_command_max_fields_unknown_cap_and_arg_size_skip(self) -> None:
+        # 1) max_fields hit mid-command after emitting arg[0] still records StoryCommandRecord & counts
+        mid_payload = _build_story_payload([
+            (CommandId.PRINT.value, [JP_KYOUKA, JP_HELLO]),
+            (CommandId.TITLE.value, [JP_TITLE]),
+        ])
+        mid_res = extract_story_command_texts(mid_payload, max_fields=1)
+        self.assertTrue(mid_res.truncated)
+        self.assertIn("max_fields", mid_res.truncation_reasons)
+        self.assertFalse(mid_res.total_commands_exact)
+        self.assertEqual(len(mid_res.text_fields), 1)
+        self.assertEqual(mid_res.total_commands, 1)
+        self.assertEqual(len(mid_res.commands), 1)
+        self.assertEqual(mid_res.commands[0].command_id, CommandId.PRINT.value)
+        self.assertEqual(mid_res.commands[0].arguments[0], JP_KYOUKA)
+        self.assertIn(f"{CommandId.PRINT.value}:PRINT", mid_res.command_id_counts)
+
+        # 2) unknown_command_counts keys are capped at MAX_STORY_COMMAND_ID_KEYS
+        unknown_cmds = [(2000 + i, [JP_HELLO]) for i in range(MAX_STORY_COMMAND_ID_KEYS + 5)]
+        unknown_payload = _build_story_payload(unknown_cmds)
+        unknown_res = extract_story_command_texts(unknown_payload)
+        self.assertEqual(len(unknown_res.unknown_command_counts), MAX_STORY_COMMAND_ID_KEYS)
+        self.assertTrue(unknown_res.command_id_counts_truncated)
+
+        # 3) Oversized positive argument is skipped before copying/decoding
+        oversized_payload = _build_story_payload([(CommandId.PRINT.value, [JP_HELLO * 20])])
+        with mock.patch(
+            "src.story_deserializer._decode_story_argument_strict",
+            side_effect=AssertionError("Must not copy/decode oversized positive argument"),
+        ):
+            oversized_res = extract_story_command_texts(oversized_payload, max_text_length=2)
+        self.assertTrue(oversized_res.truncated)
+        self.assertIn("max_text_length", oversized_res.truncation_reasons)
+        self.assertEqual(oversized_res.oversized_text_count, 1)
+
+    def test_unity_text_surrogate_rejection_bom_json_and_generic_typetree_levels(self) -> None:
+        # surrogateescape lone surrogate str must fail strict decode cleanly
+        bad_str = "valid_prefix_" + ("\udc80" * 4)
+        self.assertIsNone(decode_text_asset_payload(bad_str))
+
+        # UTF-8 BOM str JSON flattens cleanly without false Malformed JSON
+        bom_json_str = "\ufeff" + json.dumps({"msg": JP_KYOUKA}, ensure_ascii=False)
+        decoded_bom = decode_text_asset_payload(bom_json_str)
+        self.assertEqual(decoded_bom, json.dumps({"msg": JP_KYOUKA}, ensure_ascii=False))
+        bom_res = extract_text_asset_fields_detailed(bom_json_str)
+        self.assertEqual(len(bom_res.fields), 1)
+        self.assertEqual(bom_res.fields[0].field_path, "m_Script.msg")
+        self.assertEqual(bom_res.fields[0].source_text, JP_KYOUKA)
+
+        # Generic MonoBehaviour header detection supports "level" and fails closed on empty/root-only
+        self.assertTrue(_is_generic_monobehaviour_header_node([]))
+        self.assertTrue(_is_generic_monobehaviour_header_node([{"level": 0, "name": "Base"}]))
+        self.assertTrue(_is_generic_monobehaviour_header_node([{"m_Level": 0, "m_Name": "MonoBehaviour"}]))
+        self.assertFalse(
+            has_game_specific_typetree(
+                SimpleNamespace(serialized_type=SimpleNamespace(node=[{"level": 0, "name": "Base"}])),
+                SimpleNamespace(),
+            )
+        )
+        # Preserve unnamed test node compatibility
+        self.assertFalse(_is_generic_monobehaviour_header_node([{"type": "UnitSkillLabel"}]))
+
+    def test_bundle_content_index_story_sniffer_utf8_and_v5_fail_closed(self) -> None:
+        # 1) cmd_id > 1024 and > 8 leading zero-arg commands accepted
+        many_zero_args = b"".join(
+            struct.pack(">Hi", 2000 + i, 0) for i in range(12)
+        ) + _pack_story_command(3000, [_encode_story_arg(JP_KYOUKA)])
+        self.assertEqual(sniff_text_asset_payload(many_zero_args), TextAssetPayloadKind.STORY_BINARY)
+
+        # 2) Long first argument (>4096 bytes) requires arg_len % 4 == 0
+        bad_mod4_len = 5001
+        bad_long_story = struct.pack(">Hi", CommandId.PRINT.value, bad_mod4_len) + (b"A" * bad_mod4_len)
+        self.assertNotEqual(sniff_text_asset_payload(bad_long_story), TextAssetPayloadKind.STORY_BINARY)
+
+        # 3) Plain UTF8_TEXT does NOT become STORY_ONLY when "storydata" is only in bundle name
+        self.assertEqual(
+            classify_text_asset_name(
+                "notes.txt",
+                "storydata_1001001.unity3d",
+                payload=b"plain utf8 notes",
+            ),
+            BundleContentProfile.TEXT_ONLY.value,
+        )
+        # Object name containing "storydata" still routes to STORY_ONLY
+        self.assertEqual(
+            classify_text_asset_name(
+                "storydata_1001001",
+                "misc.unity3d",
+                payload=b"corrupt",
+            ),
+            BundleContentProfile.STORY_ONLY.value,
+        )
+
+        # 4) v5 cache entries missing/empty scan_status fail closed to "partial"
+        with tempfile.TemporaryDirectory() as td:
+            idx_path = Path(td) / "v5_missing_status.json"
+            key = BundleContentIndex._key("tok", "a/b.unity3d", manifest_content_md5="a" * 32)
+            idx_path.write_text(
+                json.dumps(
+                    {
+                        "format_version": INDEX_FORMAT_VERSION,
+                        "bundles": {
+                            key: {
+                                "hash": "tok",
+                                "size": 100,
+                                "path": "a/b.unity3d",
+                                "name": "b.unity3d",
+                                "manifest_content_md5": "a" * 32,
+                                "local_sha256": "",
+                                "content": {"image_assets": 1},
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            reloaded = BundleContentIndex(idx_path)
+            found = reloaded.lookup("tok", 100, "a/b.unity3d", manifest_content_md5="a" * 32)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found.scan_status, "partial")
+

@@ -1,0 +1,440 @@
+def stage_cdb_jp_texts(
+    sqlite_path: Path,
+    export_dir: Path,
+    *,
+    export_scope: str,
+    formats: tuple[str, ...],
+    limits: ReadLimits,
+    input_meta: Mapping[str, Any] | None = None,
+    sqlite_meta: Mapping[str, Any] | None = None,
+    excluded_table_columns: Mapping[str, AbstractSet[str]] | None = None,
+    tier1_logical_by_phys: Mapping[str, str] | None = None,
+    tier1_subtraction_summary: Mapping[str, Any] | None = None,
+) -> tuple[
+    list[tuple[Path, Path, os.stat_result, str, str, str, int, str, int]],
+    dict[str, Any],
+    dict[str, Any],
+    list[str],
+]:
+    """Run Stages 1–4 and stage ``unmapped_jp``/``all_jp`` + ``cdb_jp_coverage.json``.
+
+    Does NOT promote files to final paths; returns staged promotion tuples so
+    callers can promote Tier 1, Tier 2, and coverage outputs atomically together.
+    """
+    scope = normalize_export_scope(export_scope)
+    export_stem = export_stem_for_scope(scope)
+    if export_stem is None:
+        raise CdbError("export_config", "stage_cdb_jp_texts requires scope 'tier1_plus_residual' or 'full_jp'.")
+
+    started = time.monotonic()
+
+    # Stage 1: Discovery (dedicated read-only connection)
+    discovery = discover_jp_tables(
+        sqlite_path,
+        limits,
+        excluded_table_columns=excluded_table_columns,
+        tier1_logical_by_phys=tier1_logical_by_phys,
+    )
+
+    # Stages 2 & 3: Twin deduplication (dedicated read-only connection)
+    dedup = deduplicate_jp_tables(sqlite_path, discovery, limits)
+
+    # Stage 4: Streaming export (dedicated read-only connection)
+    staged_promotions: list[tuple[Path, Path, os.stat_result, str, str, str, int, str, int]] = []
+    temp_items: list[tuple[Path, Path, str, str]] = []
+    coverage_temp_path: Path | None = None
+
+    connection, export_ticks = _open_readonly_sqlite(sqlite_path, limits, stage="full_jp_export")
+    try:
+        total_cells = 0
+        total_utf8_bytes = 0
+        total_jp_columns = 0
+        exported_tables_count = 0
+        pk_arity_breakdown = {"pk_less": 0, "single_pk": 0, "composite_pk": 0}
+        unique_digests: set[bytes] = set()
+        unique_strings_capped = False
+        coverage_tables: list[dict[str, Any]] = []
+
+        with ExitStack() as stack:
+            csv_writers: list[csv.DictWriter[str]] = []
+            json_streams: list[tuple[Any, list[bool]]] = []
+            open_streams: list[Any] = []
+
+            for fmt in formats:
+                filename = f"{export_stem}.{fmt}"
+                final_path = export_dir / filename
+                fd, temp_name = tempfile.mkstemp(
+                    prefix=f".{filename}.",
+                    suffix=".stage",
+                    dir=export_dir,
+                )
+                temp_path = Path(temp_name)
+                temp_items.append((temp_path, final_path, filename, fmt))
+                if fmt in {"csv", "tsv"}:
+                    stream = stack.enter_context(
+                        os.fdopen(fd, "w", encoding="utf-8-sig", newline="")
+                    )
+                    open_streams.append(stream)
+                    writer = csv.DictWriter(
+                        stream,
+                        fieldnames=CDB_FULL_EXPORT_FIELDS,
+                        delimiter="\t" if fmt == "tsv" else ",",
+                        lineterminator="\n",
+                        extrasaction="ignore",
+                    )
+                    writer.writeheader()
+                    csv_writers.append(writer)
+                else:
+                    stream = stack.enter_context(os.fdopen(fd, "w", encoding="utf-8"))
+                    open_streams.append(stream)
+                    stream.write("[\n")
+                    json_streams.append((stream, [True]))
+
+            try:
+                for group in dedup.groups:
+                    table = group.canonical_table
+                    jp_cols_sorted = tuple(sorted(table.remaining_jp_cols))
+                    if not jp_cols_sorted:
+                        continue
+
+                    if scope == "full_jp":
+                        row_scope = "unexpected_table" if not table.is_v1 else "full_jp"
+                        source_table_label = table.table_name
+                    else:
+                        row_scope = group.origin
+                        source_table_label = (
+                            table.tier1_logical_table
+                            if row_scope == "tier1_residual_column" and table.tier1_logical_table
+                            else table.table_name
+                        )
+
+                    col_cells = {c: 0 for c in jp_cols_sorted}
+                    col_bytes = {c: 0 for c in jp_cols_sorted}
+                    col_unique: dict[str, set[bytes]] = {c: set() for c in jp_cols_sorted}
+                    col_unique_capped = {c: False for c in jp_cols_sorted}
+                    table_unique_tracked = 0
+                    table_exported_cells = 0
+
+                    for pk_token, record_key, jp_vals in _iter_table_export_rows(
+                        connection, table, jp_cols_sorted
+                    ):
+                        for col_name, raw_val in zip(jp_cols_sorted, jp_vals):
+                            if not isinstance(raw_val, str) or not contains_japanese_text(raw_val):
+                                continue
+                            raw_utf8 = raw_val.encode("utf-8")
+                            digest_bytes = hashlib.sha256(raw_utf8).digest()
+                            short_digest = digest_bytes[:16]
+                            text_sha256 = digest_bytes.hex()
+
+                            entry_id = (
+                                f"{_escape_entry_id_part(table.table_name)}:"
+                                f"{_escape_entry_id_part(pk_token)}:"
+                                f"{_escape_entry_id_part(col_name)}"
+                            )
+                            entry = {
+                                "entry_id": entry_id,
+                                "scope": row_scope,
+                                "source_table": source_table_label,
+                                "obfuscated_table": table.table_name,
+                                "twin_status": group.twin_status,
+                                "twin_count": len(group.twin_tables),
+                                "record_key": record_key,
+                                "field": col_name,
+                                "declared_type": table.col_types.get(col_name, ""),
+                                "text_sha256": text_sha256,
+                                "source_text": raw_val,
+                                "translation": "",
+                            }
+                            if csv_writers:
+                                safe_row = {
+                                    field_name: (
+                                        ""
+                                        if entry.get(field_name) is None
+                                        else spreadsheet_safe_cell(entry.get(field_name, ""))
+                                    )
+                                    for field_name in CDB_FULL_EXPORT_FIELDS
+                                }
+                                for writer in csv_writers:
+                                    writer.writerow(safe_row)
+                            for jstream, first_flag in json_streams:
+                                if not first_flag[0]:
+                                    jstream.write(",\n")
+                                json.dump(entry, jstream, ensure_ascii=False)
+                                first_flag[0] = False
+
+                            col_cells[col_name] += 1
+                            col_bytes[col_name] += len(raw_utf8)
+                            if short_digest not in col_unique[col_name]:
+                                if table_unique_tracked < MAX_TRACKED_UNIQUE_STRINGS:
+                                    col_unique[col_name].add(short_digest)
+                                    table_unique_tracked += 1
+                                else:
+                                    col_unique_capped[col_name] = True
+
+                            if short_digest not in unique_digests:
+                                if len(unique_digests) < MAX_TRACKED_UNIQUE_STRINGS:
+                                    unique_digests.add(short_digest)
+                                else:
+                                    unique_strings_capped = True
+
+                            table_exported_cells += 1
+                            total_cells += 1
+                            total_utf8_bytes += len(raw_utf8)
+
+                    active_jp_col_entries = [
+                        {
+                            "column_name": col_name,
+                            "declared_type": table.col_types.get(col_name, ""),
+                            "declared_affinity": _normalize_sqlite_affinity(
+                                table.col_types.get(col_name, "")
+                            ),
+                            "jp_cells": col_cells[col_name],
+                            "unique_strings": len(col_unique[col_name]),
+                            "unique_strings_capped": col_unique_capped[col_name],
+                            "utf8_bytes": col_bytes[col_name],
+                        }
+                        for col_name in jp_cols_sorted
+                        if col_cells[col_name] > 0
+                    ]
+                    if not active_jp_col_entries:
+                        continue
+
+                    exported_tables_count += 1
+                    total_jp_columns += len(active_jp_col_entries)
+                    if table.pk_arity == 0:
+                        pk_arity_breakdown["pk_less"] += 1
+                    elif table.pk_arity == 1:
+                        pk_arity_breakdown["single_pk"] += 1
+                    else:
+                        pk_arity_breakdown["composite_pk"] += 1
+
+                    coverage_tables.append(
+                        {
+                            "canonical_table": table.table_name,
+                            "twin_tables": list(group.twin_tables),
+                            "twin_status": group.twin_status,
+                            "origin": row_scope,
+                            "tier1_logical_table": (
+                                table.tier1_logical_table if scope == "tier1_plus_residual" else None
+                            ),
+                            "row_count": table.row_count,
+                            "col_count": table.col_count,
+                            "pk_arity": table.pk_arity,
+                            "pk_columns": list(table.pk_cols),
+                            "jp_columns": active_jp_col_entries,
+                            "excluded_tier1_columns": list(table.excluded_tier1_cols),
+                        }
+                    )
+
+                for jstream, first_flag in json_streams:
+                    if first_flag[0]:
+                        jstream.seek(0)
+                        jstream.truncate()
+                        jstream.write("[]\n")
+                    else:
+                        jstream.write("\n]\n")
+
+                for stream in open_streams:
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                stack.close()
+
+                for temp_path, final_path, filename, fmt in temp_items:
+                    staged_size, staged_sha256 = _hash_staged_file(temp_path, limits)
+                    staged_stat = temp_path.lstat()
+                    staged_promotions.append(
+                        (
+                            temp_path,
+                            final_path,
+                            staged_stat,
+                            filename,
+                            fmt,
+                            export_stem,
+                            staged_size,
+                            staged_sha256,
+                            total_cells,
+                        )
+                    )
+            except Exception:
+                stack.close()
+                for temp_path, _final_path, _filename, _fmt in temp_items:
+                    temp_path.unlink(missing_ok=True)
+                raise
+
+        elapsed_seconds = round(max(0.0, time.monotonic() - started), 3)
+        sub_summary = dict(tier1_subtraction_summary or {})
+        sub_summary.setdefault("enabled", scope == "tier1_plus_residual")
+        sub_summary["tier1_exported_jp_physical_columns"] = (
+            discovery.tier1_exported_jp_physical_columns
+        )
+        sub_summary["tier1_residual_jp_physical_columns"] = (
+            discovery.tier1_residual_jp_physical_columns
+        )
+
+        raw_coverage_report: dict[str, Any] = {
+            "format": "Kyouka CDB Full JP Coverage Report",
+            "schema_version": 1,
+            "application_version": __version__,
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "export_scope": scope,
+            "completeness_scope": (
+                "Runtime SQLite TEXT cells in ordinary tables without BLOB decoding; "
+                "sqlite_% internal tables, views, and virtual tables are excluded and listed in inventory."
+            ),
+            "input": {
+                "type": (input_meta or {}).get("type"),
+                "path": (input_meta or {}).get("path"),
+                "sha256": (input_meta or {}).get("sha256"),
+                "sqlite_sha256": (sqlite_meta or {}).get("sha256"),
+            },
+            "inventory": {
+                "ordinary_table_count": discovery.ordinary_table_count,
+                "sqlite_internal_tables": list(discovery.sqlite_internal_tables),
+                "skipped_views": list(discovery.skipped_views),
+                "skipped_virtual_tables": list(discovery.skipped_virtual_tables),
+                "skipped_shadow_tables": list(discovery.skipped_shadow_tables),
+                "v1_table_count": discovery.v1_table_count,
+                "unexpected_name_tables": list(discovery.unexpected_name_tables),
+                "empty_table_count": discovery.empty_table_count,
+                "non_empty_table_count": discovery.non_empty_table_count,
+                "jp_bearing_physical_tables": discovery.jp_bearing_physical_tables,
+                "jp_bearing_v1_tables": discovery.jp_bearing_v1_tables,
+                "jp_bearing_unexpected_name_tables": discovery.jp_bearing_unexpected_name_tables,
+                "non_text_affinity_jp_columns": discovery.non_text_affinity_jp_columns,
+            },
+            "tier1_subtraction": sub_summary,
+            "deduplication": {
+                "candidate_physical_tables": dedup.candidate_physical_tables,
+                "canonical_exported_tables": exported_tables_count,
+                "exact_duplicate_groups": dedup.exact_duplicate_groups,
+                "largest_group_size": dedup.largest_group_size,
+                "structural_buckets_ge2": dedup.structural_buckets_ge2,
+                "by_classification": dict(dedup.by_classification),
+                "multi_identical_groups": list(dedup.multi_identical_groups),
+                "singleton_tables": list(dedup.singleton_tables),
+                "divergent_buckets": list(dedup.divergent_buckets),
+                "ambiguous_buckets": list(dedup.ambiguous_buckets),
+            },
+            "exported_volume": {
+                "canonical_tables_exported": exported_tables_count,
+                "jp_columns_exported": total_jp_columns,
+                "jp_cells_exported": total_cells,
+                "unique_jp_strings_by_sha256": len(unique_digests),
+                "unique_jp_strings_at_least": len(unique_digests),
+                "unique_strings_capped": unique_strings_capped,
+                "utf8_bytes_total": total_utf8_bytes,
+                "pk_arity_breakdown": pk_arity_breakdown,
+            },
+            "tables": coverage_tables,
+            "performance": {
+                "elapsed_seconds": elapsed_seconds,
+                "discovery_ticks": discovery.discovery_ticks,
+                "dedup_ticks": dedup.dedup_ticks,
+                "export_ticks": export_ticks["count"],
+                "max_sqlite_progress_ticks": limits.max_sqlite_progress_ticks,
+            },
+            "warnings": list(dedup.warnings),
+        }
+
+        # Enforce recursive zero-JP sanitization across all dynamic strings/keys.
+        coverage_report: dict[str, Any] = _sanitize_no_jp(raw_coverage_report)
+        sanitized_warnings: list[str] = list(coverage_report.get("warnings") or [])
+
+        # Stage cdb_jp_coverage.json alongside data outputs.
+        cov_final_path = export_dir / COVERAGE_FILENAME
+        cov_fd, cov_temp_name = tempfile.mkstemp(
+            prefix=f".{COVERAGE_FILENAME}.",
+            suffix=".stage",
+            dir=export_dir,
+        )
+        coverage_temp_path = Path(cov_temp_name)
+        with os.fdopen(cov_fd, "w", encoding="utf-8") as cov_stream:
+            json.dump(coverage_report, cov_stream, indent=2, ensure_ascii=False)
+            cov_stream.write("\n")
+            cov_stream.flush()
+            os.fsync(cov_stream.fileno())
+
+        cov_size, cov_sha256 = _hash_staged_file(coverage_temp_path, limits)
+        cov_stat = coverage_temp_path.lstat()
+        staged_promotions.append(
+            (
+                coverage_temp_path,
+                cov_final_path,
+                cov_stat,
+                COVERAGE_FILENAME,
+                "json",
+                "coverage",
+                cov_size,
+                cov_sha256,
+                exported_tables_count,
+            )
+        )
+
+        compact_summary = {
+            "export_scope": scope,
+            "export_stem": export_stem,
+            "coverage_filename": COVERAGE_FILENAME,
+            "canonical_tables_exported": exported_tables_count,
+            "jp_columns_exported": total_jp_columns,
+            "jp_cells_exported": total_cells,
+            "unique_jp_strings_by_sha256": len(unique_digests),
+            "unique_jp_strings_at_least": len(unique_digests),
+            "unique_strings_capped": unique_strings_capped,
+            "utf8_bytes_total": total_utf8_bytes,
+            "by_classification": dict(coverage_report["deduplication"]["by_classification"]),
+            "exact_duplicate_groups": dedup.exact_duplicate_groups,
+            "largest_group_size": dedup.largest_group_size,
+            "singleton_count": len(coverage_report["deduplication"]["singleton_tables"]),
+            "divergent_count": len(coverage_report["deduplication"]["divergent_buckets"]),
+            "ambiguous_count": len(coverage_report["deduplication"]["ambiguous_buckets"]),
+            "unexpected_jp_table_count": discovery.jp_bearing_unexpected_name_tables,
+            "elapsed_seconds": elapsed_seconds,
+        }
+        return staged_promotions, compact_summary, coverage_report, sanitized_warnings
+    except sqlite3.OperationalError as exc:
+        for item in staged_promotions:
+            item[0].unlink(missing_ok=True)
+        for temp_path, _final_path, _filename, _fmt in temp_items:
+            temp_path.unlink(missing_ok=True)
+        if coverage_temp_path is not None:
+            coverage_temp_path.unlink(missing_ok=True)
+        if export_ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                "full_jp_export",
+                f"SQLite export aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
+    except Exception:
+        for item in staged_promotions:
+            item[0].unlink(missing_ok=True)
+        for temp_path, _final_path, _filename, _fmt in temp_items:
+            temp_path.unlink(missing_ok=True)
+        if coverage_temp_path is not None:
+            coverage_temp_path.unlink(missing_ok=True)
+        raise
+    finally:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+
+
+__all__ = [
+    "CDB_FULL_EXPORT_FIELDS",
+    "COVERAGE_FILENAME",
+    "EXPORT_SCOPES",
+    "FULL_EXPORT_STEM",
+    "MAX_CELL_CACHE_BYTES",
+    "MAX_IN_MEMORY_SORT_BYTES",
+    "MAX_IN_MEMORY_SORT_ROWS",
+    "MAX_TOTAL_COLUMN_PERMUTATIONS",
+    "MAX_TRACKED_UNIQUE_STRINGS",
+    "RESIDUAL_EXPORT_STEM",
+    "CanonicalTableGroup",
+    "DedupResult",
+    "DiscoveredTable",
+    "DiscoveryResult",
+    "deduplicate_jp_tables",
+    "discover_jp_tables",
+    "export_stem_for_scope",
+    "normalize_export_scope",
+    "stage_cdb_jp_texts",
+]

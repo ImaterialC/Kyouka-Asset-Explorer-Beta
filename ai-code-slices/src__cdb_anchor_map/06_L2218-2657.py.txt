@@ -1,0 +1,440 @@
+def _load_unit_names(
+    cursor: sqlite3.Cursor,
+    unit_data_info: Mapping[str, Any] | None,
+) -> dict[int, str]:
+    if not unit_data_info:
+        return {}
+    table_name = str(unit_data_info["canonical_table"])
+    cols = unit_data_info["columns"]
+    uid_col = str(cols["unit_id"])
+    uname_col = str(cols["unit_name"])
+    unit_names: dict[int, str] = {}
+    rows_cursor = cursor.execute(
+        f"SELECT {_quote_ident(uid_col)}, {_quote_ident(uname_col)} "
+        f"FROM {_quote_ident(table_name)} "
+        f"WHERE {_quote_ident(uid_col)} IS NOT NULL"
+    )
+    while True:
+        batch = rows_cursor.fetchmany(500)
+        if not batch:
+            break
+        for unit_id_val, unit_name_val in batch:
+            if isinstance(unit_id_val, bool) or not isinstance(unit_id_val, int):
+                continue
+            if isinstance(unit_name_val, str) and unit_name_val:
+                unit_names[unit_id_val] = unit_name_val
+    return unit_names
+
+
+def _promote_staged_outputs(
+    staged_promotions: Sequence[
+        tuple[Path, Path, os.stat_result, str, str, str, int, str, int]
+    ],
+    *,
+    overwrite: bool,
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Atomically promote staged output files; roll back on mid-loop error."""
+    output_files: dict[str, dict[str, Any]] = {}
+    newly_promoted: list[Path] = []
+    backups: list[tuple[Path, Path]] = []
+    cleanup_warnings: list[str] = []
+    try:
+        for (
+            temp_path,
+            final_path,
+            staged_stat,
+            filename,
+            fmt,
+            category,
+            staged_size,
+            staged_sha256,
+            entry_count,
+        ) in staged_promotions:
+            had_existing = False
+            if overwrite and os.path.lexists(final_path):
+                if _is_reparse_or_symlink(final_path) or final_path.is_dir():
+                    raise CdbError(
+                        "export_write",
+                        f"Refusing to overwrite symlink, reparse point, or directory: {final_path}.",
+                    )
+                fd, bkp_name = tempfile.mkstemp(
+                    prefix=f".{final_path.name}.",
+                    suffix=".bak",
+                    dir=final_path.parent,
+                )
+                os.close(fd)
+                backup_path = Path(bkp_name)
+                try:
+                    os.replace(final_path, backup_path)
+                except Exception:
+                    backup_path.unlink(missing_ok=True)
+                    raise
+                backups.append((backup_path, final_path))
+                had_existing = True
+
+            promote_warnings = _atomic_promote(
+                temp_path,
+                final_path,
+                overwrite=overwrite,
+                expected_staged_stat=staged_stat,
+            )
+            cleanup_warnings.extend(promote_warnings)
+            if not had_existing:
+                newly_promoted.append(final_path)
+            output_files[filename] = {
+                "path": str(final_path),
+                "format": fmt,
+                "category": category,
+                "size_bytes": staged_size,
+                "sha256": staged_sha256,
+                "entry_count": entry_count,
+            }
+
+        for backup_path, _orig_path in backups:
+            try:
+                backup_path.unlink(missing_ok=True)
+            except OSError as exc:
+                cleanup_warnings.append(
+                    f"Output promoted, but backup cleanup failed for {backup_path.name}: {exc}"
+                )
+        return output_files, cleanup_warnings
+    except Exception:
+        for promoted_path in reversed(newly_promoted):
+            try:
+                promoted_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for backup_path, orig_path in reversed(backups):
+            try:
+                if os.path.lexists(backup_path):
+                    os.replace(backup_path, orig_path)
+            except OSError:
+                pass
+        raise
+    finally:
+        for item in staged_promotions:
+            item[0].unlink(missing_ok=True)
+
+
+def _stage_categories_from_sqlite(
+    sqlite_path: Path,
+    export_dir: Path,
+    *,
+    categories: tuple[str, ...],
+    formats: tuple[str, ...],
+    anchor_result: Mapping[str, Any],
+    anchor_specs: Sequence[TableAnchorSpec],
+    limits: ReadLimits,
+) -> tuple[
+    dict[str, Any],
+    list[tuple[Path, Path, os.stat_result, str, str, str, int, str, int]],
+]:
+    """Stream non-Story entries from canonical ``v1_<hash>`` tables into staged files without promoting."""
+    validated_specs = _validate_unique_anchor_specs(anchor_specs, stage="export_config")
+    specs_by_name = {spec.logical_name: spec for spec in validated_specs}
+    grouped_tables = _group_logical_tables_by_category(validated_specs)
+    resolved = anchor_result["resolved_tables"]
+    table_statuses = dict(anchor_result.get("table_statuses") or {})
+
+    by_category_counts: dict[str, dict[str, Any]] = {}
+    by_table_counts: dict[str, dict[str, Any]] = {}
+    total_table_rows = 0
+    total_exported_entries = 0
+
+    staged_promotions: list[tuple[Path, Path, os.stat_result, str, str, str, int, str, int]] = []
+    # Tuple fields: (staged_path, final_path, staged_stat, filename, fmt, category, size, sha256, entry_count)
+
+    connection, _ticks = _open_readonly_sqlite(sqlite_path, limits)
+    try:
+        cursor = connection.cursor()
+        unit_names = _load_unit_names(cursor, resolved.get("unit_data"))
+
+        for category in categories:
+            table_names = grouped_tables.get(category, ())
+            if not table_names:
+                raise CdbError(
+                    "export_config",
+                    f"No anchor specs configured for requested category '{category}'.",
+                )
+            active_tables = [tbl for tbl in table_names if tbl in resolved]
+            cat_statuses: list[str] = []
+            for missing_tbl in table_names:
+                if missing_tbl not in resolved:
+                    is_optional = bool(specs_by_name.get(missing_tbl) and specs_by_name[missing_tbl].optional)
+                    missing_status = table_statuses.get(
+                        missing_tbl,
+                        "optional_missing" if is_optional else "failed",
+                    )
+                    by_table_counts[missing_tbl] = {
+                        "category": category,
+                        "status": missing_status,
+                        "table_rows": 0,
+                        "exported_entries": 0,
+                        "fields": {},
+                    }
+                    cat_statuses.append(missing_status)
+                else:
+                    cat_statuses.append(table_statuses.get(missing_tbl, "resolved"))
+            if not active_tables:
+                cat_status = "failed" if any(st == "failed" for st in cat_statuses) else "optional_missing"
+                by_category_counts[category] = {
+                    "status": cat_status,
+                    "table_rows": 0,
+                    "exported_entries": 0,
+                }
+                continue
+
+            cat_table_rows = 0
+            cat_exported_entries = 0
+
+            with ExitStack() as stack:
+                csv_writers: list[csv.DictWriter[str]] = []
+                json_streams: list[tuple[Any, list[bool]]] = []
+                open_streams: list[Any] = []
+                temp_items: list[tuple[Path, Path, str, str]] = []
+
+                for fmt in formats:
+                    filename = f"{category}.{fmt}"
+                    final_path = export_dir / filename
+                    fd, temp_name = tempfile.mkstemp(
+                        prefix=f".{filename}.",
+                        suffix=".stage",
+                        dir=export_dir,
+                    )
+                    temp_path = Path(temp_name)
+                    temp_items.append((temp_path, final_path, filename, fmt))
+                    if fmt in {"csv", "tsv"}:
+                        stream = stack.enter_context(
+                            os.fdopen(fd, "w", encoding="utf-8-sig", newline="")
+                        )
+                        open_streams.append(stream)
+                        writer = csv.DictWriter(
+                            stream,
+                            fieldnames=CDB_EXPORT_TABLE_FIELDS,
+                            delimiter="\t" if fmt == "tsv" else ",",
+                            lineterminator="\n",
+                            extrasaction="ignore",
+                        )
+                        writer.writeheader()
+                        csv_writers.append(writer)
+                    else:
+                        stream = stack.enter_context(os.fdopen(fd, "w", encoding="utf-8"))
+                        open_streams.append(stream)
+                        stream.write("[\n")
+                        json_streams.append((stream, [True]))
+
+                try:
+                    for logical_table in active_tables:
+                        spec = specs_by_name[logical_table]
+                        table_info = resolved[logical_table]
+                        canonical_table = str(table_info["canonical_table"])
+                        col_map = table_info["columns"]
+                        row_count = int(table_info["row_count"])
+                        cat_table_rows += row_count
+                        total_table_rows += row_count
+
+                        key_phys = col_map[spec.key_column]
+                        raw_pk_cols = tuple(str(c) for c in (table_info.get("pk_cols") or ()))
+                        if not raw_pk_cols:
+                            pragma_rows = cursor.execute(
+                                f"PRAGMA table_info({_quote_ident(canonical_table)})"
+                            ).fetchall()
+                            raw_pk_cols = tuple(
+                                str(r[1])
+                                for r in sorted(
+                                    (r for r in pragma_rows if int(r[5] or 0) > 0),
+                                    key=lambda r: int(r[5]),
+                                )
+                            )
+                        _canonical_logical_pks, canonical_phys_pks = _canonical_pk_columns(
+                            spec, col_map, raw_pk_cols
+                        )
+                        pk_phys_cols = canonical_phys_pks or (key_phys,)
+                        uid_phys = col_map[spec.unit_id_column] if spec.unit_id_column else None
+                        field_phys_list = [(field, col_map[field]) for field in spec.export_fields]
+
+                        select_cols: list[str] = []
+                        for col_name in (*pk_phys_cols, key_phys):
+                            if col_name not in select_cols:
+                                select_cols.append(col_name)
+                        if uid_phys is not None and uid_phys not in select_cols:
+                            select_cols.append(uid_phys)
+                        for _field_name, field_phys in field_phys_list:
+                            if field_phys not in select_cols:
+                                select_cols.append(field_phys)
+
+                        col_index = {name: idx for idx, name in enumerate(select_cols)}
+                        order_by_sql = ", ".join(
+                            f"{_quote_ident(c)} ASC" for c in pk_phys_cols
+                        )
+                        query = (
+                            f"SELECT {', '.join(_quote_ident(c) for c in select_cols)} "
+                            f"FROM {_quote_ident(canonical_table)} "
+                            f"ORDER BY {order_by_sql}"
+                        )
+                        inv_col_map = {phys: logical for logical, phys in col_map.items()}
+                        rows_cursor = cursor.execute(query)
+                        field_counts = {field: 0 for field in spec.export_fields}
+                        table_exported = 0
+
+                        while True:
+                            batch = rows_cursor.fetchmany(1000)
+                            if not batch:
+                                break
+                            for row in batch:
+                                uid_val: int | None = None
+                                if uid_phys is not None:
+                                    raw_uid = row[col_index[uid_phys]]
+                                    if not isinstance(raw_uid, bool) and isinstance(raw_uid, int):
+                                        uid_val = raw_uid
+                                resolved_unit_name = unit_names.get(uid_val, "") if uid_val is not None else ""
+                                if len(pk_phys_cols) == 1:
+                                    pk_val = row[col_index[pk_phys_cols[0]]]
+                                    record_key = f"{spec.key_column}={pk_val}"
+                                    pk_token = str(pk_val)
+                                else:
+                                    pk_vals = [row[col_index[c]] for c in pk_phys_cols]
+                                    pk_labels = [
+                                        inv_col_map.get(c)
+                                        or (
+                                            spec.pk_columns[i]
+                                            if i < len(spec.pk_columns)
+                                            else f"pk{i + 1}"
+                                        )
+                                        for i, c in enumerate(pk_phys_cols)
+                                    ]
+                                    record_key = ",".join(
+                                        f"{lbl}={val}" for lbl, val in zip(pk_labels, pk_vals)
+                                    )
+                                    pk_token = "|".join(str(val) for val in pk_vals)
+
+                                for field_name, field_phys in field_phys_list:
+                                    text_val = row[col_index[field_phys]]
+                                    if not isinstance(text_val, str) or text_val == "":
+                                        continue
+                                    entry = {
+                                        "entry_id": f"{logical_table}:{pk_token}:{field_name}",
+                                        "category": category,
+                                        "source_table": logical_table,
+                                        "obfuscated_table": canonical_table,
+                                        "record_key": record_key,
+                                        "unit_id": uid_val,
+                                        "unit_name": resolved_unit_name,
+                                        "field": field_name,
+                                        "source_text": text_val,
+                                        "translation": "",
+                                    }
+                                    if csv_writers:
+                                        safe_row = {
+                                            col: (
+                                                ""
+                                                if entry.get(col) is None
+                                                else spreadsheet_safe_cell(entry.get(col, ""))
+                                            )
+                                            for col in CDB_EXPORT_TABLE_FIELDS
+                                        }
+                                        for writer in csv_writers:
+                                            writer.writerow(safe_row)
+                                    for jstream, first_flag in json_streams:
+                                        if not first_flag[0]:
+                                            jstream.write(",\n")
+                                        json.dump(entry, jstream, ensure_ascii=False)
+                                        first_flag[0] = False
+
+                                    field_counts[field_name] += 1
+                                    table_exported += 1
+                                    cat_exported_entries += 1
+                                    total_exported_entries += 1
+
+                        by_table_counts[logical_table] = {
+                            "category": category,
+                            "status": table_statuses.get(logical_table, "resolved"),
+                            "table_rows": row_count,
+                            "exported_entries": table_exported,
+                            "fields": field_counts,
+                        }
+
+                    for jstream, _first_flag in json_streams:
+                        jstream.write("\n]\n")
+
+                    for stream in open_streams:
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    stack.close()
+                    for temp_path, final_path, filename, fmt in temp_items:
+                        staged_size, staged_sha256 = _hash_staged_file(temp_path, limits)
+                        staged_stat = temp_path.lstat()
+                        staged_promotions.append(
+                            (
+                                temp_path,
+                                final_path,
+                                staged_stat,
+                                filename,
+                                fmt,
+                                category,
+                                staged_size,
+                                staged_sha256,
+                                cat_exported_entries,
+                            )
+                        )
+                except Exception:
+                    stack.close()
+                    for temp_path, _final_path, _filename, _fmt in temp_items:
+                        temp_path.unlink(missing_ok=True)
+                    raise
+
+            if any(st == "failed" for st in cat_statuses):
+                cat_status = "failed"
+            elif any(st == "optional_missing" for st in cat_statuses):
+                cat_status = "partial"
+            else:
+                cat_status = "resolved"
+            by_category_counts[category] = {
+                "status": cat_status,
+                "table_rows": cat_table_rows,
+                "exported_entries": cat_exported_entries,
+            }
+
+        counts_summary = {
+            "by_category": by_category_counts,
+            "by_table": by_table_counts,
+            "total_table_rows": total_table_rows,
+            "total_exported_entries": total_exported_entries,
+        }
+        return counts_summary, staged_promotions
+    except Exception:
+        for item in staged_promotions:
+            item[0].unlink(missing_ok=True)
+        raise
+    finally:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+
+
+def _export_categories_from_sqlite(
+    sqlite_path: Path,
+    export_dir: Path,
+    *,
+    categories: tuple[str, ...],
+    formats: tuple[str, ...],
+    anchor_result: Mapping[str, Any],
+    anchor_specs: Sequence[TableAnchorSpec],
+    overwrite: bool,
+    limits: ReadLimits,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Stage and promote Tier 1 non-Story category exports."""
+    counts_summary, staged_promotions = _stage_categories_from_sqlite(
+        sqlite_path,
+        export_dir,
+        categories=categories,
+        formats=formats,
+        anchor_result=anchor_result,
+        anchor_specs=anchor_specs,
+        limits=limits,
+    )
+    output_files, _cleanup_warnings = _promote_staged_outputs(
+        staged_promotions, overwrite=overwrite
+    )
+    return counts_summary, output_files
+
+
