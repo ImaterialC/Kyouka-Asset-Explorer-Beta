@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Active Roadmap
 
-**Reviewed baseline:** application 1.0.121 · main at bb169ff7b1602d52d352df72d50abb9a4094ce68 · tag v1.0.121  
+**Reviewed baseline:** application 1.0.121 · main at bb169ff7b1602d52d352df72d50abb9a4094ce68 · tag v1.0.121
 **Checkpoint:** 17 December 2026.
 
 This file records the approved order of unfinished work and a compact closeout of completed milestones. It is not a wishlist, audit archive, or feature catalogue. Current capabilities belong in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md); technical contracts belong in the relevant specification indexed by [LEDGER.md](LEDGER.md). The post-M-04 priorities and scope amendments are ratified in [GitHub Issue #170](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/170#issuecomment-7790941014).
