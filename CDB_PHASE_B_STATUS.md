@@ -1,3 +1,6 @@
+> **Historical archive notice:** This CDB gate snapshot is retained for its 5 December 2026 research record, not as a live status tracker.
+> For live v1.0.121+ status, consult [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md), [ROADMAP.md](ROADMAP.md), and [GitHub Issue #170](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/170).
+
 # CDB / Coneshell Phase B — Current Status
 
 **Reviewed:** 5 December 2026  
