@@ -1,15 +1,15 @@
 # Kyouka Asset Explorer — Active Roadmap
 
-**Reviewed baseline:** application 1.0.88 · proposed 1.0.89 · `main` `7bc0df1beb77dd37e8123a9bf2f475de1eefcd8e`  
-**Checkpoint:** 4 December 2026
+**Reviewed baseline:** application 1.0.121 · main at bb169ff7b1602d52d352df72d50abb9a4094ce68 · tag v1.0.121
+**Checkpoint:** 17 December 2026.
 
-This file contains only the approved order of unfinished work. It is not a wishlist, audit archive, or feature catalogue. Current capabilities belong in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md); research evidence belongs in [the Active Research Register](docs/research/RESEARCH_SUMMARY_2026-12-04.md).
+This file records the approved order of unfinished work and a compact closeout of completed milestones. It is not a wishlist, audit archive, or feature catalogue. Current capabilities belong in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md); technical contracts belong in the relevant specification indexed by [LEDGER.md](LEDGER.md). The post-M-04 priorities and scope amendments are ratified in [GitHub Issue #170](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/170#issuecomment-7790941014).
 
 ## Product objective
 
-Kyouka is the **original-source CDN datamining stage**. It identifies new/changed resources, helps the user resolve exact candidates, previews a bounded target set, acquires selected original raw bytes, inspects/indexes supported formats, and preserves provenance. The raw file remains the source of truth; parsers and converters create optional derivatives.
+Kyouka is the **original-source CDN datamining stage**. It identifies new or changed resources, helps the user resolve exact candidates, previews a bounded target set, acquires selected original raw bytes, inspects and indexes supported formats, and preserves provenance. The raw file remains the source of truth; parsers and converters create optional derivatives.
 
-Do not replace actual CDN mining with SQL exports, spreadsheet dumps, filename/ID matching, or a database-only shortcut. These are supporting evidence, not the acquired original resource. Do not blanket-download the CDN.
+Do not replace actual CDN mining with SQL exports, spreadsheet dumps, filename or ID matching, or a database-only shortcut. These are supporting evidence, not the acquired original resource. Do not blanket-download the CDN.
 
 Downstream boundaries remain fixed:
 - **Misora-Editor:** dedicated Story editing.
@@ -18,81 +18,114 @@ Downstream boundaries remain fixed:
 
 ## Ordered active work
 
-### 1. Accept Stage A against the live CDN
+### 1. UX-04 — Fast Non-Blocking Startup
 
-**Status:** implementation complete in merged PR #130 (1.0.86); M4A live acquisition is VERIFIED for Windows TruthVersion 10071800 at acquisition/hash scope only.
+**Status:** ratified; next execution item.
 
-Run the current Master Data preset on a network-capable JP Windows environment and record:
-- the live TruthVersion, platform, exact asset-manifest name, CDN raw path, and pool token;
-- expected size and field-2 content MD5;
-- actual downloaded size, MD5, and SHA-256;
-- proof that the acquired raw file is unchanged after provenance/report generation.
+- Remove the 12-second TruthVersion splash hold. Show the main window immediately after widget construction, keeping only a short initialization splash and using cached TruthVersion data from versions.json when available.
+- Move the live TruthVersion probe to a lightweight daemon worker, decoupled from the main _busy lock.
+- Keep the header responsive while the probe runs, with a non-blocking status such as “TruthVersion: 10071800 (Checking...)”; report the resolved value or failure without holding the startup UI.
 
-Use normal integrity-verifying Skip behavior. Keep `.cdb` and `.sig` opaque to UnityPy and Parser Lab. Do not commit proprietary game binaries.
+**Exit:** the usable main window appears without a fixed 12-second wait, and a slow or unavailable network probe never blocks normal UI interaction.
 
-**Exit:** one reproducible Kyouka-generated acquisition report with complete manifest and local-byte identity. A researcher-reported hash or a manually placed local file is not a Kyouka live-acquisition pass.
+### 2. M-09 — Incremental Monolith Decomposition & Hygiene Refactor
 
-### 2. Continue Issue #96 — source-aware DB → CDN mapping
+**Status:** ratified; complete the behavior-preserving decomposition before adding major new GUI tabs.
 
-**Status:** partially implemented; typed candidates, Story manifest scoping, Unity object inventory, and exact sample cross-check exist. Full source map remains open.
+- Start with src/gui.py: incrementally extract remaining tab controllers, dialogs, tooltips, and related UI responsibilities into src/ui/ under G-09 zero-src.gui-import rules.
+- Split src/cdb_anchor_map.py so declarative anchor specifications are separate from resolver/exporter logic.
+- Split src/dataminer.py orchestration, pipeline/worker, retry, and local-conversion helpers as justified by the dependency boundaries.
+- Keep each slice small, behavior-preserving, and covered by focused regression tests. Do not perform a big-bang rewrite.
 
-Next bounded work:
-1. Re-resolve the current live Windows TruthVersion and manifests before using historical candidate rows.
-2. Complete the exact Guildhouse and Skill fingerprint checks against the acquired Windows `consttext` sample, if the remaining fingerprints are still relevant. Stop once the evidence identifies the resource role; do not turn this into a broad bundle scan.
-3. Keep the Monster conclusion bounded: Master DB remains the established text source in the examined data. Only run another small candidate set when it has exact Windows manifest provenance and a concrete unanswered question.
-4. Preserve the evidence classes separately: Master DB text, direct CDN text/content, supporting audio/visual asset, candidate only, and unresolved.
+The housekeeping prerequisites from the ratified plan are already reflected in this baseline: the v1.0.121 tag is pushed, stale remote branches have been pruned, and this roadmap is refreshed here. The remaining M-09 work is the incremental source decomposition.
 
-**Exit:** each investigated family has a defensible source classification and complete provenance, or remains explicitly unresolved. Do not infer ownership from numeric or filename similarity.
+**Exit:** the GUI, anchor specifications, and dataminer responsibilities have clear module boundaries without changing established behavior or introducing forbidden import cycles.
 
-### 3. Expand real Story coverage selectively
+### 3. M-08 — All-in-One Atlas Utility
 
-**Status:** integrated acceptance complete for the three repository samples (1001012, 1209003, 1236001); broader Story family/TruthVersion/command semantics remain partial.
+**Status:** owner-approved Option B scope amendment; execute after M-09.
 
-Next:
-- Select one additional distinct Windows Story family/ID (5222005 is a reported candidate, not a committed CI fixture).
-- Run the same UnityPy → raw Story decoder → inventory acceptance with exact manifest identity, hashes, TextAsset/object name, Path ID, parser stage outcomes, and raw-byte preservation.
-- Add command-specific regressions only for behaviors observed in real samples. Preserve unknown numeric command IDs and valid zero-argument commands; do not claim full semantics from command-ID presence alone.
+- Build a clean-room, cross-platform Python + Pillow utility with no .NET 6 dependency.
+- Support **Slice**, **Compare**, and **Rebuild PNG derivative** for both:
+  - NGUI UIAtlas JSON: Kyouka .atlas.json and XUAT mSprites JSON, preserving the original texture_width and texture_height so UV ratios do not shift.
+  - Spine Texture Atlas: .atlas / .atlas.txt plus PNG pages, including 90-degree rotated regions and multi-page sheets.
+- **Locked safety boundary:** create derivative PNG outputs at new paths only. Never mutate input files, repack .unity3d bundles, or touch game folders. Binary .skel editing and recompiling remain strictly out of scope.
 
-**Exit:** a named additional sample has reproducible acceptance and clear boundaries. Do not add raw game assets to the repository without separate redistribution approval.
+**Exit:** deterministic derivative-only operations are covered by fixtures for both atlas families, including rotated and multi-page Spine cases, with source-file identity preserved.
 
-### 4. Issue #100 — CDB Phase C1 (`1.0.97`) + Phase C2 (`1.0.98`) integrated; UI overhaul deferred; `0004.cdb`/writer out of scope
+### 4. M-01 and M-02 — Master DB Browser and Optional Handoff
 
-**Status:** Phase C1 read-only Coneshell V3 (`0x03007ADA` / `DA 7A 00 03`) reader (`1.0.97`, owner-authorized `2026-12-05`) and Phase C2 standalone non-Story text extraction (`1.0.98`, `src/cdb_anchor_map.py`, CLI `--export-cdb-text`) are integrated.
+**Status:** approved, separately scoped follow-on work.
 
-Remaining CDB items:
-- Complete Kyouka-run live-CDN Stage A acquisition acceptance (Item 1 above) and, when a Windows certificate/tally is locally supplied, record a `complete` (`exit 0`) RSA+GCM verification run on `0003.cdb`.
-- `0004.cdb` (`76 4E 6F B8`) and detached `.sig` remain **unsupported**; GUI/UI overhaul remains deferred and CDB writer/signer/repack remain permanently outside Kyouka scope.
+1. **M-01 — Muimi-DB-Explorer adaptation / Master DB Hierarchical Browser:** adapt the useful hierarchical browsing model to Kyouka's read-only Master DB and existing capability boundaries.
+2. **M-02 — Optional Kyouka to Leave-it-to-Mimi bridge:** provide an optional handoff path and streaming per-Unit ID JSONL corpus export. Keep the bridge optional and preserve Kyouka's raw-source/provenance role.
+
+**Exit:** each feature has a bounded read-only contract, explicit user initiation, and tests for large or partially available local databases/corpora before being treated as complete.
+
+### 5. M-03 — Evaluate a Structured Who × What Quick Filter
+
+**Status:** evaluation only; wait for the owner's local Windows field test of v1.0.113–v1.0.121.
+
+- Evaluate whether a structured Who × What Quick Filter in the Download tab solves a demonstrated workflow problem after the Explorer, preset, queue, telemetry, and Settings changes have been exercised locally.
+- Do not implement a second overlapping filter surface before the field-test findings are recorded.
+
+**Exit:** record a clear keep/change/drop decision based on actual use, filter semantics, and bounded target selection.
+
+## Parked / separately governed work
+
+These items are not in the active execution order unless the owner explicitly reprioritizes them.
+
+- **M-05 — Final DownloadCompleteDialog GIF overhaul:** parked until the owner supplies the original Union Burst animation.
+- **M-06 — 0004.cdb research:** parked; requires explicit owner approval before any new research or implementation. No 0004.cdb parser, writer, signer, or repacker is authorized.
+- **M-07 — Read-only visual OCR discovery layer:** parked optional research for rasterized text in textures or video frames. It is discovery evidence only, separate from exact serialized strings; no editing or repacking.
+- **Issue #96 — Source-aware Master DB to CDN mapping:** remains a long-running research item. Preserve the distinction between Master DB text, direct CDN text/content, supporting assets, candidates, and unresolved evidence. Do not infer ownership from filename or numeric similarity.
+- **Validation backlog:** runtime acceptance of CYSP-to-Skel derivatives; a Kyouka-generated live-CDN Stage A 0003.cdb run reaching RSA + GCM status complete (exit 0) with the required local certificate/tally material; and additional distinct Story samples beyond the currently accepted fixtures. These are validation gates, not permission to widen parser or deployment scope.
 
 ## Completed — do not reopen as active tasks
 
-- **Story sample acceptance:** three repository Story samples pass integrated UnityPy/parser/inventory acceptance (PR #120, merged 1.0.77).
-- **Story 1236001 DB-row comparison:** decoded TITLE/SITUATION match frozen values from the identified hashed DB row (PR #132, merged 1.0.87). CI does not query the SQLite file; this is sample-level evidence only.
-- **Raw CDB Stage A implementation:** merged PR #130 (1.0.86); only live acquisition acceptance remains.
-- **Delta cross-process state and content-cache identity:** PRs #117/#120 and #118 merged.
-- **Historical audit defects:** see [ACTIVE_FINDINGS.md](docs/audits/ACTIVE_FINDINGS.md). Resolved findings are archived; do not recreate tickets from old reports.
+The following work is integrated by the v1.0.121 baseline. This is a closeout index, not a new feature queue.
+
+- **v1.0.99 — Inventory byte-identity binding ([PR #144](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/144)):** bind metadata-only inventory results to the exact inspected bundle bytes using pre/post size, MD5, and SHA-256 checks, plus an expected-local-SHA-256 check at the inventory commit boundary. Reject results when the file changes during inspection.
+- **v1.0.100 — Alias Catalog Stage 1 ([PR #147](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/147)):** add synonym, variant, and Romaji resolution with strict numeric-ID/token boundaries, active-database authority, normalization, and hardened user-alias validation.
+- **v1.0.101 — Context-aware GUI Stage 2 ([PR #148](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/148)):** add capability-specific Download panels, the read-only CDB workflow panel, compact Metadata exports, alias feedback, and Options actions for editing, opening, and reloading aliases.
+
+### Waves 1–5C (v1.0.102–v1.0.112)
+
+- **Wave 1 — v1.0.102 ([PR #153](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/153)):** improve truthful CDB completion reporting and safe reruns, deterministic composite-key exports, Spine .cysp/.skel classification, and opt-in derivative-only output layout.
+- **Wave 2A — v1.0.103 ([PR #154](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/154)):** add bounded read-only NGUI UIAtlas and SubtitleData JSON derivatives and batch-safe derivative layout claims.
+- **Wave 2B — v1.0.104 ([PR #155](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/155)):** introduce the bounded three-stage download, inspection, and conversion pipeline with backpressure, cancellation, and crash resilience.
+- **Wave 3A — v1.0.105 ([PR #156](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/156)):** align Delta controls and pending-queue behavior, add codec Auto-Detect and explicit tooltips, improve the Quick Guide, and add verified presets.
+- **Wave 3B — v1.0.106 ([PR #157](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/157)):** add the completion dialog, optimized animation, header cleanup, and safe minimize-to-tray behavior.
+- **Wave 4A — v1.0.107 ([PR #158](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/158)):** expand read-only Phase C3 CDB anchors across 14 additional verified text tables and broaden the category/export UI.
+- **Wave 4B — v1.0.108 ([PR #159](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/159)):** add the derived read-only 0003.cdb SQLite adapter with real tables and declared keys, and promote official_cdb as the default Master DB provider for new installs.
+- **Wave 4C — v1.0.109 ([PR #160](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/160)):** add the virtual CDN folder-tree Explorer tab across AssetBundles, Sound, and Movie manifests.
+- **Wave 5A — v1.0.110 ([PR #162](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/162)):** complete widget-specific tooltip coverage, simplify CDB controls and hints, add reusable subtree mousewheel scrolling, and improve high-DPI Explorer/dialog layout.
+- **Wave 5B — v1.0.111 ([PR #163](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/163)):** add thread-safe three-bar Total/DL/Conv telemetry, target-scoped transfer snapshots, retry/cancellation parity, and the animated connection signal footer.
+- **Wave 5C — v1.0.112 ([PR #164](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/164)):** deliver the two-pane Windows-Explorer-style CDN browser with a headless tree model, bounded paging, selection aggregation, breadcrumbs, and responsive navigation.
+
+### Explorer UX Overhaul — Stages 1–4 (v1.0.113–v1.0.116)
+
+- **Stage 1 — v1.0.113 ([PR #165](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/165)):** add census-verified Explorer groups, the headless IntentResolver, Who × What and variant chips, event/character disambiguation, Candidate DB links, and the Glossary Search Aliases view.
+- **Stage 2 — v1.0.114 ([PR #166](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/166)):** reduce built-in presets to 14 anchored non-leaky entries, harden CLI preset filter composition, and rewrite the F1 Quick Guide as a task-first guide.
+- **Stage 3 — v1.0.115 ([PR #168](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/168)):** unify Explorer and Metadata handoff into an exact Download Queue, separate highlighted from applied presets, add safe queue previews and Advanced Filters, and enforce G-07 CDB isolation.
+- **Stage 4 — v1.0.116 ([PR #169](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/169)):** finish aligned Total/DL/Conv and per-file download telemetry, add one-run opt-in raw cleanup for standard Filter downloads only, standardize red danger tooltips, and compact the completion dialog with two animation variants.
+
+### UX-01..UX-03 and M-04 series (v1.0.117–v1.0.121)
+
+- **UX-01..UX-03 — v1.0.117 ([PR #171](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/171)):** verify the UsmToolkit ADX dependency without mutating external tool folders and provide actionable remediation; clean up External Media Tools Settings and show Third-Party Mirror instead of legacy provider branding; remove the unused C2 Core control from the CDB panel.
+- **M-04A — v1.0.118 ([PR #172](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/172)):** harden semantic CDB anchors, separate the 34-table derived Master DB adapter contract from the 38 anchored text tables across 12 categories, and make cache invalidation and composite-key ordering deterministic.
+- **M-04B — v1.0.119 ([PR #173](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/173)):** add the read-only Tier 2 schema-agnostic full-CDB JP text harvester, with tier1, tier1_plus_residual, and full_jp scopes, twin-table deduplication, and a structural coverage report.
+- **M-04C.1 — v1.0.120 ([PR #174](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/174)):** add lossless streaming Story command extraction, explicit preview/corpus bounds and truncation reporting, structured ConstText and Subtitle derivatives, and the streaming --export-unity-text CSV/TSV/JSON exporter with a sanitized coverage report.
+- **M-04C.2 — v1.0.121 ([PR #175](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/175)):** add opt-in read-only TypeTree JSON/DummyDll providers, provider-fingerprint-scoped inventory/content caches, UI prefab .uitext.json extraction, and --typetree-path support in the CLI and Settings. An unset provider preserves v1.0.120 behavior.
 
 ## Explicitly deferred / outside scope
 
 These are not current tasks unless the Project Lead explicitly reprioritizes them:
-- A large GUI redesign, hierarchical CDN/DB folder trees, or new search surfaces without measured user need.
-- Externalized/reloadable Quick Guide content (the old proposal is archived; the Quick Guide construction defect itself was fixed).
-- Blanket CDN crawling or automatic full-resource downloads.
-- CDB writing/signing/rebuilding, general asset editing/repacking, Apply/Replace, CAT, and game deployment.
+
+- No CDB writer, signer, repacker, or SQLite-to-CDB rebuild. 0004.cdb and detached .sig verification remain unsupported.
+- No mutation of original CDN files or raw Unity bundles; supported parsers and converters produce derivatives only.
+- No generic asset editing/repacking, Apply/Replace, CAT, Story editing, or game deployment in Kyouka.
+- No blanket CDN crawling or automatic full-resource downloads.
+- No new major GUI tabs before the M-09 decomposition gate. Do not reintroduce broad GUI redesigns or speculative search surfaces without measured user need.
 
 Do not add unapproved ideas to the active queue. A new roadmap item must identify the user problem, evidence, dependency, bounded scope, and measurable exit condition.
-
-
-## Sprint 0 evidence refresh (2026-12-05)
-
-M4A live acquisition is **VERIFIED for Windows JP TruthVersion 10071800 at raw-acquisition/hash scope only**. The [2026-12-04 operator report](https://github.com/ImaterialC/Kyouka-Reference/blob/ceb660cb6ad6fea183a8176bcbf4f081a3a7d8f7/comms/2026-12-04/2026-12-04_Operator_CDB-Acquisition-Stage-A.md) records:
-- `0003.cdb` SHA-256: `6d93bf48b4c8ef28bff14045c92fc056f99f786df27d6ae3d39c80f938b2a473`
-- `0004.cdb` SHA-256: `7411135dc23b90f6a5edf45c7678360ddc6c89b354aec4978480e2db6f0bd1b0`
-- detached `0004.cdb.sig` SHA-256: `2830bebdcac6fcef426979c6b0a82d229fc4cb835cd7bca790420f9deb684e60`
-
-This verifies acquisition and byte identity only, not CDB decoding, RSA/GCM acceptance, SQLite validity, `0004` semantics, or game/runtime acceptance.
-
-External Story fixtures resolve through `KYOUKA_STORY_SAMPLE_DIR` or the sibling `Kyouka-Reference/sample/` directory. Beta does not commit raw game `.unity3d` fixture binaries. Antigravity dual-mode results: Mode A **498 OK, 8 skipped**; Mode B **4 OK, 0 skipped**; raw SHA-256 preserved through read-only inspection.
-
-Expanded local ParserLab evidence (UnityPy 1.25.0, 2026-12-05): 12 Story samples/cases across prefixes `0, 1, 2, 3, 4, 5, 6, 7, 9` parsed. `UNKNOWN_112` appears 3 times in `9100312`; `UNKNOWN_122` appears 23 times in `9100312` and 11 times in `9500017`; both remain semantically unresolved. `movie_210800901.unity3d` is a direct CDN subtitle MonoBehaviour (`Elements.SubtitleData`, `recordList`, 28 Japanese lines), with no `TextAsset`; it is not a video asset.
-
-**Phase C1/C2 status (1.0.97 / 1.0.98):** Read-only Coneshell V3 (`0x03007ADA`) reader (`src/coneshell_v3.py`) and standalone non-Story anchor extraction (`src/cdb_anchor_map.py`, CLI `--export-cdb-text`) are integrated in Beta; UI overhaul remains deferred. `0004.cdb` and detached `.sig` remain **unsupported**; CDB writer/signer/repack remain outside scope.
