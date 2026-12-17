@@ -1,0 +1,548 @@
+    def _show_delta_review(
+        self,
+        plan: Any,
+        targets: list[ManifestTarget],
+        notes: str,
+        *,
+        include_media: bool | None = None,
+    ) -> None:
+        """Review all Delta targets with a bounded, searchable, selectable table."""
+        if not targets:
+            return
+
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title("Delta Update — Review Targets")
+        win.geometry("1240x700")
+        win.minsize(900, 520)
+        win.configure(bg=COLORS["bg"])
+        win.transient(self.root)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(3, weight=1)
+
+        header = ttk.Frame(win, style="Card.TFrame", padding=10)
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(
+            header,
+            text=f"Review {len(targets):,} Delta target(s) · TruthVersion {plan.current_truth_version}",
+            style="Title.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        selection_var = tk.StringVar()
+        ttk.Label(header, textvariable=selection_var, style="Section.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(4, 0)
+        )
+
+        note_frame = ttk.Frame(win, style="Card.TFrame", padding=(10, 6))
+        note_frame.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
+        ttk.Label(
+            note_frame,
+            text=notes,
+            style="Muted.TLabel",
+            justify="left",
+            wraplength=1160,
+        ).pack(fill="x", anchor="w")
+
+        filter_frame = ttk.Frame(win, style="Card.TFrame", padding=(8, 6))
+        filter_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
+        filter_frame.columnconfigure(1, weight=1)
+        ttk.Label(filter_frame, text="Search targets:", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 8)
+        )
+        search_var = tk.StringVar()
+        search_entry = ttk.Entry(filter_frame, textvariable=search_var)
+        search_entry.grid(row=0, column=1, sticky="ew")
+        page_info_var = tk.StringVar(value="")
+        ttk.Label(
+            filter_frame, textvariable=page_info_var, style="Muted.TLabel"
+        ).grid(row=0, column=2, sticky="e", padx=(10, 8))
+        previous_page_button = ttk.Button(
+            filter_frame, text="Previous", state="disabled"
+        )
+        previous_page_button.grid(row=0, column=3, padx=(0, 4))
+        next_page_button = ttk.Button(
+            filter_frame, text="Next", state="disabled"
+        )
+        next_page_button.grid(row=0, column=4)
+
+        table_frame = ttk.Frame(win, style="Card.TFrame", padding=8)
+        table_frame.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
+        table_frame.columnconfigure(0, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+        columns = ("include", "kind", "name", "cdn_path", "change", "size", "evidence")
+        tree = ttk.Treeview(
+            table_frame, columns=columns, show="headings", selectmode="browse"
+        )
+        headers = (
+            ("include", "Download", 78, False),
+            ("kind", "Type", 105, False),
+            ("name", "File Name", 255, True),
+            ("cdn_path", "Original CDN Path", 300, True),
+            ("change", "Change", 105, False),
+            ("size", "Size", 95, False),
+            ("evidence", "Candidate Evidence", 260, True),
+        )
+        for key, label, width, stretch in headers:
+            tree.heading(key, text=label)
+            tree.column(
+                key,
+                width=width,
+                minwidth=65,
+                stretch=stretch,
+                anchor="e" if key == "size" else "w",
+            )
+        y_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
+        x_scroll = ttk.Scrollbar(table_frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+        x_scroll.grid(row=1, column=0, sticky="ew")
+
+        selected_indexes = set(range(len(targets)))
+        selected_total_bytes = sum(target.size for target in targets)
+        page_state = {"page": 0}
+
+        def update_selection_summary() -> None:
+            count = len(selected_indexes)
+            selection_var.set(
+                f"Selected {count:,} / {len(targets):,} · Estimated download {_format_bytes(selected_total_bytes)}"
+            )
+            download_button.configure(
+                text=f"Download Selected ({count:,})",
+                state="normal" if count else "disabled",
+            )
+
+        def render_page() -> None:
+            indices, current_page, page_count, match_count = _delta_review_page_indices(
+                targets,
+                search_var.get(),
+                page_state["page"],
+                DELTA_REVIEW_PAGE_SIZE,
+            )
+            page_state["page"] = current_page
+            existing_rows = tree.get_children()
+            if existing_rows:
+                tree.delete(*existing_rows)
+            for index in indices:
+                target = targets[index]
+                evidence = " · ".join(
+                    str(value)
+                    for value in (*target.tags, *target.evidence)
+                    if str(value).strip()
+                ) or "—"
+                tree.insert(
+                    "",
+                    "end",
+                    iid=str(index),
+                    values=(
+                        "✓" if index in selected_indexes else "—",
+                        target.kind,
+                        target.asset_name,
+                        target.cdn_path,
+                        target.reason or "pending",
+                        _format_bytes(target.size),
+                        evidence,
+                    ),
+                )
+            if match_count:
+                first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
+                last = first + len(indices) - 1
+                page_info_var.set(
+                    f"Showing {first:,}–{last:,} of {match_count:,} match(es) · "
+                    f"Page {current_page + 1}/{page_count}"
+                )
+            else:
+                page_info_var.set("No matching targets")
+            previous_page_button.configure(
+                state="normal" if current_page > 0 else "disabled"
+            )
+            next_page_button.configure(
+                state="normal" if current_page + 1 < page_count else "disabled"
+            )
+            update_selection_summary()
+
+        def change_page(offset: int) -> None:
+            page_state["page"] += offset
+            render_page()
+
+        def on_search_changed(*_: Any) -> None:
+            page_state["page"] = 0
+            render_page()
+
+        def set_all(selected: bool) -> None:
+            nonlocal selected_total_bytes
+            # These commands apply to the complete Delta result, not only the visible page.
+            selected_indexes.clear()
+            if selected:
+                selected_indexes.update(range(len(targets)))
+                selected_total_bytes = sum(target.size for target in targets)
+            else:
+                selected_total_bytes = 0
+            render_page()
+
+        def toggle_row(event: Any) -> str | None:
+            row = tree.identify_row(event.y)
+            if not row or tree.identify_column(event.x) != "#1":
+                return None
+            index = int(row)
+            nonlocal selected_total_bytes
+            if index in selected_indexes:
+                selected_indexes.remove(index)
+                selected_total_bytes -= targets[index].size
+            else:
+                selected_indexes.add(index)
+                selected_total_bytes += targets[index].size
+            current = list(tree.item(row, "values"))
+            current[0] = "✓" if index in selected_indexes else "—"
+            tree.item(row, values=current)
+            update_selection_summary()
+            return "break"
+
+        previous_page_button.configure(command=lambda: change_page(-1))
+        next_page_button.configure(command=lambda: change_page(1))
+        search_var.trace_add("write", on_search_changed)
+        tree.bind("<Button-1>", toggle_row)
+
+        footer = ttk.Frame(win, style="Card.TFrame", padding=10)
+        footer.grid(row=4, column=0, sticky="ew", padx=10, pady=(6, 10))
+        footer.columnconfigure(0, weight=1)
+        tools = ttk.Frame(footer, style="Card.TFrame")
+        tools.grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            tools,
+            text="Select All Targets",
+            command=lambda: set_all(True),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            tools,
+            text="Select No Targets",
+            command=lambda: set_all(False),
+        ).pack(side="left")
+        actions = ttk.Frame(footer, style="Card.TFrame")
+        actions.grid(row=0, column=1, sticky="e")
+        ttk.Button(actions, text="Cancel", command=win.destroy).pack(
+            side="left", padx=(0, 6)
+        )
+        download_button = ttk.Button(
+            actions,
+            text="Download Selected",
+            style="Primary.TButton",
+            command=lambda: confirm_selected(),
+        )
+        download_button.pack(side="left")
+
+        def confirm_selected() -> None:
+            selected_targets = [
+                target for index, target in enumerate(targets)
+                if index in selected_indexes
+            ]
+            if not selected_targets:
+                messagebox.showinfo(
+                    "No Delta Targets Selected",
+                    "Select at least one target. Unselected targets remain pending.",
+                    parent=win,
+                )
+                return
+            estimated_bytes = sum(target.size for target in selected_targets)
+            summary = (
+                f"Selected targets: {len(selected_targets):,}\n"
+                f"Estimated download: {_format_bytes(estimated_bytes)}\n"
+                f"TruthVersion: {plan.current_truth_version}\n\n"
+                "Only the selected CDN targets will be downloaded. Unselected targets remain pending."
+            )
+            if not messagebox.askyesno(
+                "Confirm Delta Download", summary, parent=win
+            ):
+                return
+            win.destroy()
+            self._append_log(
+                "info",
+                f"[DELTA] User approved {len(selected_targets):,} of {len(targets):,} reviewed targets.",
+            )
+            self._download_delta_selection(
+                plan,
+                selected_targets,
+                include_media=include_media,
+                callbacks=None,
+            )
+
+        render_page()
+        search_entry.focus_set()
+        win.bind("<Escape>", lambda _event: win.destroy())
+        win.update_idletasks()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 2)
+        win.geometry(f"+{x}+{y}")
+        win.grab_set()
+        win.focus_set()
+
+    def _download_delta_selection(
+        self,
+        plan: Any,
+        selected: list[ManifestTarget],
+        *,
+        include_media: bool | None = None,
+        callbacks: DatamineCallbacks | None = None,
+    ) -> None:
+        """Download changed CDN targets authoritatively and apply user Filter/Download Options."""
+        if not selected:
+            return
+        if include_media is None:
+            if hasattr(self, "delta_include_media_var"):
+                effective_include_media = bool(self.delta_include_media_var.get())
+            else:
+                effective_include_media = any(
+                    getattr(item, "kind", "") in {"sound", "movie"} for item in selected
+                )
+        else:
+            effective_include_media = bool(include_media)
+
+        run_settings = replace(
+            self.settings,
+            convert_audio=bool(self.settings.convert_audio) and effective_include_media,
+            convert_video=bool(self.settings.convert_video) and effective_include_media,
+            flatten_extracted_output=False,
+            prefix_extracted_filenames=False,
+        )
+        changed_targets = [
+            item for item in selected if item.reason == "changed"
+        ]
+        other = [
+            item for item in selected if item.reason != "changed"
+        ]
+
+        def _call_download(
+            dm: Any,
+            targets_batch: list[ManifestTarget],
+            batch_settings: RuntimeSettings,
+            cb: DatamineCallbacks,
+            cancel: threading.Event,
+        ) -> DatamineSummary:
+            kwargs: dict[str, Any] = {
+                "settings": batch_settings,
+                "content_profile": batch_settings.asset_content_profile,
+                "callbacks": cb,
+                "cancel_event": cancel,
+            }
+            if batch_settings.skip_unindexed_content_bundles:
+                kwargs["honor_skip_unindexed"] = True
+            return dm.download_cdn_assets(
+                [item.to_metadata_match() for item in targets_batch],
+                **kwargs,
+            )
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            aggregate = DatamineSummary()
+            if other and not cancel.is_set():
+                other_settings = replace(
+                    run_settings,
+                    download_mode=run_settings.mode.value,
+                )
+                part = _call_download(dm, other, other_settings, cb, cancel)
+                self._merge_download_summaries(aggregate, part)
+            if changed_targets and not cancel.is_set():
+                # Changed CDN targets must refresh authoritatively regardless of Existing File Mode.
+                changed_settings = replace(
+                    run_settings,
+                    download_mode=DownloadMode.REDOWNLOAD.value,
+                )
+                part = _call_download(dm, changed_targets, changed_settings, cb, cancel)
+                self._merge_download_summaries(aggregate, part)
+
+            excluded_keys = set(getattr(aggregate, "excluded_target_keys", ()) or ())
+            satisfied_keys = set(getattr(aggregate, "satisfied_target_keys", ()) or ())
+            if (
+                not cancel.is_set()
+                and not aggregate.cancelled
+                and aggregate.failed_downloads == 0
+                and aggregate.failed_converts == 0
+                and aggregate.content_scan_failures == 0
+                and aggregate.asset_inventory_failures == 0
+            ):
+                if (
+                    aggregate.content_filtered_bundles > 0
+                    or aggregate.unknown_content_skipped > 0
+                ):
+                    targets_to_resolve = [
+                        item
+                        for item in selected
+                        if item.identity in satisfied_keys
+                        and item.identity not in excluded_keys
+                    ]
+                    removed = (
+                        resolve_delta_targets(plan, targets_to_resolve, successful=True)
+                        if targets_to_resolve
+                        else 0
+                    )
+                    retained = len(selected) - len(targets_to_resolve)
+                    cb.on_log(
+                        "info",
+                        f"[DELTA] Resolved {removed:,} satisfied target(s); kept {retained:,} "
+                        "content-filtered/excluded target(s) queued in .kyouka_delta_state.json.",
+                    )
+                else:
+                    targets_to_resolve = [
+                        item for item in selected if item.identity not in excluded_keys
+                    ]
+                    removed = (
+                        resolve_delta_targets(plan, targets_to_resolve, successful=True)
+                        if targets_to_resolve
+                        else 0
+                    )
+                    cb.on_log(
+                        "success",
+                        f"[DELTA] Download stage completed; resolved {removed:,} queued Delta target(s).",
+                    )
+            else:
+                cb.on_log(
+                    "warn",
+                    "[DELTA] One or more downloads did not complete. Pending targets were retained.",
+                )
+            return aggregate
+
+        plan_dl = [
+            (
+                canonical_telemetry_target_id(
+                    item.kind,
+                    item.cdn_path,
+                    item.content_hash,
+                    item.manifest_name,
+                ),
+                max(0, int(item.size or 0)),
+            )
+            for item in selected
+        ]
+        # download_cdn_assets() always passes index_asset_inventory=bool(bundles),
+        # so every Delta AssetBundle participates in Stage 2 inspection even when
+        # asset_content_profile == ALL and enable_convert == False.
+        stage2_needed = True
+        plan_proc = compute_proc_eligible(
+            [(item.kind, item) for item in selected],
+            settings=run_settings,
+            needs_stage2=stage2_needed,
+            target_id_fn=lambda k, it: canonical_telemetry_target_id(
+                k, it.cdn_path, it.content_hash, it.manifest_name
+            ),
+        )
+        self._run_in_background(
+            _task,
+            on_done=self._on_pipeline_finished,
+            show_log=True,
+            pipeline_mode=True,
+            initial_plan=(plan_dl, plan_proc),
+        )
+
+    def _handle_preset_no_match(
+        self,
+        preset_index: int,
+        preset: dict[str, str],
+        error: PresetResolutionError,
+    ) -> None:
+        """Report an expected no-match result without treating it as a runtime error."""
+        detail = str(error)
+        self._preset_status_by_index[preset_index] = f"Not applied · {detail}"
+        selected = self.preset_tree.selection()
+        if str(preset_index) in selected:
+            self.preset_tree.selection_remove(str(preset_index))
+        self._dispatch_download_event(DownloadTabEvent("selection_cleared"))
+        self.preset_desc_var.set(
+            f"[NOT APPLIED] {detail} Previous filters remain active."
+        )
+        self.stage_var.set(
+            f"Preset '{preset['label']}' did not match this TruthVersion. "
+            "Existing Download filters were preserved."
+        )
+        self._append_log(
+            "warn",
+            f"[PRESET NOT APPLIED] {preset['label']}: {detail} "
+            "Existing filters were preserved.",
+        )
+        messagebox.showwarning(
+            "Preset Not Applied",
+            f"{detail}\n\n"
+            "No filter was changed. Your previous Download filters remain active. "
+            "Inspect the listed manifest(s) or choose another preset.",
+        )
+
+    def _cdn_path_filter_value(self) -> str:
+        """Return the canonical CDN root selected in the visible dropdown."""
+        label = self.cdn_path_display_var.get()
+        return CDN_PATH_LABEL_TO_VALUE.get(str(label), "*")
+
+    def _set_cdn_path_filter_value(self, value: str) -> None:
+        """Set the visible dropdown from a canonical CDN root value."""
+        canonical = str(value or "*").strip().casefold()
+        self.cdn_path_display_var.set(
+            CDN_PATH_VALUE_TO_LABEL.get(canonical, CDN_PATH_VALUE_TO_LABEL["*"])
+        )
+
+    def _apply_all_target_fallback(self) -> None:
+        """Make the final * preset a predictable reset to all CDN paths/targets."""
+        if getattr(self, "_busy", False):
+            return
+        with self._suppressing_filter_traces():
+            self._set_cdn_path_filter_value("*")
+            self.manifest_filter_var.set("")
+            self.bundle_filter_var.set("")
+            self.file_filter_var.set("")
+            self.except_filter_var.set("")
+            self.literal_search_var.set(False)
+            self.asset_content_profile_var.set(
+                BundleContentProfile.label(BundleContentProfile.ALL.value)
+            )
+            self.skip_unindexed_content_var.set(False)
+            self._exact_target_requires_all_content = False
+
+        self._on_asset_content_profile_changed()
+        self._last_preview = None
+        self._last_preview_key = None
+        self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection()
+        self._dispatch_download_event(DownloadTabEvent(
+            "preset_all_cdn_cleared", label="All CDN Targets (*)",
+            detail="All roots are selected. Narrow the filters before downloading.",
+        ))
+        self._show_download_targets_tab()
+        self.preset_desc_var.set(
+            "ALL CDN PATHS (*) · CDN Path is unrestricted and Manifest, AssetBundle, File, and Except are empty. "
+            "Bundle Content is set to All; download/conversion options are unchanged."
+        )
+        self.stage_var.set(
+            "All CDN target filters cleared. Preview the full selection before downloading."
+        )
+        self._append_log("info", "Applied the All CDN Paths (*) fallback; target/name filters were cleared.")
+
+    def _effective_filters(self) -> tuple[str, str, str, bool, str]:
+        """Return non-leaking filters, RegEx mode, and CDN root for the active capability."""
+        profile = self._active_capability_profile()
+        mf, bf, ff, literal, cdn_path, _ex = sanitize_filters_for_capability(
+            profile,
+            manifest_filter=self.manifest_filter_var.get(),
+            assetbundle_filter=self.bundle_filter_var.get(),
+            file_filter=self.file_filter_var.get(),
+            literal=self.literal_search_var.get(),
+            cdn_path_filter=self._cdn_path_filter_value(),
+            except_filter="",
+        )
+        return mf, bf, ff, literal, cdn_path
+
+    def _effective_except_filter(self) -> str:
+        """Return exclusion keywords only when the active capability supports exclusions."""
+        profile = self._active_capability_profile()
+        if not profile.show_exclude_filter:
+            return ""
+        return self.except_filter_var.get().strip()
+
+    def _settings_for_current_target(self) -> RuntimeSettings:
+        """Clone settings; enforce active capability constraints and exact-target overrides."""
+        profile = self._active_capability_profile()
+        return sanitize_settings_for_capability(
+            self.settings,
+            profile,
+            force_all_bundle_content=bool(
+                getattr(self, "_exact_target_requires_all_content", False)
+            ),
+        )
+

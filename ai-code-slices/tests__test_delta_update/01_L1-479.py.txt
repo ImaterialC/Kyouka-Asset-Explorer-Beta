@@ -1,0 +1,479 @@
+from __future__ import annotations
+
+import json
+import multiprocessing
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from src.delta_update import (
+    ChangedMasterRecord,
+    ManifestTarget,
+    build_manifest_targets,
+    build_master_record_snapshot,
+    classify_manifest_targets,
+    diff_manifest_targets,
+    diff_master_record_snapshots,
+    export_changed_master_translation_entries,
+    prepare_delta_plan,
+    resolve_delta_targets,
+    resolve_master_translation_records,
+)
+
+def _increment_delta_state_counter(
+    state_path: str,
+    ready_queue: object,
+    start_event: object,
+    result_queue: object,
+    iterations: int,
+) -> None:
+    """Spawn-safe worker that exercises the same transaction lock as production."""
+    import time
+
+    from src.delta_update import _load_state, _save_state, _state_transaction_lock
+
+    try:
+        ready_queue.put("ready")
+        if not start_event.wait(timeout=60):
+            raise TimeoutError("concurrent state test did not receive its start signal")
+        path = Path(state_path)
+        for _ in range(iterations):
+            with _state_transaction_lock(path):
+                state = _load_state(path)
+                current = int(state.get("test_counter", 0))
+                time.sleep(0.005)
+                state["test_counter"] = current + 1
+                _save_state(path, state)
+        result_queue.put("ok")
+    except BaseException as exc:
+        result_queue.put(f"{type(exc).__name__}: {exc}")
+        raise
+
+
+def target(
+    name: str,
+    *,
+    path: str | None = None,
+    manifest: str = "assetmanifest",
+    content_hash: str = "hash-a",
+    size: int = 100,
+    kind: str = "asset_bundle",
+    reason: str = "",
+) -> ManifestTarget:
+    return ManifestTarget(
+        manifest_name=manifest,
+        kind=kind,
+        asset_name=name,
+        cdn_path=path or f"a/{name}",
+        local_path=f"a/{name}",
+        content_hash=content_hash,
+        size=size,
+        reason=reason,
+    )
+
+
+class ManifestDeltaTests(unittest.TestCase):
+    def test_corrupt_delta_state_is_preserved_instead_of_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            state_path = root / ".kyouka_delta_state.json"
+            original = b"{ invalid delta state"
+            state_path.write_bytes(original)
+
+            with self.assertRaisesRegex(RuntimeError, "refusing to reset"):
+                prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=123456,
+                    current_targets=[],
+                )
+
+            self.assertEqual(state_path.read_bytes(), original)
+
+    def test_malformed_delta_queue_structure_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            state_path = root / ".kyouka_delta_state.json"
+            original = json.dumps(
+                {
+                    "schema_version": 1,
+                    "truth_version": 100,
+                    "manifest_targets": [],
+                    "master_records": {},
+                    "pending_master_records": [],
+                    "recent_master_changes": [],
+                    "pending_master_translation_records": [],
+                    "pending_targets": "not-a-list",
+                }
+            )
+            state_path.write_text(original, encoding="utf-8")
+
+            with self.assertRaisesRegex(RuntimeError, "pending_targets"):
+                prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=101,
+                    current_targets=[],
+                )
+
+            self.assertEqual(state_path.read_text(encoding="utf-8"), original)
+
+    def test_changed_old_master_key_moves_to_recent_retention_tail(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            old_db = root / "old.db"
+            new_db = root / "new.db"
+
+            def create(path: Path, first_unit_name: str) -> None:
+                connection = sqlite3.connect(path)
+                try:
+                    connection.execute(
+                        "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                    )
+                    connection.execute(
+                        "INSERT INTO unit_data VALUES (100, 1000, ?)",
+                        (first_unit_name,),
+                    )
+                    connection.execute(
+                        "INSERT INTO unit_data VALUES (200, 2000, 'Unchanged')"
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+            create(old_db, "Old name")
+            create(new_db, "Updated name")
+            old_snapshot = build_master_record_snapshot(old_db)
+            state_path = root / ".kyouka_delta_state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "truth_version": 100,
+                        "manifest_targets": [],
+                        "master_records": old_snapshot,
+                        "pending_master_records": [],
+                        "recent_master_changes": [
+                            {
+                                "table": "unit_data",
+                                "row_key": "[100]",
+                                "identifiers": {"unit_id": "100", "prefab_id": "1000"},
+                            },
+                            {
+                                "table": "unit_data",
+                                "row_key": "[200]",
+                                "identifiers": {"unit_id": "200", "prefab_id": "2000"},
+                            },
+                        ],
+                        "pending_master_translation_records": [],
+                        "pending_targets": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch("src.delta_update.MAX_RECENT_MASTER_CHANGES", 1):
+                prepare_delta_plan(
+                    output_dir=root,
+                    current_truth_version=101,
+                    current_targets=[],
+                    master_db_path=new_db,
+                )
+
+            saved = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                [item["row_key"] for item in saved["recent_master_changes"]],
+                ["[100]"],
+            )
+
+    def test_missing_master_table_does_not_abort_other_translation_exports(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            database = root / "master.db"
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute(
+                    "CREATE TABLE unit_comments (unit_id INTEGER PRIMARY KEY, comment TEXT)"
+                )
+                connection.execute(
+                    "INSERT INTO unit_comments VALUES (100, 'こんにちは。')"
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            records = [
+                ChangedMasterRecord("retired_optional_table", "[1]", {}),
+                ChangedMasterRecord("unit_comments", "[100]", {"unit_id": "100"}),
+            ]
+            destination = root / "translation" / "master_db_delta.json"
+            count, output = export_changed_master_translation_entries(
+                database,
+                records,
+                destination,
+            )
+
+            self.assertEqual(output, destination)
+            self.assertEqual(count, 1)
+            exported = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(len(exported["entries"]), 1)
+            self.assertIn("こんにちは。", json.dumps(exported, ensure_ascii=False))
+
+    def test_delta_targets_use_original_sound_and_movie_cdn_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            class SoundManifest:
+                name = "soundmanifest"
+                _base_dir = root
+                files = [
+                    type("SoundFileEntry", (), {
+                        "name": "voice_100101.awb",
+                        "hash": "voice-token",
+                        "size": 123,
+                        "path": root / "v" / "awb" / "voice_100101.awb",
+                        "_path": Path("v/awb/voice_100101.awb"),
+                        "raw_path": "v/voice_100101.awb",
+                    })()
+                ]
+
+            class MovieManifest:
+                name = "movie2manifest"
+                _base_dir = root
+                files = [
+                    type("MovieFileEntry", (), {
+                        "name": "ub_1001001.usm",
+                        "hash": "movie-token",
+                        "size": 456,
+                        "path": root / "m" / "usm" / "ub_1001001.usm",
+                        "_path": Path("m/usm/ub_1001001.usm"),
+                        "raw_path": "m/ub_1001001.usm",
+                    })()
+                ]
+
+            targets = build_manifest_targets([SoundManifest(), MovieManifest()])
+            by_kind = {item.kind: item for item in targets}
+            self.assertEqual(by_kind["sound"].cdn_path, "v/voice_100101.awb")
+            self.assertEqual(by_kind["sound"].local_path, "v/awb/voice_100101.awb")
+            self.assertEqual(by_kind["movie"].cdn_path, "m/ub_1001001.usm")
+            self.assertEqual(by_kind["movie"].local_path, "m/usm/ub_1001001.usm")
+
+    def test_delta_uses_manifest_path_identity_and_hash_size_not_name_only(self) -> None:
+        old = [
+            target("unit_100.unity3d", path="a/unit_100.unity3d", content_hash="old", size=100),
+            target("same_name.unity3d", path="a/old/same_name.unity3d", content_hash="same", size=50),
+            target("removed.unity3d", path="a/removed.unity3d"),
+        ]
+        current = [
+            target("unit_100.unity3d", path="a/unit_100.unity3d", content_hash="new", size=100),
+            target("same_name.unity3d", path="a/new/same_name.unity3d", content_hash="same", size=50),
+            target("added.unity3d", path="a/added.unity3d"),
+        ]
+
+        result = diff_manifest_targets(old, current)
+
+        self.assertEqual([item.asset_name for item in result.added], ["same_name.unity3d", "added.unity3d"])
+        self.assertEqual([item.asset_name for item in result.changed], ["unit_100.unity3d"])
+        self.assertEqual([item.asset_name for item in result.removed], ["same_name.unity3d", "removed.unity3d"])
+        self.assertEqual(result.changed[0].reason, "changed")
+
+    def test_changed_master_db_rows_export_exact_japanese_source_cells(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old_db = root / "old.db"
+            new_db = root / "new.db"
+
+            def create(
+                path: Path,
+                unit_text: str,
+                event_text: str,
+                skill_text: str,
+                action_text: str,
+            ) -> None:
+                connection = sqlite3.connect(path)
+                try:
+                    connection.execute(
+                        "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                    )
+                    connection.execute(
+                        "CREATE TABLE event_story_detail (story_id INTEGER PRIMARY KEY, title TEXT)"
+                    )
+                    connection.execute(
+                        "CREATE TABLE skill_data (skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT)"
+                    )
+                    connection.execute(
+                        "CREATE TABLE skill_action (action_id INTEGER PRIMARY KEY, action_type INTEGER, description TEXT)"
+                    )
+                    connection.execute("INSERT INTO unit_data VALUES (100, 1000, ?)", (unit_text,))
+                    connection.execute("INSERT INTO event_story_detail VALUES (500, ?)", (event_text,))
+                    connection.execute(
+                        "INSERT INTO skill_data VALUES (800, 'Skill', ?)", (skill_text,)
+                    )
+                    connection.execute(
+                        "INSERT INTO skill_action VALUES (900, 1, ?)", (action_text,)
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+            create(old_db, "旧ユニット", "旧イベント", "旧スキル", "旧アクション")
+            create(new_db, "新しいユニット", "新しいイベント", "新しいスキル", "新しいアクション")
+            previous = build_master_record_snapshot(old_db)
+            current = build_master_record_snapshot(new_db)
+            changed = diff_master_record_snapshots(previous, current)
+
+            destination = root / "translation" / "master_db_delta.json"
+            new_count, output = export_changed_master_translation_entries(
+                new_db, changed, destination
+            )
+            self.assertEqual(new_count, 4)
+            self.assertEqual(output, destination)
+            import json
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            texts = {entry["source_text"] for entry in payload["entries"]}
+            self.assertEqual(
+                texts,
+                {"新しいユニット", "新しいイベント", "新しいスキル", "新しいアクション"},
+            )
+            self.assertEqual(payload["new_entries_this_scan"], 4)
+            self.assertEqual(payload["entry_count"], 4)
+
+            # Re-exporting the same changed rows must not report or write duplicates.
+            new_count, _ = export_changed_master_translation_entries(
+                new_db, changed, destination
+            )
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(new_count, 0)
+            self.assertEqual(payload["new_entries_this_scan"], 0)
+            self.assertEqual(payload["entry_count"], 4)
+            unit_entry = next(
+                entry for entry in payload["entries"]
+                if entry["source_text"] == "新しいユニット"
+            )
+            unit_entry["translation"] = "Existing translator work"
+            destination.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            changed_again_db = root / "changed_again.db"
+            create(
+                changed_again_db,
+                "更新されたユニット",
+                "新イベント",
+                "更新されたスキル",
+                "更新されたアクション",
+            )
+            next_changes = diff_master_record_snapshots(
+                current,
+                build_master_record_snapshot(changed_again_db),
+            )
+            updated_count, _ = export_changed_master_translation_entries(
+                changed_again_db, next_changes, destination
+            )
+            updated_payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(updated_count, 4)
+            updated_texts = {entry["source_text"] for entry in updated_payload["entries"]}
+            self.assertEqual(
+                updated_texts,
+                {"更新されたユニット", "新イベント", "更新されたスキル", "更新されたアクション"},
+            )
+            refreshed_unit = next(
+                entry for entry in updated_payload["entries"]
+                if entry["source_text"] == "更新されたユニット"
+            )
+            self.assertEqual(refreshed_unit["translation"], "Existing translator work")
+            self.assertEqual(refreshed_unit["previous_source_text"], "新しいユニット")
+            self.assertTrue(refreshed_unit["translation_review_required"])
+
+    def test_rows_without_declared_primary_keys_keep_stable_rowid_delta_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            old_db = root / "old.db"
+            new_db = root / "new.db"
+
+            def create(path: Path, japanese_text: str) -> None:
+                connection = sqlite3.connect(path)
+                try:
+                    connection.execute(
+                        "CREATE TABLE voice_group (group_name TEXT, comment TEXT)"
+                    )
+                    connection.execute(
+                        "INSERT INTO voice_group VALUES ('Group A', ?)",
+                        (japanese_text,),
+                    )
+                    connection.commit()
+                finally:
+                    connection.close()
+
+            create(old_db, "古いボイス")
+            create(new_db, "新しいボイス")
+            old_snapshot = build_master_record_snapshot(old_db)
+            new_snapshot = build_master_record_snapshot(new_db)
+            changed = diff_master_record_snapshots(old_snapshot, new_snapshot)
+            self.assertEqual(len(changed), 1)
+            self.assertEqual(changed[0].table, "voice_group")
+            self.assertEqual(changed[0].row_key, "rowid:1")
+
+            # Simulate the DB text changing again before the user exports. The
+            # stable SQLite rowid lets the pending record resolve to the latest row.
+            current_db = root / "current.db"
+            create(current_db, "更新されたボイス")
+            destination = root / "translation" / "voice_delta.json"
+            count, saved = export_changed_master_translation_entries(
+                current_db, changed, destination
+            )
+            self.assertEqual(count, 1)
+            self.assertEqual(saved, destination)
+            import json
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertEqual(payload["entries"][0]["source_text"], "更新されたボイス")
+
+    def test_export_succeeds_with_zero_japanese_entries_and_skips_deleted_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            database = root / "master.db"
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute(
+                    "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, prefab_id INTEGER, unit_name TEXT)"
+                )
+                connection.execute("INSERT INTO unit_data VALUES (100, 1000, 'Unit')")
+                connection.commit()
+            finally:
+                connection.close()
+            records = [
+                ChangedMasterRecord(
+                    table="unit_data",
+                    row_key="[100]",
+                    identifiers={"unit_id": "100"},
+                ),
+            ]
+            output = root / "translation" / "master_delta.json"
+            count, saved = export_changed_master_translation_entries(database, records, output)
+            self.assertEqual(count, 0)
+            self.assertEqual(saved, output)
+            import json
+            payload = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(payload["entry_count"], 0)
+            self.assertEqual(payload["entries"], [])
+
+            missing = [
+                ChangedMasterRecord(
+                    table="unit_data",
+                    row_key="[999]",
+                    identifiers={"unit_id": "999"},
+                ),
+            ]
+            count, saved = export_changed_master_translation_entries(database, missing, output)
+            self.assertEqual(count, 0)
+            self.assertEqual(saved, output)
+
+
+    def test_size_change_is_a_delta_even_when_hash_is_unchanged(self) -> None:
+        old = [target("entry.unity3d", content_hash="same", size=100)]
+        current = [target("entry.unity3d", content_hash="same", size=101)]
+        result = diff_manifest_targets(old, current)
+        self.assertEqual(len(result.changed), 1)
+
+

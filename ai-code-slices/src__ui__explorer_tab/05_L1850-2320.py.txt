@@ -1,0 +1,471 @@
+    def _refresh_folder_rows(self, node_ids: tuple[str, ...] | None = None) -> None:
+        if self.model is None or self.folder_tree is None:
+            return
+        if node_ids is None:
+            candidates = list(self._materialized_folder_iids)
+        else:
+            # Always include ROOT_ALL_ID when materialized so top-level state stays exact.
+            cand_set = [
+                nid for nid in node_ids if nid in self._materialized_folder_iids
+            ]
+            if ROOT_ALL_ID in self._materialized_folder_iids and ROOT_ALL_ID not in cand_set:
+                cand_set.append(ROOT_ALL_ID)
+            candidates = cand_set
+
+        for fid in candidates:
+            label, values = self._folder_row_payload(fid)
+            try:
+                self.folder_tree.item(fid, text=label, values=values)
+            except (tk.TclError, AttributeError, KeyError):
+                self._materialized_folder_iids.discard(fid)
+                continue
+
+    def _refresh_item_rows(self, node_ids: tuple[str, ...] | None = None) -> None:
+        if self.model is None or self.tree is None:
+            return
+        if node_ids is None:
+            candidates = [
+                iid for iid in self._materialized_iids if not is_sentinel_iid(iid)
+            ]
+        else:
+            candidates = [
+                iid
+                for iid in node_ids
+                if not is_sentinel_iid(iid) and iid in self._materialized_iids
+            ]
+
+        show_raw = self._show_raw_path()
+        for iid in candidates:
+            node = self.model.get_node(iid)
+            if node is None or node.target is None:
+                continue
+            state = self.model.get_check_state(iid)
+            name_text = node.target.raw_path if show_raw else node.target.asset_name
+            label = f"{CHECK_MARKERS[state]} {name_text}"
+            folder_lbl = self.model.qualified_folder_label(
+                node.parent_id or ROOT_ALL_ID, show_raw_path=show_raw
+            )
+            ikey = icon_key_for_target(node.target)
+            values = (
+                format_bytes(node.target.size),
+                _TYPE_DISPLAY_LABELS.get(ikey, "File"),
+                node.target.manifest_name,
+                folder_lbl,
+            )
+            try:
+                self.tree.item(iid, text=label, values=values)
+            except (tk.TclError, AttributeError, KeyError):
+                self._materialized_iids.discard(iid)
+                continue
+
+    def refresh_rendered_labels(self, node_ids: tuple[str, ...] | None = None) -> None:
+        """Refresh materialized rows across both panes in place without re-inserting."""
+        self._refresh_folder_rows(node_ids)
+        self._refresh_item_rows(node_ids)
+
+    # ------------------------------------------------------------------
+    # Pure event routers (Left folder pane & Right item pane)
+    # ------------------------------------------------------------------
+    def handle_folder_click(
+        self,
+        *,
+        region: str,
+        column: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Left-pane click router: #1 (Sel) toggles check; #0/#2 navigate only."""
+        if not iid or is_sentinel_iid(iid) or self.model is None:
+            return None
+        if region == "heading":
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if not self.model.is_folder(iid):
+            return None
+        self._last_focus_pane = "folders"
+        if column == "#1":
+            # Move Treeview keyboard focus without selection_set() so Space and
+            # Toggle Check act on the clicked row without triggering navigation.
+            if self.folder_tree is not None:
+                focus_fn = getattr(self.folder_tree, "focus", None)
+                if callable(focus_fn):
+                    try:
+                        focus_fn(iid)
+                    except (tk.TclError, AttributeError):
+                        pass
+                focus_set_fn = getattr(self.folder_tree, "focus_set", None)
+                if callable(focus_set_fn):
+                    try:
+                        focus_set_fn()
+                    except (tk.TclError, AttributeError):
+                        pass
+            self.handle_folder_toggle(iid)
+            return "break"
+        self._programmatic_left_iids.clear()
+        self.navigate_to(iid, push_history=True)
+        return None
+
+    def handle_folder_double_click(
+        self,
+        *,
+        region: str,
+        column: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Suppress Tk expand/collapse on rapid double/triple clicks in Left #1 (Sel)."""
+        if not iid or is_sentinel_iid(iid) or self.model is None:
+            return None
+        if region == "heading":
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if column == "#1":
+            return "break"
+        return None
+
+    def on_folder_select(self, iid: str | None = None) -> bool:
+        """Handle keyboard/selection changes in Left folder pane while suppressing echoes."""
+        if self._suppress_folder_select_echo or self.model is None:
+            return False
+        target_iid = iid
+        if target_iid is None and self.folder_tree is not None:
+            try:
+                sel = self.folder_tree.selection()
+                target_iid = str(sel[0]) if sel else ""
+            except (tk.TclError, AttributeError, IndexError):
+                return False
+        if not target_iid or is_sentinel_iid(target_iid):
+            return False
+        if target_iid in self._programmatic_left_iids:
+            self._programmatic_left_iids.discard(target_iid)
+            return False
+        if not self._is_navigable_in_scope(target_iid):
+            return False
+        self._last_focus_pane = "folders"
+        return self.navigate_to(target_iid, push_history=True)
+
+    def handle_folder_key(self, keysym: str, iid: str | None = None) -> str | None:
+        """Keyboard router for Left folder pane."""
+        key = str(keysym or "").casefold()
+        if key == "backspace":
+            self.go_back()
+            return "break"
+        target_iid = iid
+        if target_iid is None and self.folder_tree is not None:
+            try:
+                target_iid = str(self.folder_tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                return "break"
+        if key == "space":
+            self._last_focus_pane = "folders"
+            if target_iid:
+                self.handle_folder_toggle(target_iid)
+            return "break"
+        if key in ("return", "kp_enter"):
+            self._last_focus_pane = "folders"
+            if target_iid and self._is_navigable_in_scope(target_iid):
+                self._programmatic_left_iids.clear()
+                self.navigate_to(target_iid, push_history=True)
+            return "break"
+        return None
+
+    def handle_tree_click(
+        self,
+        *,
+        region: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Right-pane click router: single-click in #0 toggles file check in place."""
+        if not iid:
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if is_sentinel_iid(iid):
+            return "break"
+        self._last_focus_pane = "items"
+        if region == "tree" and self.model is not None:
+            node = self.model.get_node(iid)
+            if node is not None and node.node_kind == "file":
+                self.handle_item_activate(iid)
+        return None
+
+    def handle_tree_double_click(
+        self,
+        *,
+        region: str,
+        iid: str,
+        element: str = "",
+    ) -> str | None:
+        """Right-pane double-click router: prevents double-toggle in #0, toggles in cell."""
+        if not iid:
+            return None
+        elem_lower = str(element or "").casefold()
+        if "indicator" in elem_lower or "disclosure" in elem_lower:
+            return None
+        if is_sentinel_iid(iid):
+            return "break"
+        node = self.model.get_node(iid) if self.model is not None else None
+        if node is not None and node.node_kind == "file":
+            if region == "cell":
+                self.handle_item_activate(iid)
+            return "break"
+        return None
+
+    def handle_tree_triple_click(self, *, iid: str) -> str | None:
+        """Prevent accidental triple-clicks on files from triple-toggling."""
+        if not iid:
+            return None
+        if is_sentinel_iid(iid):
+            return "break"
+        node = self.model.get_node(iid) if self.model is not None else None
+        if node is not None and node.node_kind == "file":
+            return "break"
+        return None
+
+    def handle_tree_key(self, keysym: str, iid: str | None = None) -> str | None:
+        """Right-pane keyboard router: Space/Return toggle file; BackSpace goes back."""
+        key = str(keysym or "").casefold()
+        if key == "backspace":
+            self.go_back()
+            return "break"
+        target_iid = iid
+        if target_iid is None:
+            try:
+                target_iid = str(self.tree.focus() or "")
+            except (tk.TclError, AttributeError):
+                return "break"
+        if key == "space":
+            self._last_focus_pane = "items"
+            if target_iid:
+                self.handle_item_activate(target_iid)
+            return "break"
+        if key in ("return", "kp_enter"):
+            if not target_iid or is_sentinel_iid(target_iid):
+                return "break"
+            node = self.model.get_node(target_iid) if self.model is not None else None
+            if node is None:
+                return "break"
+            if node.node_kind == "file":
+                self._last_focus_pane = "items"
+                self.handle_item_activate(target_iid)
+                return "break"
+            if self.model is not None and self.model.is_folder(target_iid):
+                self.navigate_to(target_iid, push_history=True)
+            return "break"
+        return None
+
+    # ------------------------------------------------------------------
+    # Toolbar & selection bar actions
+    # ------------------------------------------------------------------
+    def _iter_materialized_iids(self) -> list[str]:
+        """Return materialized iids across both panes (used by hygiene/smoke tests)."""
+        result: list[str] = []
+        for tv in (self.folder_tree, self.tree):
+            if tv is None:
+                continue
+            try:
+                stack = list(tv.get_children(""))
+            except TypeError:
+                stack = list(tv.get_children())
+            except (tk.TclError, AttributeError):
+                continue
+            while stack:
+                iid = stack.pop()
+                result.append(iid)
+                try:
+                    stack.extend(tv.get_children(iid))
+                except (TypeError, tk.TclError, AttributeError):
+                    continue
+        return result
+
+    def toggle_raw_path(self) -> None:
+        """Switch folder/breadcrumb/item labels between friendly and raw CDN paths."""
+        if self.model is None:
+            return
+        needs_resort = False
+        if self._user_sorted_primary_col and self.sort_key in ("path", "name"):
+            new_key: ItemSortKey = "path" if self._show_raw_path() else "name"
+            if new_key != self.sort_key:
+                self.sort_key = new_key
+                needs_resort = True
+        elif self.sort_key == "folder":
+            needs_resort = True
+
+        self._refresh_folder_rows(None)
+        if needs_resort:
+            self.page_offset = 0
+            self._render_item_page(scroll_top=True)
+        else:
+            self._refresh_item_rows(None)
+            eff_folder, _vis, mode = self.resolve_item_scope()
+            total = self.current_page.total if self.current_page is not None else 0
+            self._update_right_header(eff_folder, mode, total)
+        self._update_address_bar()
+
+    def expand_groups(self) -> None:
+        """Expand CDN roots and nested folder groups in the Left pane."""
+        if self.model is None or self.folder_tree is None:
+            return
+        for fid in list(self._materialized_folder_iids):
+            if self.model.folder_children(fid, visible_node_ids=self._active_visible_node_ids()):
+                try:
+                    self.folder_tree.item(fid, open=True)
+                except (tk.TclError, AttributeError, KeyError):
+                    continue
+
+    def collapse_all(self) -> None:
+        """Collapse nested folders in the Left pane while keeping ``CDN`` open."""
+        if self.model is None or self.folder_tree is None:
+            return
+        for fid in list(self._materialized_folder_iids):
+            try:
+                self.folder_tree.item(fid, open=(fid == ROOT_ALL_ID))
+            except (tk.TclError, AttributeError, KeyError):
+                continue
+
+    def clear_selection(self) -> None:
+        if self.model is None:
+            return
+        self.model.clear_selection()
+        self.refresh_rendered_labels(None)
+        self.update_selection_bar()
+
+    def update_selection_bar(self) -> None:
+        """Update bottom selection summary in O(1) using incremental model stats."""
+        busy = self._is_busy()
+        if self.model is None:
+            self._set_var(self.selection_summary_var, "Selected: 0 files (0 B)")
+            for btn in (
+                self.btn_send_to_download,
+                self.btn_clear_selection,
+                self.btn_toggle_check,
+            ):
+                self._set_widget_state(btn, "disabled")
+            return
+
+        stats = self.model.get_selection_stats(
+            visible_leaf_ids=self._active_visible_leaf_ids()
+        )
+        notes: list[str] = []
+        if stats.hidden_selected_count > 0:
+            notes.append(f"{stats.hidden_selected_count:,} outside current filter")
+        if stats.cdb_selected_count > 0:
+            notes.append(f"{stats.cdb_selected_count:,} CDB/sig isolated")
+        suffix = f" · {'; '.join(notes)}" if notes else ""
+        self._set_var(
+            self.selection_summary_var,
+            f"Selected: {stats.selected_count:,} file(s) "
+            f"({format_bytes(stats.selected_bytes)}){suffix}",
+        )
+        btn_state = "disabled" if busy or stats.selected_count <= 0 else "normal"
+        toggle_state = "disabled" if busy else "normal"
+        self._set_widget_state(self.btn_send_to_download, btn_state)
+        self._set_widget_state(self.btn_clear_selection, btn_state)
+        self._set_widget_state(self.btn_toggle_check, toggle_state)
+
+    def send_selection(self) -> ExplorerHandoffPlan:
+        """Build sorted target tuples ONLY when sending selection to Download."""
+        if self._is_busy() or self.model is None:
+            return ExplorerHandoffPlan(action="empty")
+        targets = self.model.get_selected_targets()
+        plan = build_explorer_handoff_plan(targets)
+        if plan.action != "empty":
+            self.on_send_selection(plan)
+        return plan
+
+    # ------------------------------------------------------------------
+    # Sash placement, dynamic wraplength, and lifecycle cleanup
+    # ------------------------------------------------------------------
+    def place_initial_sash(self, width_override: int | None = None) -> int | None:
+        """Place the 2-pane sash once the PanedWindow has a real width (>= 200px)."""
+        self._sash_after_id = None
+        if self._sash_placed or self.paned is None:
+            return None
+        try:
+            exists_fn = getattr(self.paned, "winfo_exists", None)
+            if callable(exists_fn) and not exists_fn():
+                return None
+            if width_override is None:
+                mapped_fn = getattr(self.paned, "winfo_ismapped", None)
+                if callable(mapped_fn) and not mapped_fn():
+                    return None
+                width = int(self.paned.winfo_width())
+            else:
+                width = int(width_override)
+        except (tk.TclError, AttributeError, ValueError):
+            return None
+        if width < 200:
+            return None
+        sash_x = compute_initial_sash(
+            width,
+            self.left_min_px,
+            self.right_min_px,
+            self.sash_width_px,
+        )
+        try:
+            self.paned.sash_place(0, sash_x, 1)
+            if width >= self.left_min_px + self.right_min_px + self.sash_width_px:
+                self._sash_placed = True
+            return sash_x
+        except (tk.TclError, AttributeError):
+            return None
+
+    def _schedule_sash_placement(self) -> None:
+        if self._sash_placed or self.paned is None or self._sash_after_id is not None:
+            return
+        after_idle_fn = getattr(self.container, "after_idle", None)
+        if callable(after_idle_fn):
+            try:
+                self._sash_after_id = after_idle_fn(self.place_initial_sash)
+                return
+            except (tk.TclError, AttributeError):
+                pass
+        self.place_initial_sash()
+
+    def handle_container_configure(self, width: int) -> None:
+        action_reserve = 0
+        for btn in (self.btn_alias_inspector, self.btn_edit_aliases):
+            if btn is not None:
+                try:
+                    if btn.winfo_manager():
+                        action_reserve += max(60, int(btn.winfo_reqwidth()) + 6)
+                except (tk.TclError, AttributeError, ValueError):
+                    pass
+        wrap = min(700, compute_banner_wraplength(max(120, int(width) - action_reserve - 24)))
+        if wrap != self._last_wraplength:
+            self._last_wraplength = wrap
+            try:
+                self.alias_banner_label.configure(wraplength=wrap)
+            except (tk.TclError, AttributeError):
+                pass
+        if abs(int(width) - self._last_chip_reflow_width) >= 12:
+            self._last_chip_reflow_width = int(width)
+            self._reflow_all_chips(int(width))
+        if not self._sash_placed:
+            self._schedule_sash_placement()
+
+    def dispose(self) -> None:
+        """Cancel pending timers, detach traces, and release Tk PhotoImage references."""
+        self._cancel_pending_search()
+        self._cancel_pending_sash()
+        self._cancel_pending_chip_reflow()
+        if self._search_trace_id is not None and self.search_var is not None:
+            trace_remove = getattr(self.search_var, "trace_remove", None)
+            if callable(trace_remove):
+                try:
+                    trace_remove("write", self._search_trace_id)
+                except (tk.TclError, AttributeError, ValueError):
+                    pass
+            self._search_trace_id = None
+        self._icon_images.clear()
+        self._programmatic_left_iids.clear()
+        self.back_stack.clear()
+        self._filter_back_stack.clear()
+
+

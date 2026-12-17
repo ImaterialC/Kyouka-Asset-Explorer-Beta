@@ -1,0 +1,566 @@
+    def _update_download_action_summary(
+        self, *, queue_summary: DownloadQueueSummary | None = None,
+    ) -> None:
+        """Use the persistent action footer to summarize active filters and preview state."""
+        if not hasattr(self, "action_target_summary_var"):
+            return
+
+        if self._queue_active():
+            summary = queue_summary or self._queue_summary()
+            self.action_target_summary_var.set(
+                f"{summary.source_badge} · Download Queue ({summary.count:,}) · {_format_bytes(summary.total_bytes)}"
+            )
+            self.action_preview_summary_var.set(
+                "Preview Queue is current." if getattr(self, "_last_queue_preview_sig", None)
+                else "Use Preview Queue to review exact targets."
+            )
+            return
+        profile = self._active_capability_profile()
+        if profile.kind == PresetCapabilityKind.DELTA:
+            content_label = (
+                self.asset_content_profile_var.get().strip()
+                if hasattr(self, "asset_content_profile_var")
+                else BundleContentProfile.label(self.settings.asset_content_profile)
+            )
+            self.action_target_summary_var.set(
+                "Delta Update  |  Live CDN & Master DB comparison (manual filters inactive)"
+            )
+            self.action_preview_summary_var.set(
+                f"Use Run Delta Update in the Delta panel  |  Content: {content_label}  |  Mode: {self.settings.mode.value}"
+            )
+            return
+
+        manifest, bundle, file_filter, literal, cdn_path = self._effective_filters()
+        except_filter = self._effective_except_filter()
+
+        def _brief(value: str, empty_label: str) -> str:
+            compact = " ".join(value.split())
+            if not compact:
+                return empty_label
+            return compact if len(compact) <= 26 else compact[:23] + "..."
+
+        try:
+            exclusions = len(parse_exclude_terms(except_filter))
+        except ValueError:
+            exclusions = 0
+
+        mode = "literal" if literal else "regex"
+        self.action_target_summary_var.set(
+            f"Targets  |  Path: {cdn_path}  |  Manifest: {_brief(manifest, 'all')}  |  "
+            f"Bundle: {_brief(bundle, 'all')}  |  "
+            f"File: {_brief(file_filter, 'all')}  |  "
+            f"Exclude: {exclusions}  |  {mode}"
+        )
+
+        if profile.kind == PresetCapabilityKind.CDB:
+            profile_label = "Raw CDB/.sig only (UnityPy disabled)"
+        elif self._exact_target_requires_all_content:
+            profile_label = "All supported content (one-shot exact bundle)"
+        elif not profile.show_bundle_content_filter:
+            profile_label = "Direct media target (no bundle inspection)"
+        else:
+            profile_label = self.asset_content_profile_var.get().strip() or "all bundle content"
+        current_key = self._current_preview_key(
+            manifest,
+            bundle,
+            file_filter,
+            literal,
+            except_filter,
+            cdn_path,
+        )
+        last_preview = getattr(self, "_last_preview", None)
+        last_preview_key = getattr(self, "_last_preview_key", None)
+        preview_is_stale = (
+            last_preview is None or last_preview_key != current_key
+        )
+        if last_preview is None:
+            preview_text = "Preview: not generated for these filters"
+        elif preview_is_stale:
+            preview_text = "Preview: outdated — run Preview Targets again for the current filters"
+        else:
+            preview = last_preview
+            preview_text = (
+                f"Preview: {preview.total_files:,} files  |  "
+                f"{_format_bytes(preview.total_bytes)}  |  "
+                f"{len(preview.matched_manifests)} manifest(s)  |  "
+                f"{preview.excluded_targets:,} excluded"
+            )
+        self.action_preview_summary_var.set(
+            f"{preview_text}  |  Content: {profile_label}"
+        )
+        if preview_is_stale and hasattr(self, "preview_tree"):
+            self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+            existing_rows = self.preview_tree.get_children()
+            if existing_rows:
+                self.preview_tree.delete(*existing_rows)
+            if hasattr(self, "preview_summary_var"):
+                self.preview_summary_var.set(
+                    "Preview is outdated for the current filters. Run Preview Targets again."
+                    if last_preview is not None
+                    else "No preview generated for the current filters."
+                )
+
+    def _validate_filters_live(self) -> bool:
+        mf, bf, ff, literal, _cdn_path = self._effective_filters()
+        except_text = self._effective_except_filter()
+        try:
+            compile_filter(mf, literal=literal)
+            compile_filter(bf, literal=literal)
+            compile_filter(ff, literal=literal)
+            mode_tag = "Literal" if literal else "Regex"
+            exclude_count = len(parse_exclude_terms(except_text))
+            self.filter_status_label.configure(
+                text=f"Valid filter ({mode_tag}; {exclude_count} exclusions)", fg=COLORS["success"]
+            )
+            return True
+        except ValueError as exc:
+            self.filter_status_label.configure(text=str(exc), fg=COLORS["danger"])
+            return False
+
+    # ------------------------------------------------------------------
+    # Threading & Queue Dispatcher
+    # ------------------------------------------------------------------
+    def _set_busy(self, busy: bool) -> None:
+        """Lock state-changing controls while keeping workspace navigation readable."""
+        self._busy = busy
+        protected = {
+            id(getattr(self, "btn_cancel", None)),
+            id(getattr(self, "btn_minimize_tray", None)),
+            id(getattr(self, "btn_save_log", None)),
+        }
+        control_classes = {
+            "TButton", "TCheckbutton", "TRadiobutton", "TEntry", "TSpinbox",
+            "TCombobox", "TScale", "Button", "Checkbutton", "Radiobutton",
+            "Entry", "Spinbox", "Scale",
+        }
+
+        if busy:
+            saved_states: list[tuple[Any, str, Any]] = []
+            stack = list(self.root.winfo_children())
+            while stack:
+                widget = stack.pop()
+                try:
+                    stack.extend(widget.winfo_children())
+                except (tk.TclError, AttributeError):
+                    pass
+                if id(widget) in protected:
+                    continue
+                try:
+                    widget_class = str(widget.winfo_class())
+                except (tk.TclError, AttributeError):
+                    continue
+                if widget_class not in control_classes:
+                    continue
+                try:
+                    if widget_class.startswith("T"):
+                        was_disabled = bool(widget.instate(["disabled"]))
+                        was_readonly = bool(widget.instate(["readonly"]))
+                        saved_states.append((widget, "ttk", (was_disabled, was_readonly)))
+                        widget.state(["disabled"])
+                    else:
+                        previous_state = str(widget.cget("state"))
+                        saved_states.append((widget, "tk", previous_state))
+                        widget.configure(state="disabled")
+                except (tk.TclError, AttributeError):
+                    continue
+            self._busy_widget_states = saved_states
+        else:
+            for widget, widget_kind, previous in getattr(self, "_busy_widget_states", []):
+                try:
+                    if not widget.winfo_exists():
+                        continue
+                    if widget_kind == "ttk":
+                        was_disabled, was_readonly = previous
+                        widget.state(["disabled"] if was_disabled else ["!disabled"])
+                        if was_readonly:
+                            widget.state(["readonly"])
+                    else:
+                        widget.configure(state=previous)
+                except (tk.TclError, AttributeError):
+                    continue
+            self._busy_widget_states = []
+
+        self.btn_cancel.configure(state="normal" if busy else "disabled")
+        btn_tray = getattr(self, "btn_minimize_tray", None)
+        if btn_tray is not None:
+            btn_tray.configure(state="normal" if busy else "disabled")
+        if not busy and hasattr(self, "preset_tree"):
+            self._render_download_workspace()
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None:
+            try:
+                explorer_widgets.set_busy(busy)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _on_single_bar_changed(
+        self,
+        mode: str,
+        value: float,
+        maximum: float,
+    ) -> None:
+        """Keep single-bar telemetry in sync with ProgressBarFacade updates."""
+        tel_state = getattr(self, "_pipeline_telemetry", None)
+        if tel_state is not None:
+            tel_state.set_single_bar(
+                mode=mode,
+                value=value,
+                maximum=maximum,
+                run_token=getattr(self, "_run_token", None),
+            )
+
+    def _purge_stale_ui_progress_events(self) -> None:
+        """Drop leftover stage/progress updates while preserving queued log events."""
+        ui_queue = getattr(self, "_ui_queue", None)
+        if ui_queue is None:
+            return
+        preserved_logs: list[tuple[str, Any]] = []
+        while True:
+            try:
+                item = ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "log":
+                preserved_logs.append(item)
+        for log_event in preserved_logs:
+            try:
+                ui_queue.put_nowait(log_event)
+            except queue.Full:
+                break
+
+    def _run_in_background(
+        self,
+        task_fn: Callable[[DatamineCallbacks, threading.Event], Any],
+        *,
+        on_done: Callable[[Any], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+        show_log: bool = False,
+        pipeline_mode: bool = False,
+        initial_plan: tuple[list[tuple[str, int]], list[str]] | None = None,
+    ) -> None:
+        if self._busy:
+            messagebox.showinfo("Task in Progress", "Wait for the current task to finish or click Cancel.")
+            return
+
+        self._clear_raw_consent()
+        if show_log:
+            self.notebook.select(self.log_tab)
+            self.log_text.see("end")
+
+        self._purge_stale_ui_progress_events()
+        self._cancel_event.clear()
+        self._pipeline_download_progress = None
+        self._pending_completion_data = None
+        self._run_started_monotonic = time.monotonic()
+        run_token = int(getattr(self, "_run_token", 0)) + 1
+        self._run_token = run_token
+        mailbox = TransferTelemetryMailbox()
+        telemetry_state = PipelineTelemetryState(run_token=run_token)
+        if initial_plan is not None:
+            plan_dl, plan_proc = initial_plan
+            telemetry_state.declare_plan(
+                dl_targets=plan_dl,
+                proc_ids=plan_proc,
+                run_token=run_token,
+            )
+        else:
+            telemetry_state.set_single_bar(mode="indeterminate", run_token=run_token)
+        self._transfer_mailbox = mailbox
+        self._pipeline_telemetry = telemetry_state
+
+        self._set_busy(True)
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            if pipeline_mode and hasattr(self, "stats_var"):
+                self.stats_var.set(
+                    "DL: 0  |  SKIP: 0  |  FAIL DL: 0  |  CONV: 0  |  FAIL CONV: 0"
+                )
+            footer.reset_for_run(
+                pipeline_mode=bool(pipeline_mode),
+                indeterminate=(initial_plan is None),
+            )
+            if initial_plan is not None:
+                footer.apply_snapshot(telemetry_state.snapshot(mailbox.snapshot()))
+        else:
+            if initial_plan is None:
+                self.progress_bar.configure(mode="indeterminate")
+                self.progress_bar.start(12)
+                self.progress_pct_var.set("...")
+            else:
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate")
+                self.progress_pct_var.set("0.00%")
+
+        def _on_stage(st: str, tok: int = run_token) -> None:
+            if tok != getattr(self, "_run_token", tok):
+                return
+            self._queue_ui_event("stage", st)
+
+        def _on_progress(
+            stg: str,
+            done: int,
+            tot: int,
+            item: str,
+            summ: DatamineSummary,
+            tok: int = run_token,
+        ) -> None:
+            if tok != getattr(self, "_run_token", tok):
+                return
+            self._queue_ui_event("progress", (stg, done, tot, item, summ))
+
+        callbacks = DatamineCallbacks(
+            on_log=lambda lvl, msg: self._queue_ui_event("log", (lvl, msg)),
+            on_stage=_on_stage,
+            on_progress=_on_progress,
+            transfer_mailbox=mailbox,
+            on_telemetry=lambda ev, state=telemetry_state, tok=run_token: state.handle_event(
+                ev, run_token=tok
+            ),
+        )
+
+        def _worker() -> None:
+            try:
+                result = task_fn(callbacks, self._cancel_event)
+                self._queue_ui_event("done", (on_done, result))
+            except Exception as exc:
+                self._queue_ui_event("error", (on_error, exc))
+
+        self._worker_thread = threading.Thread(target=_worker, daemon=True)
+        try:
+            self._worker_thread.start()
+        except Exception as exc:
+            self._handle_ui_event("error", (on_error, exc))
+
+    def _queue_ui_event(self, kind: str, payload: Any) -> None:
+        """Queue UI activity with bounded loss, while preserving control signals."""
+        event = (kind, payload)
+        if kind in {"done", "error", "version", TRAY_ACTION_RESTORE, TRAY_ACTION_QUIT}:
+            self._ui_control_queue.put(event)
+            return
+
+        for _ in range(4):
+            try:
+                self._ui_queue.put_nowait(event)
+                return
+            except queue.Full:
+                try:
+                    self._ui_queue.get_nowait()
+                    self._dropped_ui_events += 1
+                except queue.Empty:
+                    continue
+        # A producer racing the UI thread should not block a download/converter.
+        self._dropped_ui_events += 1
+
+    def _handle_ui_event(self, kind: str, payload: Any) -> None:
+        """Apply one queued UI event on the Tk thread."""
+        if kind == "log":
+            lvl, msg = payload
+            self._append_log(lvl, msg)
+        elif kind == "stage":
+            self.stage_var.set(str(payload))
+        elif kind == "progress":
+            stg, done, tot, item, summ = payload
+            footer = getattr(self, "_telemetry_footer", None)
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            mailbox = getattr(self, "_transfer_mailbox", None)
+            if footer is not None and tel_state is not None:
+                t_snap = mailbox.snapshot() if mailbox is not None else None
+                p_snap = tel_state.snapshot(t_snap)
+                if p_snap.mode == "pipeline":
+                    stage_label = str(stg or "").strip() or "Pipeline"
+                    if len(stage_label) > 16:
+                        stage_label = stage_label[:15] + "…"
+                    item_label = str(item or "").strip()
+                    if len(item_label) > 36:
+                        item_label = "…" + item_label[-35:]
+                    if p_snap.n_dl > 0:
+                        if p_snap.n_proc > 0 and p_snap.dl_done >= p_snap.n_dl:
+                            prefix = (
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} · "
+                                f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                            )
+                        elif p_snap.n_proc > 0:
+                            prefix = (
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} · "
+                                f"Proc {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                            )
+                        else:
+                            prefix = f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,}"
+                    else:
+                        prefix = f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                    status_text = f"{prefix}: {item_label}" if item_label else prefix
+                    if len(status_text) > 84:
+                        status_text = status_text[:83] + "…"
+                    self.stage_var.set(status_text)
+                    footer.apply_snapshot(p_snap)
+                elif tot > 0:
+                    tel_state.set_single_bar(
+                        mode="determinate",
+                        value=done,
+                        maximum=tot,
+                        run_token=getattr(self, "_run_token", None),
+                    )
+                    self.progress_bar.stop()
+                    self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
+                    pct = (done / tot) * 100.0
+                    self.progress_pct_var.set(f"{pct:.2f}%")
+                    stage_label = str(stg or "").strip()
+                    if len(stage_label) > 28:
+                        stage_label = stage_label[:27] + "…"
+                    item_label = str(item or "").strip()
+                    if len(item_label) > 44:
+                        item_label = "…" + item_label[-43:]
+                    status_text = (
+                        f"{stage_label}: {item_label} — {pct:.2f}%"
+                        if item_label else f"{stage_label} — {pct:.2f}%"
+                    )
+                    if len(status_text) > 84:
+                        status_text = status_text[:83] + "…"
+                    self.stage_var.set(status_text)
+                    footer.set_activity(
+                        active_http_count=(t_snap.active_http_count if t_snap else 0),
+                        indeterminate=False,
+                    )
+                self.stats_var.set(
+                    f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
+                    f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                    f"FAIL CONV: {summ.failed_converts}"
+                )
+                return
+
+            stage_key = str(stg or "").strip().casefold()
+            dl_progress = getattr(self, "_pipeline_download_progress", None)
+            if stage_key == "download" and tot > 0:
+                dl_progress = (done, tot)
+                self._pipeline_download_progress = dl_progress
+
+            if (
+                tot > 0
+                and dl_progress is not None
+                and dl_progress[0] < dl_progress[1]
+                and stage_key != "download"
+            ):
+                # Interleaved Stage 2/3 progress while downloads are still active:
+                # keep the bar anchored to overall download progress instead of
+                # flickering on partial conversion/inspection subtotals.
+                dl_done, dl_tot = dl_progress
+                dl_pct = (dl_done / dl_tot) * 100.0
+                stage_label = str(stg or "").strip() or "streaming"
+                if len(stage_label) > 16:
+                    stage_label = stage_label[:15] + "…"
+                item_label = str(item or "").strip()
+                if len(item_label) > 36:
+                    item_label = "…" + item_label[-35:]
+                status_text = (
+                    f"DL {dl_done:,}/{dl_tot:,} ({dl_pct:.1f}%) · {stage_label} {done:,}/{tot:,}: {item_label}"
+                    if item_label
+                    else f"DL {dl_done:,}/{dl_tot:,} ({dl_pct:.1f}%) · {stage_label} {done:,}/{tot:,}"
+                )
+                if len(status_text) > 84:
+                    status_text = status_text[:83] + "…"
+                self.stage_var.set(status_text)
+            elif tot > 0:
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
+                pct = (done / tot) * 100.0
+                self.progress_pct_var.set(f"{pct:.2f}% ({done:,}/{tot:,})")
+                stage_label = str(stg or "").strip()
+                if len(stage_label) > 28:
+                    stage_label = stage_label[:27] + "…"
+                item_label = str(item or "").strip()
+                if len(item_label) > 44:
+                    # Preserve the filename/path tail, where the useful target name lives.
+                    item_label = "…" + item_label[-43:]
+                status_text = (
+                    f"{stage_label}: {item_label} — {pct:.2f}%"
+                    if item_label else f"{stage_label} — {pct:.2f}%"
+                )
+                if len(status_text) > 84:
+                    status_text = status_text[:83] + "…"
+                self.stage_var.set(status_text)
+            self.stats_var.set(
+                f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
+                f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                f"FAIL CONV: {summ.failed_converts}"
+            )
+        elif kind == "version":
+            self._set_detected_truth_version(payload)
+        elif kind == TRAY_ACTION_RESTORE:
+            self._restore_from_tray()
+        elif kind == TRAY_ACTION_QUIT:
+            self._on_close(force_quit=True)
+        elif kind == "done":
+            self._pipeline_download_progress = None
+            cb, res = payload
+            cancel_ev = getattr(self, "_cancel_event", None)
+            was_cancelled = bool(getattr(res, "cancelled", False)) or bool(
+                cancel_ev is not None and cancel_ev.is_set()
+            )
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            footer = getattr(self, "_telemetry_footer", None)
+            pre_mode = tel_state.snapshot(None).mode if tel_state is not None else ""
+            self.progress_bar.stop()
+            if pre_mode == "indeterminate":
+                end_val = 0.0 if was_cancelled else 100.0
+                self.progress_bar.configure(
+                    mode="determinate", maximum=100.0, value=end_val
+                )
+                if tel_state is not None:
+                    tel_state.set_single_bar(
+                        mode="determinate", value=end_val, maximum=100.0
+                    )
+                    tel_state.handle_event(
+                        {"kind": "run_finished", "cancelled": was_cancelled}
+                    )
+                self.progress_pct_var.set("Cancelled" if was_cancelled else "100%")
+            else:
+                if tel_state is not None:
+                    tel_state.handle_event(
+                        {"kind": "run_finished", "cancelled": was_cancelled}
+                    )
+                self.progress_bar.configure(mode="determinate")
+            if footer is not None:
+                if tel_state is not None:
+                    p_snap = tel_state.snapshot(None)
+                    footer.apply_snapshot(p_snap)
+                    if was_cancelled and p_snap.mode == "pipeline":
+                        self.progress_pct_var.set(
+                            f"{p_snap.total_fraction * 100.0:.2f}%"
+                        )
+                footer.set_activity(active_http_count=0, indeterminate=False)
+                footer.set_subbars_visible(False)
+            self._set_busy(False)
+            if cb is not None:
+                cb(res)
+        elif kind == "error":
+            self._pipeline_download_progress = None
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            footer = getattr(self, "_telemetry_footer", None)
+            pre_mode = tel_state.snapshot(None).mode if tel_state is not None else ""
+            if tel_state is not None:
+                tel_state.mark_failed()
+            self.progress_bar.stop()
+            if pre_mode == "indeterminate":
+                self.progress_bar.configure(mode="determinate", maximum=100.0, value=0.0)
+                self.progress_pct_var.set("Failed")
+            else:
+                self.progress_bar.configure(mode="determinate")
+            if footer is not None:
+                if tel_state is not None:
+                    p_snap = tel_state.snapshot(None)
+                    footer.apply_snapshot(p_snap)
+                    if p_snap.mode in {"pipeline", "single"} and pre_mode != "indeterminate":
+                        self.progress_pct_var.set(
+                            f"{p_snap.total_fraction * 100.0:.2f}%"
+                        )
+                footer.set_activity(active_http_count=0, indeterminate=False)
+                footer.set_subbars_visible(False)
+            self._set_busy(False)
+            cb, exc = payload
+            self._append_log("error", f"[ERROR] {exc}")
+            self.stage_var.set("An error occurred.")
+            if cb is not None:
+                cb(exc)
+            else:
+                messagebox.showerror("Error", str(exc))
+

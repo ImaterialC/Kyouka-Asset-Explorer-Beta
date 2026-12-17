@@ -1,0 +1,412 @@
+"""Opt-in, read-only Unity TypeTree JSON and DummyDll provider.
+
+Security and compatibility guarantees:
+- Strictly opt-in and read-only on user-supplied paths; zero bundled binaries,
+  schemas, or copyrighted DLLs.
+- Empty or unset ``typetree_path`` disables the provider and preserves v1.0.120
+  behavior identically.
+- Empty-assembly lookups remain fail-closed.
+- JSON providers enforce symlink-escape guards, per-file/total-byte/file-count/
+  node caps, strict node-key validation, and duplicate ``(assembly, fullname)``
+  rejection rather than first-match-wins.
+- DummyDll providers lazy-probe ``TypeTreeGeneratorAPI`` and feature-detect
+  installed UnityPy APIs, loading non-recursive ``*.dll`` files individually via
+  ``load_dll(...)`` and reporting truthful ``unavailable_dependency`` status
+  when ``TypeTreeGeneratorAPI`` is absent without crashing raw downloads.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import stat
+import threading
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .config import DEFAULT_FALLBACK_UNITY_VERSION
+
+
+MAX_TYPETREE_FILES = 512
+MAX_TYPETREE_SCAN_ENTRIES = 4096
+MAX_TYPETREE_FILE_BYTES = 64 * 1024 * 1024
+MAX_TYPETREE_TOTAL_BYTES = 256 * 1024 * 1024
+MAX_TYPETREE_DEFINITIONS = 50_000
+MAX_TYPETREE_NODES_PER_TYPE = 8_192
+MAX_TYPETREE_TOTAL_NODES = 500_000
+MAX_TYPETREE_NODE_DEPTH = 128
+MAX_TYPETREE_PROVIDER_CACHE_ENTRIES = 16
+MAX_TYPETREE_GENERATOR_CACHE_ENTRIES = 16
+MAX_TYPETREE_LOOKUP_CACHE_ENTRIES = 8_192
+
+_CACHE_LOCK = threading.RLock()
+_PROVIDER_CACHE: OrderedDict[tuple[Any, ...], TypeTreeProvider] = OrderedDict()
+_GENERATOR_CACHE: OrderedDict[tuple[Any, ...], tuple[Any, tuple[str, ...]]] = OrderedDict()
+
+
+def clear_typetree_caches() -> None:
+    """Clear bounded process-local TypeTree provider and generator caches."""
+    with _CACHE_LOCK:
+        _PROVIDER_CACHE.clear()
+        _GENERATOR_CACHE.clear()
+
+_OPTIONAL_INT_NODE_KEYS = (
+    "m_ByteSize",
+    "m_Version",
+    "m_Index",
+    "m_TypeFlags",
+    "m_MetaFlag",
+)
+
+
+class TypeTreeProviderError(ValueError):
+    """Raised when an explicit user-supplied TypeTree provider path is invalid."""
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _reject_link_components(path: Path) -> None:
+    absolute = Path(os.path.abspath(os.fspath(path)))
+    current = Path(absolute.anchor)
+    for part in absolute.parts[1:]:
+        current = current / part
+        if _is_reparse_or_symlink(current):
+            raise TypeTreeProviderError(
+                f"Symlink/reparse path component is not allowed for TypeTree provider: {current}"
+            )
+
+
+def _normalize_assembly_key(assembly: str) -> str:
+    clean = str(assembly or "").strip()
+    if not clean:
+        return ""
+    if not clean.casefold().endswith(".dll"):
+        clean = f"{clean}.dll"
+    return clean.casefold()
+
+
+def resolve_env_unity_version(
+    env: Any,
+    default: str = DEFAULT_FALLBACK_UNITY_VERSION,
+) -> str:
+    """Resolve the real SerializedFile Unity version from an Environment without env.version."""
+    if env is None:
+        return default
+
+    def _valid_ver(val: Any) -> str:
+        text = str(val or "").strip()
+        if not text or text == "0.0.0":
+            return ""
+        return text
+
+    try:
+        assets = getattr(env, "assets", None)
+    except Exception:
+        assets = None
+    if assets is not None:
+        try:
+            for idx, sf in enumerate(assets):
+                if idx >= MAX_TYPETREE_SCAN_ENTRIES:
+                    break
+                ver = _valid_ver(getattr(sf, "unity_version", ""))
+                if ver:
+                    return ver
+        except Exception:
+            pass
+
+    visited_files: set[int] = set()
+
+    def _walk_files(container: Any, depth: int = 0) -> str:
+        if container is None or depth > 16 or len(visited_files) >= MAX_TYPETREE_SCAN_ENTRIES:
+            return ""
+        try:
+            files_attr = getattr(container, "files", None)
+        except Exception:
+            return ""
+        if not isinstance(files_attr, Mapping):
+            return ""
+        for child in files_attr.values():
+            if child is None:
+                continue
+            cid = id(child)
+            if cid in visited_files:
+                continue
+            visited_files.add(cid)
+            if not getattr(child, "is_dependency", False):
+                ver = _valid_ver(getattr(child, "unity_version", ""))
+                if ver:
+                    return ver
+                nested = _walk_files(child, depth + 1)
+                if nested:
+                    return nested
+        return ""
+
+    walked_ver = _walk_files(env)
+    if walked_ver:
+        return walked_ver
+
+    try:
+        objects = getattr(env, "objects", None)
+    except Exception:
+        objects = None
+    if objects is not None:
+        try:
+            for idx, obj in enumerate(objects):
+                if idx >= 64:
+                    break
+                af = getattr(obj, "assets_file", None)
+                ver = _valid_ver(getattr(af, "unity_version", "")) if af is not None else ""
+                if ver:
+                    return ver
+        except Exception:
+            pass
+
+    return default
+
+
+def _detect_unitypy_capabilities() -> dict[str, Any]:
+    """Feature-detect installed UnityPy and TypeTreeGeneratorAPI without mutating config."""
+    try:
+        unitypy_spec = importlib.util.find_spec("UnityPy")
+    except Exception:
+        unitypy_spec = None
+    try:
+        api_spec = importlib.util.find_spec("TypeTreeGeneratorAPI")
+    except Exception:
+        api_spec = None
+
+    if unitypy_spec is None:
+        return {
+            "unitypy_installed": False,
+            "unitypy_version": "none",
+            "fallback_unity_version": DEFAULT_FALLBACK_UNITY_VERSION,
+            "has_env_typetree_generator": False,
+            "has_typetree_generator_cls": False,
+            "has_get_nodes_up": False,
+            "has_load_dll": False,
+            "has_typetree_node_from_list": False,
+            "has_typetree_generator_api": api_spec is not None,
+        }
+
+    try:
+        import UnityPy  # type: ignore[import]
+    except Exception:
+        return {
+            "unitypy_installed": False,
+            "unitypy_version": "error",
+            "fallback_unity_version": DEFAULT_FALLBACK_UNITY_VERSION,
+            "has_env_typetree_generator": False,
+            "has_typetree_generator_cls": False,
+            "has_get_nodes_up": False,
+            "has_load_dll": False,
+            "has_typetree_node_from_list": False,
+            "has_typetree_generator_api": api_spec is not None,
+        }
+
+    unitypy_version = str(getattr(UnityPy, "__version__", "") or "unknown")
+    env_cls = getattr(UnityPy, "Environment", None)
+    has_env_ttg = bool(
+        env_cls is not None
+        and (
+            hasattr(env_cls, "typetree_generator")
+            or "typetree_generator" in getattr(env_cls, "__annotations__", {})
+        )
+    )
+
+    ttg_cls = None
+    try:
+        from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator as _ttg_cls  # type: ignore[import]
+
+        ttg_cls = _ttg_cls
+    except Exception:
+        ttg_cls = None
+
+    ttn_from_list = None
+    try:
+        from UnityPy.helpers.TypeTreeNode import TypeTreeNode as _ttn_cls  # type: ignore[import]
+
+        ttn_from_list = getattr(_ttn_cls, "from_list", None)
+    except Exception:
+        ttn_from_list = None
+
+    return {
+        "unitypy_installed": True,
+        "unitypy_version": unitypy_version,
+        "fallback_unity_version": DEFAULT_FALLBACK_UNITY_VERSION,
+        "has_env_typetree_generator": has_env_ttg,
+        "has_typetree_generator_cls": ttg_cls is not None,
+        "has_get_nodes_up": bool(ttg_cls is not None and callable(getattr(ttg_cls, "get_nodes_up", None))),
+        "has_load_dll": bool(ttg_cls is not None and callable(getattr(ttg_cls, "load_dll", None))),
+        "has_typetree_node_from_list": callable(ttn_from_list),
+        "has_typetree_generator_api": api_spec is not None,
+    }
+
+
+def _hash_and_read_bounded_file(
+    file_path: Path,
+    *,
+    max_file_bytes: int,
+    read_bytes: bool = True,
+) -> tuple[int, str, bytes | None]:
+    """Safely stat, open with O_NOFOLLOW, verify fstat identity, and stream-hash."""
+    if _is_reparse_or_symlink(file_path):
+        raise TypeTreeProviderError(
+            f"Symlink/reparse TypeTree file is not allowed: {file_path}"
+        )
+    pre_st = file_path.lstat()
+    if not stat.S_ISREG(pre_st.st_mode):
+        raise TypeTreeProviderError(f"TypeTree entry is not a regular file: {file_path}")
+    if pre_st.st_size > max_file_bytes:
+        raise TypeTreeProviderError(
+            f"TypeTree file exceeds maximum size ({max_file_bytes} bytes): {file_path.name}"
+        )
+
+    open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    sha256 = hashlib.sha256()
+    chunks: list[bytes] = []
+    total = 0
+    fd = os.open(os.fspath(file_path), open_flags)
+    try:
+        handle = os.fdopen(fd, "rb")
+    except Exception:
+        os.close(fd)
+        raise
+    with handle:
+        fd_st = os.fstat(handle.fileno())
+        if not stat.S_ISREG(fd_st.st_mode):
+            raise TypeTreeProviderError(f"TypeTree entry is not a regular file: {file_path}")
+        if pre_st.st_ino and (fd_st.st_dev != pre_st.st_dev or fd_st.st_ino != pre_st.st_ino):
+            raise TypeTreeProviderError(
+                f"TypeTree file changed during open (TOCTOU check failed): {file_path.name}"
+            )
+        if fd_st.st_size > max_file_bytes:
+            raise TypeTreeProviderError(
+                f"TypeTree file exceeds maximum size ({max_file_bytes} bytes): {file_path.name}"
+            )
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_file_bytes:
+                raise TypeTreeProviderError(
+                    f"TypeTree file exceeds maximum size ({max_file_bytes} bytes): {file_path.name}"
+                )
+            sha256.update(chunk)
+            if read_bytes:
+                chunks.append(chunk)
+    return total, sha256.hexdigest(), (b"".join(chunks) if read_bytes else None)
+
+
+def _validate_and_normalize_nodes(
+    raw_nodes: Any,
+    *,
+    assembly: str,
+    fullname: str,
+) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw_nodes, Sequence) or isinstance(
+        raw_nodes, (str, bytes, bytearray, memoryview)
+    ):
+        raise TypeTreeProviderError(
+            f"TypeTree definition ({assembly}, {fullname}) nodes must be a JSON array."
+        )
+    if not raw_nodes:
+        raise TypeTreeProviderError(
+            f"TypeTree definition ({assembly}, {fullname}) must contain at least one node."
+        )
+    if len(raw_nodes) > MAX_TYPETREE_NODES_PER_TYPE:
+        raise TypeTreeProviderError(
+            f"TypeTree definition ({assembly}, {fullname}) exceeds per-type node cap ({MAX_TYPETREE_NODES_PER_TYPE})."
+        )
+
+    normalized: list[dict[str, Any]] = []
+    prev_level = -1
+    for idx, node in enumerate(raw_nodes):
+        if not isinstance(node, Mapping):
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) node[{idx}] must be an object."
+            )
+        if "m_Level" not in node or "m_Type" not in node or "m_Name" not in node:
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) node[{idx}] must define m_Level, m_Type, and m_Name."
+            )
+        raw_level = node["m_Level"]
+        if isinstance(raw_level, bool) or not isinstance(raw_level, int):
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) node[{idx}].m_Level must be an integer."
+            )
+        if raw_level < 0 or raw_level > MAX_TYPETREE_NODE_DEPTH:
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) node[{idx}].m_Level={raw_level} out of bounds."
+            )
+        if idx == 0 and raw_level != 0:
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) root node must have m_Level == 0."
+            )
+        if idx > 0 and (raw_level <= 0 or raw_level > prev_level + 1):
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) node[{idx}] has invalid m_Level transition ({prev_level} -> {raw_level})."
+            )
+        prev_level = raw_level
+
+        raw_type = node["m_Type"]
+        raw_name = node["m_Name"]
+        if not isinstance(raw_type, str) or not raw_type.strip():
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) node[{idx}].m_Type must be a non-empty string."
+            )
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise TypeTreeProviderError(
+                f"TypeTree definition ({assembly}, {fullname}) node[{idx}].m_Name must be a non-empty string."
+            )
+
+        clean_node: dict[str, Any] = {
+            "m_Level": raw_level,
+            "m_Type": raw_type.strip(),
+            "m_Name": raw_name.strip(),
+            "m_ByteSize": 0,
+            "m_Version": 0,
+        }
+        for int_key in _OPTIONAL_INT_NODE_KEYS:
+            if int_key in node:
+                val = node[int_key]
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise TypeTreeProviderError(
+                        f"TypeTree definition ({assembly}, {fullname}) node[{idx}].{int_key} must be an integer."
+                    )
+                clean_node[int_key] = val
+        normalized.append(clean_node)
+
+    return tuple(normalized)
+
+
+def _extract_def_fields(item: Mapping[str, Any]) -> tuple[str, str, Any]:
+    assembly = (
+        item.get("assembly")
+        or item.get("m_AssemblyName")
+        or item.get("assembly_name")
+        or ""
+    )
+    fullname = item.get("fullname") or item.get("full_name") or ""
+    if not fullname:
+        cls_name = str(item.get("class_name") or item.get("m_ClassName") or "").strip()
+        ns_name = str(item.get("namespace") or item.get("m_Namespace") or "").strip()
+        if cls_name:
+            fullname = f"{ns_name}.{cls_name}" if ns_name else cls_name
+    nodes = item.get("nodes") if "nodes" in item else item.get("m_Nodes")
+    return str(assembly or "").strip(), str(fullname or "").strip(), nodes
+
+

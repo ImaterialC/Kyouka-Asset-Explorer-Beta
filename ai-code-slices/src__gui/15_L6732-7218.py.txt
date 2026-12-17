@@ -1,0 +1,487 @@
+    def _save_settings_from_tab(self) -> None:
+        """Validate, persist, and apply every field from the Settings tab."""
+        try:
+            output_raw = self.set_output_dir.get().strip() or str(APP_ROOT)
+            output_path = Path(output_raw).expanduser()
+            if not output_path.is_absolute():
+                output_path = APP_ROOT / output_path
+            output_path = output_path.resolve()
+            output_path.mkdir(parents=True, exist_ok=True)
+
+            version_raw = self.set_version.get().strip()
+            if version_raw.lower() in ("", "auto"):
+                version = None
+            elif version_raw.isdigit():
+                version = int(version_raw)
+            else:
+                raise ValueError("TruthVersion must be a number or 'auto'.")
+
+            mode = DownloadMode(self.set_mode.get()).value
+            image_format = normalize_image_format(self.set_img_fmt.get().strip() or ".png")
+
+            selected_source = _master_db_source_key(self.set_master_db_source.get())
+            candidate_settings = replace(
+                self.settings,
+                master_db_source=selected_source,
+                master_db_custom_url=self.set_master_db_custom_url.get().strip(),
+            )
+            DatabaseUpdater.for_settings(candidate_settings)
+
+            auto_codec_map = getattr(self, "_auto_detected_codec_paths", None)
+            if not isinstance(auto_codec_map, dict):
+                auto_codec_map = {}
+            vgm_entry = self.set_vgm_path.get().strip()
+            if vgm_entry and vgm_entry == auto_codec_map.get("audio"):
+                vgm_entry = ""
+            usm_entry = self.set_usm_path.get().strip()
+            if usm_entry and usm_entry == auto_codec_map.get("video"):
+                usm_entry = ""
+            typetree_entry = (
+                self.set_typetree_path.get().strip()
+                if hasattr(self, "set_typetree_path")
+                else str(getattr(self.settings, "typetree_path", "") or "").strip()
+            )
+            tt_warnings: tuple[str, ...] = ()
+            if typetree_entry:
+                tt_provider = preflight_typetree_path(typetree_entry, strict=False)
+                if tt_provider.status == "error":
+                    raise ValueError(tt_provider.error)
+                tt_warnings = tt_provider.warnings
+
+            updated = replace(
+                candidate_settings,
+                output_dir=str(output_path),
+                vgmstream_path=vgm_entry,
+                usmtoolkit_path=usm_entry,
+                typetree_path=typetree_entry,
+                max_workers=max(1, min(MAX_DOWNLOAD_WORKERS, int(self.set_workers.get()))),
+                max_convert_workers=max(
+                    1,
+                    min(MAX_CONVERSION_WORKERS, available_cpu_count(), int(self.set_convert_workers.get())),
+                ),
+                connect_timeout=max(3, int(self.set_conn_timeout.get())),
+                read_timeout=max(5, int(self.set_read_timeout.get())),
+                max_retries=max(0, min(10, int(self.set_retries.get()))),
+                converter_timeout=max(10, int(self.set_conv_timeout.get())),
+                version=version,
+                download_mode=mode,
+                image_format=image_format,
+                enable_convert=bool(self.set_enable_conv.get()),
+                convert_images=bool(self.set_conv_img.get()),
+                convert_storydata=bool(self.set_conv_story.get()),
+                convert_text=bool(self.set_conv_text.get()),
+                convert_spine=bool(self.set_conv_spine.get()),
+                convert_audio=bool(self.set_conv_audio.get()),
+                convert_video=bool(self.set_conv_video.get()),
+                minimize_to_tray_on_close=(
+                    bool(self.set_minimize_to_tray_on_close.get())
+                    if hasattr(self, "set_minimize_to_tray_on_close")
+                    else bool(getattr(self.settings, "minimize_to_tray_on_close", False))
+                ),
+                bring_to_front_on_finish=(
+                    bool(self.set_bring_to_front_on_finish.get())
+                    if hasattr(self, "set_bring_to_front_on_finish")
+                    else bool(getattr(self.settings, "bring_to_front_on_finish", False))
+                ),
+            )
+            updated.save()
+        except (OSError, TypeError, ValueError, DatabaseUpdateError) as exc:
+            messagebox.showerror("Unable to Save Settings", str(exc))
+            self._append_log("error", f"Settings were not saved: {exc}")
+            return
+
+        self._apply_saved_settings(updated)
+        for tt_warn in tt_warnings:
+            self._append_log("warn", f"[TYPETREE] {tt_warn}")
+        self._append_log(
+            "success",
+            f"Settings saved to {SETTINGS_PATH} | Output: {updated.resolve_output_dir()}",
+        )
+        messagebox.showinfo(
+            "Saved",
+            f"Settings were saved successfully.\n\nOutput folder:\n{updated.resolve_output_dir()}",
+        )
+
+    def _reset_settings_to_default(self) -> None:
+        defaults = RuntimeSettings()
+        try:
+            defaults.save()
+        except OSError as exc:
+            messagebox.showerror("Unable to Reset Settings", str(exc))
+            self._append_log("error", f"Settings reset failed: {exc}")
+            return
+        self._apply_saved_settings(defaults)
+        self._append_log("info", f"Settings were reset to defaults and saved to {SETTINGS_PATH}.")
+
+    def _apply_saved_settings(self, updated: RuntimeSettings) -> None:
+        self._clear_raw_consent()
+        previous = self.settings
+        self.settings = updated
+        self._auto_detected_codec_paths = {}
+        Config.image_format = updated.image_format
+        if previous.version != updated.version:
+            self._startup_truth_version = updated.version
+        self._sync_truth_version_label()
+        explorer_targets_changed = (
+            previous.version != updated.version
+            or previous.resolve_output_dir() != updated.resolve_output_dir()
+        )
+        typetree_changed = (
+            str(getattr(previous, "typetree_path", "") or "").strip()
+            != str(getattr(updated, "typetree_path", "") or "").strip()
+        )
+        if explorer_targets_changed or typetree_changed:
+            self._invalidate_download_preview()
+            self._render_download_workspace()
+        Dataminer.reset_database_cache()
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None and explorer_targets_changed:
+            explorer_widgets.reset_tree(
+                "Settings changed (TruthVersion / output folder) — click Load Manifests"
+            )
+        self._invalidate_explorer_alias_cache()
+        with self._dm_lock:
+            self._dm = None
+        if hasattr(self, "_metadata_units_cache_signature"):
+            self._metadata_units_cache_signature = None
+            self._metadata_units = []
+            self._metadata_units_by_label = {}
+        self._last_preview = None
+        self._last_preview_key = None
+        self._sync_settings_to_widgets()
+        self._refresh_tool_badges()
+        self._refresh_master_db_status()
+
+    def _audio_codec_badge_tooltip(self) -> str:
+        vgm_path = self.settings.resolve_vgmstream_path()
+        if vgm_path is None:
+            return (
+                "Audio conversion backend: vgmstream / vgmstream-cli (not found). "
+                "Configure Audio Codec in Settings to convert .awb audio to .wav. "
+                "Click this indicator to open the upstream project."
+            )
+        return (
+            f"Audio conversion backend: vgmstream-cli executable file found at {vgm_path} "
+            "(file presence check only; binary execution is not tested here). "
+            "It decodes supported game audio such as .awb files. "
+            "Click this indicator to open the upstream project."
+        )
+
+    def _video_codec_badge_tooltip(self) -> str:
+        usm_path = self.settings.resolve_usmtoolkit_path()
+        if usm_path is None:
+            return (
+                "Video conversion backend: UsmToolkit (not found). "
+                "Configure Video Codec in Settings to convert .usm videos to .mp4. "
+                "Click this indicator to open the upstream project."
+            )
+        expected_test_exe = usmtoolkit_adx_test_exe_path(usm_path)
+        if not expected_test_exe.is_file():
+            return (
+                f"Video conversion backend: UsmToolkit executable file found at {usm_path} "
+                f"(file presence check only), but {expected_test_exe} is missing. "
+                "Non-ADX .usm videos may convert, but ADX-audio .usm videos (such as character_*.usm) "
+                "will fail until vgmstream-cli.exe is copied to vgmstream\\test.exe. "
+                "Click this indicator to open the upstream project."
+            )
+        return (
+            f"Video conversion backend: UsmToolkit executable file found at {usm_path} and "
+            f"{expected_test_exe} is present on disk (file presence check only; binary execution is not tested here). "
+            "It processes supported .usm game video containers. "
+            "Click this indicator to open the upstream project."
+        )
+
+    def _refresh_tool_badges(self) -> None:
+        vgm_ok = self.settings.resolve_vgmstream_path() is not None
+        usm_path = self.settings.resolve_usmtoolkit_path()
+        usm_adx_ok = (
+            usm_path is not None
+            and self.settings.resolve_usmtoolkit_adx_vgmstream_path(usm_path) is not None
+        )
+
+        def _style_badge(lbl: tk.Label, name: str, ok: bool) -> None:
+            if ok:
+                lbl.configure(text=f"{name}: OK", bg="#E3F2E9", fg=COLORS["success"])
+            else:
+                lbl.configure(text=f"{name}: Not Found", bg="#F7ECD3", fg=COLORS["warn"])
+
+        _style_badge(self.badge_unity, "UnityPy", HAS_UNITYPY)
+        _style_badge(self.badge_vgm, "Audio codec", vgm_ok)
+        if usm_path is None:
+            _style_badge(self.badge_usm, "Video codec", False)
+        elif not usm_adx_ok:
+            self.badge_usm.configure(
+                text="Video codec: Missing vgmstream\\test.exe",
+                bg="#F7ECD3",
+                fg=COLORS["warn"],
+            )
+        else:
+            _style_badge(self.badge_usm, "Video codec", True)
+
+    def _open_vgmstream_repository(self) -> None:
+        """Open the upstream vgmstream audio conversion repository."""
+        webbrowser.open_new_tab("https://github.com/vgmstream/vgmstream")
+
+    def _open_usmtoolkit_repository(self) -> None:
+        """Open the upstream UsmToolkit source repository."""
+        webbrowser.open_new_tab("https://github.com/Rikux3/UsmToolkit")
+
+    def _show_download_targets_tab(self) -> None:
+        """Return to the single Download workspace."""
+        self.notebook.select(self.download_tab)
+
+    def _clear_preset_selection(self, *, mark_manual_edit: bool = False) -> None:
+        """Clear any active preset row selection and disable Delete Preset."""
+        if hasattr(self, "preset_tree"):
+            try:
+                selection = self.preset_tree.selection()
+            except (tk.TclError, AttributeError):
+                selection = ()
+            if selection:
+                if mark_manual_edit:
+                    statuses = getattr(self, "_preset_status_by_index", None)
+                    if isinstance(statuses, dict):
+                        try:
+                            index = int(selection[0])
+                        except (TypeError, ValueError):
+                            index = None
+                        if index is not None and index in statuses:
+                            statuses[index] = f"{statuses[index]} · Manual filters modified"
+                try:
+                    self.preset_tree.selection_remove(*selection)
+                except (tk.TclError, AttributeError):
+                    pass
+        if hasattr(self, "btn_delete_preset"):
+            try:
+                self.btn_delete_preset.configure(state="disabled")
+            except (tk.TclError, AttributeError):
+                pass
+
+    @contextmanager
+    def _suppressing_filter_traces(self):
+        previous = getattr(self, "_applying_preset", False)
+        self._suppress_filter_var_traces = self._applying_preset = True
+        try:
+            yield
+        finally:
+            self._suppress_filter_var_traces = self._applying_preset = previous
+
+    def _on_except_filter_edit(self) -> None:
+        self._on_manual_filter_edit()
+
+    def _on_manual_filter_edit(self) -> None:
+        """Only user edits supersede the applied preset."""
+        if (getattr(self, "_suppress_filter_var_traces", False)
+                or getattr(self, "_applying_preset", False) or getattr(self, "_busy", False)):
+            return
+        self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection(mark_manual_edit=True)
+        detail = "Manual filters are active. Review the current filters before downloading."
+        self.preset_desc_var.set(detail)
+        self._dispatch_download_event(DownloadTabEvent("manual_filter_edit", detail=detail))
+
+    def _update_filter_scope_hint(self) -> None:
+        """Refresh the File Filter explanation when the manifest or CDN root changes."""
+        if hasattr(self, "filter_scope_var"):
+            cdn_filter = (
+                self._cdn_path_filter_value()
+                if hasattr(self, "cdn_path_display_var")
+                else ""
+            )
+            self.filter_scope_var.set(
+                describe_filter_scope(self.manifest_filter_var.get(), cdn_filter)
+            )
+
+    def _preset_tooltip_text(self, event: Any) -> str:
+        """Explain whether a preset applies fixed filters or performs a Delta comparison."""
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return ""
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return ""
+        if preset.get("manifest_filter") == "__CUSTOM__":
+            return (
+                "ALL CDN PATHS (*). Double-click this row to clear CDN Path, Manifest, AssetBundle, "
+                "File, and Except filters. It does not start a download."
+            )
+        kind = preset.get("preset_type", "builtin")
+        if kind == "delta":
+            return (
+                "DELTA UPDATE · Compare the current CDN manifest snapshot and validated Master DB "
+                "against saved baselines. Added/hash-or-size-changed CDN targets and changed DB "
+                "translation rows are queued separately. Use Include A/V, Filter by Bundle Content, "
+                "and Download Options to customize what is acquired and converted. A first run may only "
+                "establish a baseline. Select it and click Run Delta Update to review changes and confirm."
+            )
+        if kind == "custom":
+            if preset.get("preset_kind") == "delta":
+                scope_desc = _delta_scope_display(preset.get("delta_scope", "all"))
+                return (
+                    f"SAVED DELTA RECIPE · {preset['name']}\n"
+                    f"Scope: {scope_desc} · "
+                    f"Include audio/video: {bool(preset.get('delta_include_media', False))}\n\n"
+                    "Select this recipe and click Run Delta Update to compare the current "
+                    "CDN/Master DB snapshots, review changes, and confirm."
+                )
+            if preset.get("preset_kind") == "cdb":
+                return (
+                    f"SAVED CDB RECIPE · {preset['name']}\n\n"
+                    "Stage A raw targets remain locked to masterdata_master_*.cdb(.sig). "
+                    "Double-click to restore the saved Phase C1/C2 decode/export and verification options."
+                )
+            return (
+                f"SAVED DOWNLOAD RECIPE · {preset['name']}\n\n"
+                f"{preset.get('desc', '')}\n\n"
+                "Double-click to restore the saved filters, exclusions, content profile, existing-file mode, "
+                "and conversion choices. Then use Preview Targets and Start Download when ready."
+            )
+        status = getattr(self, "_preset_status_by_index", {}).get(
+            int(row), "Not checked in this session."
+        )
+        return (
+            f"{preset.get('label', 'Quick Target Preset')}\n"
+            f"CDN path filter (applied): {preset.get('cdn', '*')}\n\n"
+            f"{preset.get('desc', '')}\n\n"
+            f"Verification status: {status}\n\n"
+            "Double-click to verify the current TruthVersion and apply the resolved filters only. "
+            "This does not preview or download. Use Preview Targets to inspect the exact targets."
+        )
+
+
+    def _on_preset_double_click(self, event: Any) -> str | None:
+        """Double-click a normal preset to verify/apply filters without starting a download."""
+        if getattr(self, "_busy", False):
+            return "break"
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return None
+        self.preset_tree.selection_set(row)
+        self._on_preset_selected()
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return "break"
+        is_delta = preset.get("preset_type") == "delta" or (
+            preset.get("preset_type") == "custom" and preset.get("preset_kind") == "delta"
+        )
+        if is_delta:
+            self.preset_desc_var.set(
+                "Delta Update has no fixed filename filters. Configure Bundle Content, Include A/V, "
+                "and Download Options, then click Run Delta Update."
+            )
+            return "break"
+        self._apply_selected_quick_preset()
+        return "break"
+
+
+    def _active_capability_profile(
+        self, *, queue_summary: DownloadQueueSummary | None = None,
+    ) -> CapabilityProfile:
+        state = getattr(self, "_download_state", DownloadTabState())
+        if self._queue_active():
+            return capability_profile_for_kind((queue_summary or self._queue_summary()).capability_kind)
+        override = getattr(self, "_active_capability_override", None)
+        if isinstance(override, CapabilityProfile) and override.is_special:
+            return override
+        if state.highlighted_preset_kind == "delta":
+            return capability_profile_for_kind(PresetCapabilityKind.DELTA)
+        if state.highlighted_preset_kind == "cdb":
+            return capability_profile_for_kind(PresetCapabilityKind.CDB)
+        # Never read a highlighted standard row. Filters are sanitized with this
+        # profile, so a speculative movie selection could drop the bundle regex.
+        if state.applied_kind is not None:
+            return capability_profile_for_kind(state.applied_kind)
+        root = self._cdn_path_filter_value() if hasattr(self, "cdn_path_display_var") else "*"
+        return resolve_preset_capability({"cdn_path_filter": root})
+
+    def _toggle_advanced(self) -> None:
+        if not self._busy:
+            self._dispatch_download_event(DownloadTabEvent("drawer_toggled"))
+
+    def _invalidate_download_preview(self) -> None:
+        self._clear_raw_consent()
+        self._last_preview = self._last_preview_key = self._last_queue_preview_sig = None
+        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+        tree = getattr(self, "preview_tree", None)
+        if tree is not None:
+            rows = tree.get_children()
+            if rows:
+                tree.delete(*rows)
+        if hasattr(self, "preview_summary_var"):
+            self.preview_summary_var.set("Preview the current targets to see their paths and sizes.")
+
+    def _dispatch_download_event(self, event: DownloadTabEvent) -> None:
+        previous = getattr(self, "_download_state", DownloadTabState())
+        self._download_state = reduce_download_tab_state(
+            previous, event, queue_count=len(getattr(self, "_queued_download_items", ())),
+        )
+        # A standard highlight cannot invalidate a preview, including while queued.
+        special = {"delta", "cdb"}
+        changed_special = (
+            previous.highlighted_preset_kind != self._download_state.highlighted_preset_kind
+            and (previous.highlighted_preset_kind in special
+                 or self._download_state.highlighted_preset_kind in special)
+        )
+        if (changed_special or previous.mode != self._download_state.mode
+                or event.kind not in {"preset_highlighted", "selection_cleared", "drawer_toggled",
+                                      "validation_error_on_action"}):
+            self._invalidate_download_preview()
+        self._render_download_workspace()
+
+    def _schedule_download_panel_refresh(self) -> None:
+        canvas = getattr(self, "download_filter_canvas", None)
+        if canvas is None:
+            return
+        prev_after_id = getattr(self, "_right_panel_refresh_after_id", None)
+        if prev_after_id is not None:
+            try:
+                canvas.after_cancel(prev_after_id)
+            except (tk.TclError, AttributeError):
+                pass
+            self._right_panel_refresh_after_id = None
+
+        if not getattr(canvas, "_kyouka_refresh_destroy_bound", False) and hasattr(canvas, "bind"):
+            def _cancel_on_destroy(event: Any = None) -> None:
+                if event is not None and getattr(event, "widget", None) not in (None, canvas):
+                    return
+                pending = getattr(self, "_right_panel_refresh_after_id", None)
+                if pending is not None:
+                    try:
+                        canvas.after_cancel(pending)
+                    except (tk.TclError, AttributeError):
+                        pass
+                    self._right_panel_refresh_after_id = None
+
+            try:
+                canvas.bind("<Destroy>", _cancel_on_destroy, add="+")
+                setattr(canvas, "_kyouka_refresh_destroy_bound", True)
+            except (tk.TclError, AttributeError):
+                pass
+
+        def _refresh() -> None:
+            self._right_panel_refresh_after_id = None
+            try:
+                if not canvas.winfo_exists():
+                    return
+                sync_fn = getattr(self, "_sync_right_filter_scroll_fn", None)
+                if callable(sync_fn):
+                    sync_fn()
+                scroll_ctrl = getattr(self, "_right_scroll_controller", None)
+                if scroll_ctrl is not None and hasattr(scroll_ctrl, "tag_subtree"):
+                    scroll_ctrl.tag_subtree()
+                self._install_control_tooltips(canvas)
+            except tk.TclError:
+                return
+
+        try:
+            if hasattr(canvas, "winfo_exists") and not canvas.winfo_exists():
+                return
+            self._right_panel_refresh_after_id = canvas.after_idle(_refresh)
+        except (tk.TclError, AttributeError):
+            self._right_panel_refresh_after_id = None
+

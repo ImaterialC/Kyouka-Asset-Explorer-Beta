@@ -1,0 +1,463 @@
+    def _build_tab_metadata(self) -> None:
+        """Build a focused, schema-aware browser for metadata stored in master.db."""
+        tab = ttk.Frame(self.notebook, padding=10)
+        self.metadata_tab = tab
+        self.notebook.add(tab, text="Metadata")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(1, weight=1)
+
+        intro = ttk.LabelFrame(tab, text="Master Database — Metadata Explorer", padding=10)
+        intro.grid(row=0, column=0, sticky="ew")
+        intro.columnconfigure(1, weight=1)
+        intro.columnconfigure(3, weight=1)
+        self.metadata_db_notice_var = tk.StringVar(value="")
+        self.metadata_db_notice_label = ttk.Label(
+            intro,
+            textvariable=self.metadata_db_notice_var,
+            style="MutedBg.TLabel",
+            wraplength=980,
+            justify="left",
+        )
+        self.metadata_db_notice_label.grid(
+            row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6)
+        )
+
+        ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 6)
+        )
+        self.metadata_category_var = tk.StringVar(value="All metadata categories")
+        self.metadata_category_combo = ttk.Combobox(
+            intro,
+            textvariable=self.metadata_category_var,
+            state="readonly",
+            values=list(CATEGORY_TABLES),
+            width=29,
+        )
+        self.metadata_category_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
+        self._metadata_category_tooltip = HoverTooltip(
+            self.metadata_category_combo,
+            lambda _event: (
+                "All Japanese text scans the actual text values in every database table, "
+                "including fields not named comment or description. Story ID prefixes: "
+                "0 system/other, 1 character, 2 main, 3 guild, 4 special, 5 event, "
+                "6 dear/intimacy, 7 Luna Tower, 9 anniversary/raid. Prefix 5 searches "
+                "both event_story_detail and seven_story_data. Unit Skills follows "
+                "unit_skill_data → skill_data → skill_action."
+            ),
+            delay_ms=90,
+        )
+        self.metadata_category_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self._on_metadata_category_changed(),
+            add="+",
+        )
+
+        # This picker is populated from the active Master DB's unit_data table.
+        # It is never backed by a hard-coded list of character IDs.
+        self.metadata_unit_var = tk.StringVar(value="")
+        self._metadata_units: list[dict[str, Any]] = []
+        self._metadata_units_by_label: dict[str, int] = {}
+        self._metadata_units_cache_signature: tuple[Any, ...] | None = None
+        self._metadata_units_loading = False
+        self._metadata_units_request_generation = 0
+        self.metadata_unit_label = ttk.Label(
+            intro, text="Unit:", style="Card.TLabel"
+        )
+        self.metadata_unit_label.grid(
+            row=1, column=2, sticky="w", padx=(8, 6)
+        )
+        self.metadata_unit_combo = ttk.Combobox(
+            intro,
+            textvariable=self.metadata_unit_var,
+            state="disabled",
+            values=(),
+            width=39,
+        )
+        self.metadata_unit_combo.grid(
+            row=1, column=3, columnspan=2, sticky="ew", padx=(0, 0)
+        )
+        self._metadata_unit_tooltip = HoverTooltip(
+            self.metadata_unit_combo,
+            lambda _event: (
+                "Choose a playable Unit from the current Master DB. The list is rebuilt "
+                "from unit_data after the database changes; each choice displays its "
+                "English/Japanese name and exact Unit ID."
+            ),
+            delay_ms=90,
+        )
+        self.metadata_unit_label.grid_remove()
+        self.metadata_unit_combo.grid_remove()
+
+        self.metadata_query_label = ttk.Label(
+            intro, text="ID / Japanese / English text:", style="Card.TLabel"
+        )
+        self.metadata_query_label.grid(
+            row=2, column=0, sticky="w", padx=(0, 6), pady=(6, 0)
+        )
+        self.metadata_query_var = tk.StringVar()
+        self.metadata_query_entry = ttk.Entry(
+            intro, textvariable=self.metadata_query_var
+        )
+        self.metadata_query_entry.grid(
+            row=2, column=1, sticky="ew", padx=(0, 8), pady=(6, 0)
+        )
+        self.metadata_query_entry.bind(
+            "<Return>", lambda _event: self._start_metadata_search()
+        )
+
+        actions = ttk.Frame(intro, style="Card.TFrame")
+        actions.grid(row=2, column=2, columnspan=3, sticky="e", padx=(8, 0))
+        self.btn_metadata_search = ttk.Button(
+            actions,
+            text="Search Metadata",
+            style="Primary.TButton",
+            command=self._start_metadata_search,
+        )
+        self.btn_metadata_search.pack(side="left")
+        self._metadata_search_tooltip = HoverTooltip(
+            self.btn_metadata_search,
+            lambda _event: (
+                "Search the validated local master.db by ID, Japanese/English name, or text keyword. "
+                "Leave the query empty to browse the first 250 records in the selected category. "
+                "Choose Specific Unit (ID) to browse records linked to a Unit selected from the current unit_data table."
+            ),
+            delay_ms=90,
+        )
+
+        secondary_actions = ttk.Frame(intro, style="Card.TFrame")
+        secondary_actions.grid(row=3, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        self.btn_metadata_audit = ttk.Button(
+            secondary_actions,
+            text="Audit Tables",
+            command=self._start_metadata_audit,
+        )
+        self.btn_metadata_audit.pack(side="left", padx=(0, 6))
+        self.btn_metadata_inventory = ttk.Button(
+            secondary_actions,
+            text="All DB Tables",
+            command=self._start_metadata_inventory,
+        )
+        self.btn_metadata_inventory.pack(side="left", padx=(0, 6))
+        self.btn_metadata_comment_fields = ttk.Button(
+            secondary_actions,
+            text="Find Comment Fields",
+            command=self._start_metadata_comment_inventory,
+        )
+        self.btn_metadata_comment_fields.pack(side="left")
+        self._metadata_action_tooltips = (
+            HoverTooltip(
+                self.btn_metadata_audit,
+                lambda _event: "Check whether expected metadata tables and lookup columns exist.",
+                delay_ms=90,
+            ),
+            HoverTooltip(
+                self.btn_metadata_inventory,
+                lambda _event: "Browse every SQLite table and its columns.",
+                delay_ms=90,
+            ),
+            HoverTooltip(
+                self.btn_metadata_comment_fields,
+                lambda _event: "Discover candidate comment/text fields across all database tables.",
+                delay_ms=90,
+            ),
+        )
+
+        skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
+        skill_level_bar.grid(row=4, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        self.metadata_skill_level_bar = skill_level_bar
+        ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
+        self.metadata_skill_level_var = tk.StringVar(value="1")
+        self.metadata_skill_level_spinbox = ttk.Spinbox(
+            skill_level_bar,
+            from_=1,
+            to=999,
+            increment=1,
+            width=7,
+            textvariable=self.metadata_skill_level_var,
+        )
+        self.metadata_skill_level_spinbox.pack(side="left", padx=(6, 12))
+        self._skill_level_tooltip = HoverTooltip(
+            self.metadata_skill_level_spinbox,
+            lambda _event: (
+                "Unit Skills only. Known formula patterns are calculated; unsupported "
+                "action types retain their original raw parameters."
+            ),
+            delay_ms=90,
+        )
+        skill_level_bar.grid_remove()
+
+        body = ttk.Frame(tab)
+        body.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        body.columnconfigure(0, weight=3)
+        body.columnconfigure(1, weight=2)
+        body.rowconfigure(0, weight=1)
+
+        results_box = ttk.LabelFrame(body, text="Matching Database Records", padding=8)
+        results_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        results_box.columnconfigure(0, weight=1)
+        results_box.rowconfigure(2, weight=1)
+
+        self.metadata_count_var = tk.StringVar(
+            value="No metadata search has been run yet."
+        )
+        self.metadata_count_label = ttk.Label(
+            results_box,
+            textvariable=self.metadata_count_var,
+            style="Muted.TLabel",
+            anchor="e",
+        )
+        self.metadata_count_label.grid(
+            row=0, column=0, sticky="e", pady=(0, 4)
+        )
+        self._metadata_count_tooltip = HoverTooltip(
+            self.metadata_count_label,
+            lambda _event: (
+                "Search status and result count for the current Master DB query. "
+                "A new search replaces the currently displayed records."
+            ),
+            delay_ms=90,
+        )
+
+        self.metadata_alias_banner_var = tk.StringVar(value="")
+        self.metadata_alias_banner_label = ttk.Label(
+            results_box,
+            textvariable=self.metadata_alias_banner_var,
+            style="MutedBg.TLabel",
+            anchor="w",
+            wraplength=760,
+            justify="left",
+        )
+        self.metadata_alias_banner_label.grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(0, 6)
+        )
+        self.metadata_alias_banner_label.grid_remove()
+
+        self.metadata_tree = ttk.Treeview(
+            results_box,
+            columns=("table", "key", "title", "preview"),
+            show="headings",
+            selectmode="browse",
+        )
+        for name, label, width in (
+            ("table", "Source Table", 150),
+            ("key", "Record ID", 105),
+            ("title", "Title / Name", 190),
+            ("preview", "Text Preview", 310),
+        ):
+            self.metadata_tree.heading(name, text=label)
+            self.metadata_tree.column(
+                name, width=width, minwidth=70, anchor="w",
+                stretch=(name in ("title", "preview")),
+            )
+        meta_scroll = ttk.Scrollbar(
+            results_box, orient="vertical", command=self.metadata_tree.yview
+        )
+        self.metadata_tree.configure(yscrollcommand=meta_scroll.set)
+        self.metadata_tree.grid(row=2, column=0, sticky="nsew")
+        meta_scroll.grid(row=2, column=1, sticky="ns")
+
+        self._metadata_footer: MetadataFooterWidgets = build_metadata_footer(
+            results_box,
+            on_export_results=self._export_metadata_results,
+            on_export_translation=self._export_translation_entries,
+            on_export_all_japanese=self._export_all_japanese_text,
+            on_export_category_corpus=self._export_metadata_category_corpus,
+            on_export_unity_text=self._export_indexed_unity_text,
+            on_find_related_cdn=self._start_metadata_asset_search,
+            on_cross_reference_unity=self._start_metadata_unity_cross_reference,
+            on_menu_hint=lambda hint: self.stage_var.set(hint) if hasattr(self, "stage_var") else None,
+            bind_tooltip=self._bind_tooltip_provider,
+        )
+        self._metadata_footer.container.grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0)
+        )
+        self.btn_export_menu = self._metadata_footer.btn_export_menu
+        self.metadata_export_menu = self._metadata_footer.export_menu
+        self.btn_find_related_cdn = self._metadata_footer.btn_find_related_cdn
+        self.btn_cross_reference_unity = self._metadata_footer.btn_cross_reference_unity
+
+        self.metadata_tree.bind(
+            "<<TreeviewSelect>>", self._show_selected_metadata_record
+        )
+        self.metadata_tree.bind(
+            "<Double-1>", self._on_metadata_record_double_click
+        )
+        self._metadata_results: list[MetadataSearchResult] = []
+
+        detail_box = ttk.LabelFrame(body, text="Complete Record", padding=8)
+        detail_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        detail_box.columnconfigure(0, weight=1)
+        detail_box.rowconfigure(0, weight=1)
+        self.metadata_detail_text = tk.Text(
+            detail_box,
+            wrap="word",
+            bg=COLORS["input_bg"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
+            state="disabled",
+        )
+        detail_scroll = ttk.Scrollbar(
+            detail_box, orient="vertical", command=self.metadata_detail_text.yview
+        )
+        self.metadata_detail_text.configure(yscrollcommand=detail_scroll.set)
+        self.metadata_detail_text.grid(row=0, column=0, sticky="nsew")
+        detail_scroll.grid(row=0, column=1, sticky="ns")
+
+        self._metadata_db_controls = [
+            self.metadata_category_combo,
+            self.metadata_query_entry,
+            self.btn_metadata_search,
+            self.btn_metadata_audit,
+            self.btn_metadata_inventory,
+            self.btn_metadata_comment_fields,
+            self.metadata_skill_level_spinbox,
+            self.btn_find_related_cdn,
+            self.btn_cross_reference_unity,
+        ]
+        self._set_metadata_detail(
+            "Select a matching database record to inspect its complete fields."
+        )
+
+    def _set_master_db_status(self, short_status: str, details: str) -> None:
+        """Display compact provider status in the header; full detail remains in its tooltip."""
+        self.master_db_status_var.set(details)
+        label = getattr(self, "master_db_info_label", None)
+        if label is not None:
+            lowered = short_status.casefold()
+            if "ready" in lowered or "current" in lowered:
+                bg, fg = "#E3F2E9", COLORS["success"]
+            elif "checking" in lowered:
+                bg, fg = "#E8EAF7", "#634699"
+            else:
+                bg, fg = "#F7ECD3", COLORS["warn"]
+            label.configure(text=f"Master DB: {short_status} ⓘ", bg=bg, fg=fg)
+
+    def _set_metadata_alias_banner(self, text: str) -> None:
+        """Display or hide the dedicated alias-resolution banner outside metadata_tree."""
+        clean = str(text or "").strip()
+        if hasattr(self, "metadata_alias_banner_var"):
+            self.metadata_alias_banner_var.set(clean)
+        banner = getattr(self, "metadata_alias_banner_label", None)
+        if banner is not None:
+            try:
+                if clean:
+                    banner.grid()
+                else:
+                    banner.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _set_metadata_availability(self, available: bool) -> None:
+        """Disable DB-dependent Metadata controls when the external database is missing."""
+        self._master_db_available = bool(available)
+        notice = getattr(self, "metadata_db_notice_label", None)
+        if available:
+            if notice is not None:
+                notice.grid_remove()
+        else:
+            notice_var = getattr(self, "metadata_db_notice_var", None)
+            if notice_var is not None:
+                notice_var.set(
+                    "Master DB is not installed. Metadata search, database exports, and DB-to-Unity linking are disabled. "
+                    "Click the Master DB indicator in the header to check the selected source and install a validated copy. "
+                    "CDN downloads, manifests, and local Unity tools remain available."
+                )
+            if notice is not None:
+                notice.grid()
+        for widget in getattr(self, "_metadata_db_controls", []):
+            try:
+                widget.configure(state="normal" if available else "disabled")
+            except (tk.TclError, AttributeError):
+                continue
+        if hasattr(self, "_metadata_footer"):
+            self._metadata_footer.set_db_export_enabled(available)
+        if hasattr(self, "metadata_category_combo"):
+            self.metadata_category_combo.configure(
+                state="readonly" if available else "disabled"
+            )
+        if hasattr(self, "metadata_query_entry"):
+            self.metadata_query_entry.configure(
+                state="normal" if available else "disabled"
+            )
+        if hasattr(self, "metadata_unit_combo"):
+            unit_values = tuple(getattr(self, "_metadata_units_by_label", {}).keys())
+            self.metadata_unit_combo.configure(
+                state="readonly" if available and unit_values else "disabled",
+                values=unit_values if available else (),
+            )
+            if not available and hasattr(self, "metadata_unit_var"):
+                self.metadata_unit_var.set("")
+        if not available:
+            self._set_metadata_alias_banner("")
+            if hasattr(self, "metadata_count_var"):
+                self.metadata_count_var.set(
+                    "Master DB missing · install a database source to browse metadata."
+                )
+            if hasattr(self, "metadata_detail_text"):
+                self._set_metadata_detail(
+                    "The external Master DB is not installed.\n\n"
+                    "Choose a provider in Settings, then click the Master DB indicator in the top header. "
+                    "The updater validates the SQLite database before making it active."
+                )
+
+    def _active_master_db_path(self) -> Path:
+        """Return the isolated Master DB path for the currently configured provider."""
+        source = str(
+            getattr(self.settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+            or MASTER_DB_SOURCE_OFFICIAL_CDB
+        )
+        if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return MASTER_CDB_DERIVED_PATH
+        return MASTER_DB_PATH
+
+    @staticmethod
+    def _read_official_cdb_provenance_fallback(db_path: Path) -> dict[str, Any]:
+        """Read sibling cdb_master_provenance.json lightly without hashing on the UI thread."""
+        prov_path = db_path.with_name("cdb_master_provenance.json")
+        if not prov_path.is_file():
+            return {}
+        try:
+            raw = json.loads(prov_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict) or raw.get("provider") != MASTER_DB_SOURCE_OFFICIAL_CDB:
+            return {}
+        recorded_filename = str(raw.get("derived_db_filename") or "").strip()
+        if recorded_filename and recorded_filename != db_path.name:
+            return {}
+        return raw
+
+    @staticmethod
+    def _format_master_db_badge_status(
+        source: str,
+        metadata: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """Format honest badge summary and provenance note for the active Master DB."""
+        if source == MASTER_DB_SOURCE_OFFICIAL_CDB:
+            rsa_status = str(metadata.get("rsa_signature_status") or "").strip() or "unknown"
+            aes_status = str(metadata.get("aes_gcm_status") or "").strip() or "unknown"
+            if rsa_status == "verified" and aes_status == "authenticated":
+                return (
+                    "OK (0003.cdb, RSA/GCM)",
+                    "RSA-2048 signature verified; AES-128-GCM authenticated",
+                )
+            if aes_status == "authenticated":
+                return (
+                    "OK (0003.cdb, partial/GCM)",
+                    f"RSA signature: {rsa_status} (partial); AES-GCM: {aes_status}",
+                )
+            if rsa_status == "not_applicable" and aes_status == "not_applicable":
+                return (
+                    "OK (0003.cdb, local SQLite)",
+                    "Derived from local decoded SQLite (RSA/AES-GCM not applicable)",
+                )
+            return (
+                "Unverified (0003.cdb)",
+                f"RSA signature: {rsa_status}; AES-GCM: {aes_status}",
+            )
+        if source == MASTER_DB_SOURCE_ROBO_NINON:
+            return ("OK (Third-Party Mirror)", "Source: Third-Party Mirror")
+        return ("OK (Custom URL)", "Source: Custom HTTPS URL")
+
