@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer
 
-**Version 1.0.121** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
+**Version 1.0.122** · A desktop and command-line toolkit for discovering, downloading, inspecting, and extracting Princess Connect! Re:Dive assets.
 
 Kyouka brings CDN manifests, Master DB metadata, and local Unity AssetBundle inspection into one workflow. It helps you find the files behind game content and examine them locally.
 
@@ -17,6 +17,8 @@ This is an independent community project. It is not affiliated with, endorsed by
 - **Manual GUI launch:** `python kyouka_asset_explorer.py`
 - **Manual CLI launch:** `python kyouka_asset_explorer.py --cli`
 - **CLI help:** `python kyouka_asset_explorer.py --help`
+
+The main window opens while Kyouka checks the latest TruthVersion. You can use a cached version during the check. Double-click the TruthVersion in the header to retry, or pin a version in Settings.
 
 ## Typical workflow
 
