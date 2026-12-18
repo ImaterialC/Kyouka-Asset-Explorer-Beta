@@ -315,5 +315,195 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(find_version(self.host, 100), 100)
             executor.assert_called_once_with(max_workers=9)
 
+    def test_shared_budget_rejects_automatic_when_10_foreground_probes_active_and_holds_until_exit(self):
+        # Order 1: foreground occupies 10 physical slots -> automatic reservation fails
+        # even after foreground cancel_event is set until outstanding probes actually exit.
+        probe_lock = threading.Lock()
+        in_flight = 0
+        max_in_flight = 0
+        all_ten_active = threading.Event()
+        release_probes = threading.Event()
+        fg_cancel = threading.Event()
+        fg_errors: list[BaseException] = []
+
+        def blocking_probe(_session, _url, _timeout=8.0, cancel_event=None):
+            nonlocal in_flight, max_in_flight
+            with probe_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                if in_flight == 10:
+                    all_ten_active.set()
+            try:
+                release_probes.wait(5)
+                return False
+            finally:
+                with probe_lock:
+                    in_flight -= 1
+
+        def run_foreground():
+            try:
+                find_version(self.host, 100, max_rounds=1, cancel_event=fg_cancel)
+            except BaseException as exc:
+                fg_errors.append(exc)
+
+        fg_thread = threading.Thread(target=run_foreground, daemon=True)
+        with patch.object(vf, "_probe_url", side_effect=blocking_probe):
+            fg_thread.start()
+            self.addCleanup(release_probes.set)
+            self.addCleanup(fg_thread.join, 2)
+            self.assertTrue(all_ten_active.wait(2))
+            self.assertEqual(max_in_flight, 10)
+
+            # While 10 foreground workers are physically active, automatic cannot reserve.
+            self.assertFalse(vf._AUTOMATIC_SLOT.acquire(blocking=False))
+            self.assertFalse(vf._AUTOMATIC_SLOT.locked())
+            with self.assertRaisesRegex(RuntimeError, "Another TruthVersion check"):
+                vf._discover_version(self.host, cancel_event=None, automatic=True)
+
+            # Cancelling foreground must NOT release slots early before requests exit.
+            fg_cancel.set()
+            self.assertFalse(vf._AUTOMATIC_SLOT.acquire(blocking=False))
+
+            # Release outstanding probes -> slots free -> automatic reservation succeeds.
+            release_probes.set()
+            fg_thread.join(2)
+
+        self.assertEqual(len(fg_errors), 1)
+        self.assertIsInstance(fg_errors[0], VersionDetectionCancelled)
+        self.assertEqual(max_in_flight, 10)
+        self.assertTrue(vf._AUTOMATIC_SLOT.acquire(blocking=False))
+        vf._AUTOMATIC_SLOT.release()
+
+    def test_shared_budget_both_orders_db_updater_and_cancellation_isolation(self):
+        from src.config import MASTER_DB_SOURCE_OFFICIAL_CDB
+        from src.db_updater import DatabaseUpdateCancelledError, DatabaseUpdater
+
+        probe_lock = threading.Lock()
+        in_flight = 0
+        max_in_flight = 0
+        all_ten_active = threading.Event()
+        release_fg = threading.Event()
+
+        def tracked_probe(_session, _url, _timeout=8.0, cancel_event=None):
+            nonlocal in_flight, max_in_flight
+            with probe_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                if in_flight == 10:
+                    all_ten_active.set()
+            try:
+                release_fg.wait(5)
+                return False
+            finally:
+                with probe_lock:
+                    in_flight -= 1
+
+        # Order A: DB updater (via get_latest_version) occupies 10 workers; a second
+        # DB updater / foreground caller is gated and cancels cleanly in isolation.
+        db_path = Path(self.path).parent / "master_cdb_derived.db"
+        updater1 = DatabaseUpdater(db_path, provider=MASTER_DB_SOURCE_OFFICIAL_CDB)
+        updater2 = DatabaseUpdater(db_path, provider=MASTER_DB_SOURCE_OFFICIAL_CDB)
+        c1 = threading.Event()
+        c2 = threading.Event()
+        err1: list[BaseException] = []
+        err2: list[BaseException] = []
+
+        def run_db1():
+            try:
+                updater1._resolve_official_cdb_target(cancel_event=c1)
+            except BaseException as exc:
+                err1.append(exc)
+
+        def run_db2():
+            try:
+                updater2._resolve_official_cdb_target(cancel_event=c2)
+            except BaseException as exc:
+                err2.append(exc)
+
+        with (
+            patch.object(vf, "find_version_fallback", return_value=100),
+            patch.object(vf, "_probe_url", side_effect=tracked_probe),
+        ):
+            t1 = threading.Thread(target=run_db1, daemon=True)
+            t1.start()
+            self.addCleanup(release_fg.set)
+            self.addCleanup(t1.join, 2)
+            self.assertTrue(all_ten_active.wait(2))
+            self.assertFalse(vf._AUTOMATIC_SLOT.acquire(blocking=False))
+
+            # Second DB updater caller blocks on shared budget without adding an 11th probe,
+            # and exits immediately on its own cancel_event without cancelling updater1.
+            t2 = threading.Thread(target=run_db2, daemon=True)
+            t2.start()
+            self.addCleanup(t2.join, 2)
+            time.sleep(0.08)
+            self.assertEqual(max_in_flight, 10)
+            c2.set()
+            t2.join(1.5)
+            self.assertFalse(t2.is_alive())
+            self.assertFalse(c1.is_set())
+            self.assertEqual(len(err2), 1)
+            self.assertIsInstance(err2[0], DatabaseUpdateCancelledError)
+
+            release_fg.set()
+            t1.join(2)
+
+        self.assertEqual(max_in_flight, 10)
+
+        # Order B: Automatic reserves 1 slot first -> DB updater runs with at most 9 workers (total <= 10).
+        in_flight = 0
+        max_in_flight = 0
+        auto_entered = threading.Event()
+        auto_release = threading.Event()
+
+        def auto_probe(_session, _url, _timeout=8.0, cancel_event=None):
+            nonlocal in_flight, max_in_flight
+            with probe_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+            auto_entered.set()
+            auto_release.wait(5)
+            with probe_lock:
+                in_flight -= 1
+            return False
+
+        def fg_probe(_session, _url, _timeout=8.0, cancel_event=None):
+            nonlocal in_flight, max_in_flight
+            with probe_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+            time.sleep(0.01)
+            with probe_lock:
+                in_flight -= 1
+            return False
+
+        self.assertTrue(vf._AUTOMATIC_SLOT.acquire(blocking=False))
+        auto_err: list[BaseException] = []
+
+        def run_auto():
+            try:
+                with vf._automatic_probe_context():
+                    vf._serial_scan(self.host, 100, None)
+            except BaseException as exc:
+                auto_err.append(exc)
+            finally:
+                vf._AUTOMATIC_SLOT.release()
+
+        auto_thread = threading.Thread(target=run_auto, daemon=True)
+        with patch.object(vf, "_probe_url", side_effect=auto_probe):
+            auto_thread.start()
+            self.addCleanup(auto_release.set)
+            self.addCleanup(auto_thread.join, 2)
+            self.assertTrue(auto_entered.wait(2))
+            with (
+                patch.object(vf, "find_version_fallback", return_value=100),
+                patch.object(vf, "_probe_url", side_effect=fg_probe),
+            ):
+                self.assertEqual(get_latest_version(self.host, on_log=lambda *_: None), 100)
+            self.assertLessEqual(max_in_flight, 10)
+            auto_release.set()
+            auto_thread.join(2)
+        self.assertEqual(auto_err, [])
+
 if __name__ == "__main__":
     unittest.main()

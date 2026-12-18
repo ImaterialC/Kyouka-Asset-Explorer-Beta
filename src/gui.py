@@ -778,9 +778,10 @@ class _StartupProbe:
     def run(self, control: queue.SimpleQueue) -> None:
         # No Tk widgets or references to the application on this daemon.
         try:
-            self.result = version_finder._discover_version(
-                self.host, automatic=True, sequence=self.sequence, cancel_event=self.cancel
-            )
+            with version_finder._automatic_probe_context():
+                self.result = version_finder._discover_version(
+                    self.host, automatic=True, sequence=self.sequence, cancel_event=self.cancel
+                )
         except version_finder.VersionDetectionCancelled:
             pass
         except Exception as exc:
@@ -823,6 +824,7 @@ class KyoukaAssetExplorerApp:
         self._download_state = DownloadTabState()
         self._last_queue_preview_sig = None
         self._loaded_manifests: list[Any] = []
+        self._loaded_manifests_version: int | None = None
         self._explorer_tab_widgets: ExplorerTabWidgets | None = None
         self._explorer_load_token: int = 0
         self._explorer_alias_catalog_cache: AliasCatalog | None = None
@@ -6061,7 +6063,10 @@ class KyoukaAssetExplorerApp:
                 )
                 return
             if self._apply_exact_download_target(
-                match.manifest_name, match.asset_name, source="Master DB Metadata"
+                match.manifest_name,
+                match.asset_name,
+                source="Master DB Metadata",
+                source_version=source_truth_version,
             ):
                 win.destroy()
 
@@ -6129,7 +6134,7 @@ class KyoukaAssetExplorerApp:
             run_settings = replace(self.settings)
 
             def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-                dm = self._get_dataminer(cb, cancel)
+                dm = self._get_dataminer(cb, cancel, reviewed_version=source_truth_version)
                 return dm.download_cdn_assets(
                     chosen, settings=run_settings, callbacks=cb, cancel_event=cancel,
                 )
@@ -6354,6 +6359,7 @@ class KyoukaAssetExplorerApp:
             self._clear_manifest_views()
 
     def _clear_manifest_views(self) -> None:
+        self._loaded_manifests_version = None
         if getattr(self, "_loaded_manifests", None):
             self._loaded_manifests = []
             self._filter_manifest_tree()
@@ -7184,9 +7190,16 @@ class KyoukaAssetExplorerApp:
         if hasattr(self, "preview_summary_var"):
             self.preview_summary_var.set("Preview the current targets to see their paths and sizes.")
 
-    def _dispatch_download_event(self, event: DownloadTabEvent) -> None:
+    def _dispatch_download_event(
+        self,
+        event: DownloadTabEvent,
+        *,
+        source_version: int | None = None,
+    ) -> None:
         if event.kind in {"exact_target_applied", "manifest_sent"}:
-            self._handoff_version = self._effective_truth_version()
+            self._handoff_version = (
+                source_version if source_version is not None else self._effective_truth_version()
+            )
         elif event.kind in {"manual_filter_edit", "preset_applied", "preset_all_cdn_cleared"}:
             self._handoff_version = None
         previous = getattr(self, "_download_state", DownloadTabState())
@@ -9725,8 +9738,14 @@ class KyoukaAssetExplorerApp:
             self.preview_tree.delete(*existing_rows)
         self.preview_summary_var.set("Resolving every matching target for the current filters...")
 
+        handoff_version = (
+            getattr(self, "_handoff_version", None)
+            if self._active_capability_profile().kind != PresetCapabilityKind.CDB
+            else None
+        )
+
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=handoff_version)
             return dm.preview_targets(
                 manifest_filter=mf,
                 assetbundle_filter=bf,
@@ -10221,6 +10240,12 @@ class KyoukaAssetExplorerApp:
 
         mf, bf, ff, literal, cdn_path = self._effective_filters()
         except_filter = self._effective_except_filter()
+        handoff_version = (
+            getattr(self, "_handoff_version", None)
+            if active_profile.kind != PresetCapabilityKind.CDB
+            else None
+        )
+        target_version = reviewed_version if reviewed_version is not None else handoff_version
         preview_ui_key = self._current_preview_key(
             mf, bf, ff, literal, except_filter, cdn_path
         )
@@ -10229,6 +10254,8 @@ class KyoukaAssetExplorerApp:
             if self._last_preview is None or self._last_preview_key != preview_ui_key:
                 self.stage_var.set("Targets changed. Preview again before downloading.")
                 return
+        elif target_version is not None and self._last_preview is not None:
+            preview_ui_key = (*preview_ui_key[:-1], target_version)
         if not mf and not bf and not ff and cdn_path == "*" and not except_filter:
             if not messagebox.askyesno(
                 "Confirm Download All",
@@ -10251,7 +10278,7 @@ class KyoukaAssetExplorerApp:
         )
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-            dm = self._get_dataminer(cb, cancel, reviewed_version=reviewed_version)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=target_version)
             summary = dm.datamine(
                 manifest_filter=mf,
                 assetbundle_filter=bf,
@@ -10513,24 +10540,57 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     # Actions: Manifest Browser
     # ------------------------------------------------------------------
+    def _manifest_source_version(self, manifests: Sequence[Any]) -> int | None:
+        versions = {
+            int(v)
+            for m in manifests
+            for v in (getattr(m, "version", None),)
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0
+        }
+        if len(versions) == 1:
+            return next(iter(versions))
+        loaded_version = getattr(self, "_loaded_manifests_version", None)
+        if (
+            isinstance(loaded_version, int)
+            and not isinstance(loaded_version, bool)
+            and loaded_version > 0
+        ):
+            return loaded_version
+        return self._effective_truth_version()
+
     def _start_load_manifests(self, *, force_refresh: bool) -> None:
-        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[Any]:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[int, list[Any]]:
             dm = self._get_dataminer(cb, cancel)
             cb.on_stage("Fetching manifest list from the CDN...")
-            return dm.list_available_manifests(
+            manifests = dm.list_available_manifests(
                 settings=self.settings,
                 force_refresh=force_refresh,
                 callbacks=cb,
                 cancel_event=cancel,
             )
+            return dm.version, manifests
 
-        def _done(manifests: list[Any]) -> None:
+        def _done(result: tuple[int, list[Any]]) -> None:
+            resolved_version, manifests = result
             self._loaded_manifests = manifests
+            self._loaded_manifests_version = resolved_version
             self._filter_manifest_tree()
-            self.stage_var.set(f"Loaded {len(manifests)} manifest.")
+            effective = self._effective_truth_version()
+            if effective is not None and resolved_version != effective:
+                self.stage_var.set(
+                    f"Loaded {len(manifests)} manifests for TruthVersion {resolved_version} "
+                    f"(active TruthVersion is {effective}; refresh recommended)."
+                )
+                self._append_log(
+                    "warn",
+                    f"Loaded {len(manifests)} manifests for TruthVersion {resolved_version}, "
+                    f"but active TruthVersion is {effective}. Refresh manifests before selecting targets.",
+                )
+            else:
+                self.stage_var.set(f"Loaded {len(manifests)} manifest.")
+                self._append_log("success", f"Loaded {len(manifests)} manifests from the CDN.")
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("100%")
-            self._append_log("success", f"Loaded {len(manifests)} manifests from the CDN.")
 
         self._run_in_background(_task, on_done=_done)
 
@@ -10553,7 +10613,8 @@ class KyoukaAssetExplorerApp:
         return [self._loaded_manifests[int(i)] for i in sels if int(i) < len(self._loaded_manifests)]
 
     def _review_is_current(self, source_version: int | None) -> bool:
-        if source_version is None or source_version == self._effective_truth_version():
+        effective = self._effective_truth_version()
+        if source_version is None or effective is None or source_version == effective:
             return True
         messagebox.showwarning(
             "TruthVersion Changed",
@@ -10567,20 +10628,24 @@ class KyoukaAssetExplorerApp:
             messagebox.showinfo("Select a Manifest", "Select a manifest from the table first.")
             return
         manifest = selected[0]
-        source_version = self._effective_truth_version()
+        source_version = self._manifest_source_version([manifest])
+        if not self._review_is_current(source_version):
+            return
 
-        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[Any]:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[int, list[Any]]:
             cb.on_stage(f"Reading {manifest.name}...")
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=source_version)
             ms = dm.get_manifests(
                 f"^{re.escape(manifest.name)}$",
                 base_dir=self.settings.resolve_output_dir(),
             )
             if not ms:
-                return []
-            return ms[0].get_files("")
+                return dm.version, []
+            return dm.version, ms[0].get_files("")
 
-        def _done(files: list[Any]) -> None:
+        def _done(result: tuple[int, list[Any]]) -> None:
+            resolved_version, files = result
+            inspect_version = source_version if source_version is not None else resolved_version
             self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
             win = tk.Toplevel(self.root)
             win.after_idle(lambda window=win: self._install_control_tooltips(window))
@@ -10724,13 +10789,14 @@ class KyoukaAssetExplorerApp:
                     return "break"
                 as_posix = getattr(raw_path, "as_posix", None)
                 raw_path_text = str(as_posix() if callable(as_posix) else raw_path)
-                if not self._review_is_current(source_version):
+                if not self._review_is_current(inspect_version):
                     return "break"
                 if self._apply_exact_download_target(
                     manifest.name,
                     file_entry.name,
                     raw_cdn_path=raw_path_text,
                     source="Inspect Manifest",
+                    source_version=inspect_version,
                 ):
                     win.destroy()
                 return "break"
@@ -10764,6 +10830,7 @@ class KyoukaAssetExplorerApp:
         *,
         raw_cdn_path: str | None = None,
         source: str = "manifest inspection",
+        source_version: int | None = None,
     ) -> bool:
         """Prepare one concrete CDN entry as exact filters without starting a download."""
         if getattr(self, "_busy", False):
@@ -10813,9 +10880,14 @@ class KyoukaAssetExplorerApp:
             f"CDN {filters.cdn_path_filter}. {detail}"
         )
         self._show_download_targets_tab()
-        self._dispatch_download_event(DownloadTabEvent(
-            "exact_target_applied", label=target_name, detail=self.preset_desc_var.get(),
-        ))
+        self._dispatch_download_event(
+            DownloadTabEvent(
+                "exact_target_applied",
+                label=target_name,
+                detail=self.preset_desc_var.get(),
+            ),
+            source_version=source_version,
+        )
         self.stage_var.set(
             f"Exact target prepared: {target_name} ({filters.cdn_path_filter}). Run Preview Targets before downloading."
         )
@@ -10832,6 +10904,9 @@ class KyoukaAssetExplorerApp:
         selected = self._get_selected_manifests()
         if not selected:
             messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
+            return
+        source_version = self._manifest_source_version(selected)
+        if not self._review_is_current(source_version):
             return
         try:
             cdn_path_filter = manifest_cdn_path_filter(selected)
@@ -10858,9 +10933,14 @@ class KyoukaAssetExplorerApp:
             "Review the actual targets in Preview."
         )
         self._show_download_targets_tab()
-        self._dispatch_download_event(DownloadTabEvent(
-            "manifest_sent", label=f"{len(selected)} selected manifest(s)", detail=self.preset_desc_var.get(),
-        ))
+        self._dispatch_download_event(
+            DownloadTabEvent(
+                "manifest_sent",
+                label=f"{len(selected)} selected manifest(s)",
+                detail=self.preset_desc_var.get(),
+            ),
+            source_version=source_version,
+        )
         self._append_log(
             "info",
             f"Manifest filter sent to Download tab: {pattern}; CDN roots: {cdn_path_filter}",
@@ -10875,6 +10955,9 @@ class KyoukaAssetExplorerApp:
         if not selected:
             messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
             return
+        source_version = self._manifest_source_version(selected)
+        if not self._review_is_current(source_version):
+            return
         pattern = "|".join(f"^{m.name}$" for m in selected)
         names = ", ".join(m.name for m in selected[:5])
         if len(selected) > 5:
@@ -10887,7 +10970,7 @@ class KyoukaAssetExplorerApp:
         run_settings = replace(self.settings)
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=source_version)
             return dm.datamine(
                 manifest_filter=pattern,
                 assetbundle_filter="",

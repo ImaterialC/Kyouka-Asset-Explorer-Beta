@@ -289,3 +289,263 @@ assert app._automatic_probe.cancel.is_set()
                                cwd=Path(__file__).resolve().parents[1], text=True, timeout=5)
         self.assertEqual(child.returncode, 0, child.stderr)
         self.assertIn("STALLED", child.stdout)
+
+    def test_foreground_10_workers_blocks_gui_automatic_probe_without_exceeding_budget(self):
+        app = self.app
+        probe_lock = threading.Lock()
+        in_flight = 0
+        max_in_flight = 0
+        all_ten = threading.Event()
+        release_fg = threading.Event()
+
+        def blocking_probe(_session, _url, _timeout=8.0, cancel_event=None):
+            nonlocal in_flight, max_in_flight
+            with probe_lock:
+                in_flight += 1
+                max_in_flight = max(max_in_flight, in_flight)
+                if in_flight == 10:
+                    all_ten.set()
+            try:
+                release_fg.wait(5)
+                return False
+            finally:
+                with probe_lock:
+                    in_flight -= 1
+
+        fg_thread = threading.Thread(
+            target=lambda: vf.find_version(Config.host, 100, max_rounds=1),
+            daemon=True,
+        )
+        with patch.object(vf, "_probe_url", side_effect=blocking_probe):
+            fg_thread.start()
+            self.addCleanup(release_fg.set)
+            self.addCleanup(fg_thread.join, 2)
+            self.assertTrue(all_ten.wait(2))
+
+            app._start_automatic_probe()
+            self.assertIsNone(app._automatic_probe)
+            self.assertFalse(vf._AUTOMATIC_SLOT.locked())
+            app.version_status_var.set.assert_called_with("(Check failed · Retry)")
+            self.assertEqual(max_in_flight, 10)
+
+            release_fg.set()
+            fg_thread.join(2)
+
+    def test_manifest_provenance_builtin_fallback_never_promotes_and_blocks_stale_continuations(self):
+        import json
+
+        app = self.app
+        app._loaded_manifests = []
+        app._loaded_manifests_version = None
+        app.manifest_search_var = SimpleNamespace(get=lambda: "")
+        app.manifest_tree = Mock()
+        app.manifest_tree.get_children.return_value = ()
+        app.manifest_count_var = Mock()
+        app.progress_pct_var = Mock()
+        app._run_in_background = Mock()
+        app._set_busy = lambda busy: setattr(app, "_busy", busy)
+
+        fake_manifest = SimpleNamespace(name="storydata_assetmanifest", size=128, version=10068510)
+        fake_manifest.get_files = lambda _q="": [
+            SimpleNamespace(name="storydata_1001.unity3d", raw_path="a/storydata_1001.unity3d", size=10)
+        ]
+
+        class FakeMiner:
+            def __init__(self, *, version, **_kwargs):
+                self.version = version
+
+            def list_available_manifests(self, **_kwargs):
+                return [fake_manifest]
+
+            def get_manifests(self, *_args, **_kwargs):
+                return [fake_manifest]
+
+            def datamine(self, **_kwargs):
+                return SimpleNamespace()
+
+        with (
+            patch.object(vf, "find_version_fallback", side_effect=RuntimeError("offline")),
+            patch.object(vf, "find_version", return_value=10068510),
+            patch("src.gui.Dataminer", side_effect=lambda **kw: FakeMiner(**kw)),
+        ):
+            app._start_load_manifests(force_refresh=False)
+            task_fn = app._run_in_background.call_args.args[0]
+            on_done = app._run_in_background.call_args.kwargs["on_done"]
+            resolved_version, manifests = task_fn(Mock(), app._cancel_event)
+            self.assertEqual(resolved_version, 10068510)
+            self.assertEqual(manifests, [fake_manifest])
+
+        # Drain foreground_version (builtin) then done on Tk.
+        self.drain()
+        on_done((resolved_version, manifests))
+
+        self.assertEqual(app._loaded_manifests_version, 10068510)
+        self.assertIsNone(app._effective_truth_version())
+        self.assertIsNone(app.settings.version)
+        self.assertFalse(self.cache.exists())
+
+        # Select manifest and bind _inspect_selected_manifest to 10068510 even though header is None.
+        # Reset cached _dm to prove _inspect_selected_manifest passes reviewed_version=10068510 directly
+        # without re-running discovery or reading the None header.
+        app._dm = None
+        app.manifest_tree.selection.return_value = ("0",)
+        app._run_in_background.reset_mock()
+        with (
+            patch.object(vf, "_discover_version", side_effect=AssertionError("must not re-discover")),
+            patch("src.gui.Dataminer", side_effect=lambda **kw: FakeMiner(**kw)) as miner_cls,
+        ):
+            app._inspect_selected_manifest()
+            inspect_task = app._run_in_background.call_args.args[0]
+            inspect_done = app._run_in_background.call_args.kwargs["on_done"]
+            inspect_ver, inspect_files = inspect_task(Mock(), app._cancel_event)
+            self.assertEqual(inspect_ver, 10068510)
+            self.assertEqual(miner_cls.call_args.kwargs["version"], 10068510)
+
+        # Open Inspect Manifest dialog while header is still unconfirmed (None).
+        created_wins: list[Mock] = []
+        created_trees: list[Mock] = []
+
+        def fake_toplevel(_root):
+            win = Mock()
+            created_wins.append(win)
+            return win
+
+        def fake_treeview(*_args, **_kwargs):
+            tree = Mock()
+            tree.get_children.return_value = ()
+            tree.identify_row.return_value = "0"
+            created_trees.append(tree)
+            return tree
+
+        with (
+            patch("src.gui.tk.Toplevel", side_effect=fake_toplevel),
+            patch("src.gui.tk.StringVar", return_value=Mock(get=lambda: "")),
+            patch("src.gui.ttk.Frame", return_value=Mock()),
+            patch("src.gui.ttk.Label", return_value=Mock()),
+            patch("src.gui.ttk.Entry", return_value=Mock()),
+            patch("src.gui.ttk.Button", return_value=Mock()),
+            patch("src.gui.ttk.Treeview", side_effect=fake_treeview),
+            patch("src.gui.ttk.Scrollbar", return_value=Mock()),
+        ):
+            inspect_done((inspect_ver, inspect_files))
+
+        # Bind double-click callback on tree and test competing newer cache publication (200).
+        double_click_cb = next(
+            call.args[1] for call in created_trees[0].bind.call_args_list if call.args[0] == "<Double-1>"
+        )
+        self.cache.write_text(json.dumps({Config.host.value: 200}), encoding="utf-8")
+        app._accept_version(vf._VersionResult(Config.host, vf._issue_sequence(Config.host), 150, "endpoint"), threading.Event())
+        self.assertEqual(app._effective_truth_version(), 200)
+
+        with (
+            patch("src.gui.messagebox.showwarning") as warn_box,
+            patch.object(app, "_apply_exact_download_target") as apply_target,
+        ):
+            res = double_click_cb(SimpleNamespace(y=5))
+            self.assertEqual(res, "break")
+            warn_box.assert_called_once()
+            self.assertIn("10068510", warn_box.call_args.args[1])
+            apply_target.assert_not_called()
+
+    def test_competing_newer_cache_blocks_stale_manifest_continuations_and_keeps_builtin_offline_flow(self):
+        import json
+
+        app = self.app
+        app._loaded_manifests = []
+        app._loaded_manifests_version = None
+        app.manifest_search_var = SimpleNamespace(get=lambda: "")
+        app.manifest_tree = Mock()
+        app.manifest_tree.get_children.return_value = ()
+        app.manifest_count_var = Mock()
+        app.progress_pct_var = Mock()
+        app._run_in_background = Mock()
+        app.literal_search_var = Mock()
+        app.manifest_filter_var = Mock()
+        app.bundle_filter_var = Mock()
+        app.file_filter_var = Mock()
+        app.preset_desc_var = Mock()
+        app.cdn_path_display_var = Mock(get=lambda: "* — All CDN Paths")
+        app.notebook = Mock()
+        app.download_tab = object()
+        app._render_download_workspace = Mock()
+        app._show_download_targets_tab = Mock()
+        app._clear_preset_selection = Mock()
+        app._set_cdn_path_filter_value = Mock()
+        app._clear_raw_consent = Mock()
+        app._active_capability_profile = Mock(return_value=SimpleNamespace(kind="asset_bundle", panel_mode="standard", allowed_conversion_fields=()))
+        app._validate_filters_live = Mock(return_value=True)
+        app._effective_filters = Mock(return_value=("^storydata_assetmanifest$", "", "", False, "a/"))
+        app._effective_except_filter = Mock(return_value="")
+        app._settings_for_current_target = Mock(return_value=app.settings)
+        app._current_preview_key = Mock(return_value=("k", None))
+        app._queue_active = Mock(return_value=False)
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_tab = object()
+        app.preview_summary_var = Mock()
+        app._update_download_action_summary = Mock()
+
+        # Case A: Competing newer cache publication (200) beats foreground manifest load (150).
+        manifest_150 = SimpleNamespace(name="storydata_assetmanifest", size=128, version=150)
+
+        class FakeMiner150:
+            def __init__(self, *, version, **_kwargs):
+                self.version = version
+
+            def list_available_manifests(self, **_kwargs):
+                return [manifest_150]
+
+        with (
+            patch.object(vf, "find_version_fallback", return_value=150),
+            patch.object(vf, "find_version", return_value=150),
+            patch("src.gui.Dataminer", side_effect=lambda **kw: FakeMiner150(**kw)),
+        ):
+            app._start_load_manifests(force_refresh=False)
+            task_fn = app._run_in_background.call_args.args[0]
+            on_done = app._run_in_background.call_args.kwargs["on_done"]
+            resolved_version, manifests = task_fn(Mock(), app._cancel_event)
+            self.assertEqual(resolved_version, 150)
+
+        # Competing writer publishes 200 to versions.json before Tk drains foreground_version.
+        self.cache.write_text(json.dumps({Config.host.value: 200}), encoding="utf-8")
+        self.drain()
+        self.assertEqual(app._effective_truth_version(), 200)
+        on_done((resolved_version, manifests))
+        self.assertEqual(app._loaded_manifests_version, 150)
+        self.assertEqual(app._effective_truth_version(), 200)
+
+        app.manifest_tree.selection.return_value = ("0",)
+        with patch("src.gui.messagebox.showwarning") as warn_box:
+            app._send_manifest_to_download_tab()
+            warn_box.assert_called_once()
+            self.assertIn("150", warn_box.call_args.args[1])
+
+        with (
+            patch("src.gui.messagebox.showwarning") as warn_box,
+            patch("src.gui.messagebox.askyesno") as ask_box,
+        ):
+            app._download_selected_manifests()
+            warn_box.assert_called_once()
+            self.assertIn("150", warn_box.call_args.args[1])
+            ask_box.assert_not_called()
+
+        # Case B: Unverified builtin fallback (10068510) remains unconfirmed/unpinned through handoff & download.
+        app._startup_truth_version = None
+        app.settings.version = None
+        self.cache.unlink(missing_ok=True)
+        manifest_builtin = SimpleNamespace(name="storydata_assetmanifest", size=128, version=10068510)
+        app._loaded_manifests = [manifest_builtin]
+        app._loaded_manifests_version = 10068510
+        app._send_manifest_to_download_tab()
+        self.assertEqual(app._handoff_version, 10068510)
+        self.assertIsNone(app._effective_truth_version())
+        self.assertFalse(self.cache.exists())
+
+        app._run_in_background.reset_mock()
+        with patch("src.gui.Dataminer") as miner_cls:
+            app._start_download()
+            dl_task = app._run_in_background.call_args.args[0]
+            dl_task(Mock(), app._cancel_event)
+            self.assertEqual(miner_cls.call_args.kwargs["version"], 10068510)
+        self.assertIsNone(app._effective_truth_version())
+        self.assertFalse(self.cache.exists())

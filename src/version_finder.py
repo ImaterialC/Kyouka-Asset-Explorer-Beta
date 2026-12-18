@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from threading import Lock, get_ident, local
+from threading import Condition, Lock, get_ident, local
 from typing import Callable, Literal
 
 import requests
@@ -12,12 +14,101 @@ import requests
 from .config import ManifestType, PricoHost, runtime_state_path
 
 
+MAX_CONCURRENT_DISCOVERY_PROBES = 10
+
 _VERSION_CACHE_LOCK = Lock()
-# Only the GUI automatic worker reserves this slot. Foreground discovery
-# remains independent even when its predecessor is stuck inside requests.
-_AUTOMATIC_SLOT = Lock()
+_BUDGET_LOCK = Lock()
+_BUDGET_COND = Condition(_BUDGET_LOCK)
+_active_foreground_probes = 0
+_automatic_reserved = False
+_PROBE_THREAD_STATE = local()
+
+
+class _AutomaticDiscoverySlot:
+    """Non-blocking reservation for one slot of the shared 10-probe budget.
+
+    Only the GUI automatic worker (or an explicit automatic discovery call)
+    reserves this slot. Foreground discovery remains independent when a prior
+    automatic probe is stalled inside requests, while still enforcing the
+    shared 10-probe physical budget across both acquisition orders.
+    """
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        global _automatic_reserved
+        deadline = None if (not blocking or timeout < 0) else (time.monotonic() + timeout)
+        with _BUDGET_COND:
+            while _automatic_reserved or _active_foreground_probes >= MAX_CONCURRENT_DISCOVERY_PROBES:
+                if not blocking:
+                    return False
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    _BUDGET_COND.wait(timeout=min(0.05, remaining))
+                else:
+                    _BUDGET_COND.wait(timeout=0.05)
+            _automatic_reserved = True
+            return True
+
+    def release(self) -> None:
+        global _automatic_reserved
+        with _BUDGET_COND:
+            if not _automatic_reserved:
+                raise RuntimeError("release unlocked lock")
+            _automatic_reserved = False
+            _BUDGET_COND.notify_all()
+
+    def locked(self) -> bool:
+        with _BUDGET_LOCK:
+            return _automatic_reserved
+
+    def __enter__(self) -> "_AutomaticDiscoverySlot":
+        self.acquire(blocking=True)
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.release()
+
+
+_AUTOMATIC_SLOT = _AutomaticDiscoverySlot()
 _issued: dict[PricoHost, int] = {}
 _published: dict[PricoHost, int] = {}
+
+
+def _acquire_probe_slot(cancel_event: threading.Event | None = None) -> bool:
+    """Acquire one physical slot from the shared 10-probe discovery budget."""
+    global _active_foreground_probes
+    with _BUDGET_COND:
+        while (
+            _active_foreground_probes + (1 if _automatic_reserved else 0)
+        ) >= MAX_CONCURRENT_DISCOVERY_PROBES:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            _BUDGET_COND.wait(timeout=0.05)
+        if cancel_event is not None and cancel_event.is_set():
+            return False
+        _active_foreground_probes += 1
+        return True
+
+
+def _release_probe_slot() -> None:
+    """Release one physical foreground probe slot back to the shared budget."""
+    global _active_foreground_probes
+    with _BUDGET_COND:
+        if _active_foreground_probes > 0:
+            _active_foreground_probes -= 1
+        _BUDGET_COND.notify_all()
+
+
+@contextmanager
+def _automatic_probe_context():
+    """Mark the current thread as already owning the reserved automatic slot."""
+    previous = getattr(_PROBE_THREAD_STATE, "owns_automatic_slot", False)
+    _PROBE_THREAD_STATE.owns_automatic_slot = True
+    try:
+        yield
+    finally:
+        _PROBE_THREAD_STATE.owns_automatic_slot = previous
 
 
 @dataclass(frozen=True)
@@ -86,18 +177,28 @@ def _candidate_urls(host: PricoHost, version: int) -> list[str]:
 
 def _serial_scan(host: PricoHost, version: int, cancel_event: threading.Event | None) -> int:
     """Run entirely on the startup daemon. Executor threads are joined at exit."""
-    with requests.Session() as session:
-        session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
-        for _ in range(40):
-            highest = version
-            for index, url in enumerate(_candidate_urls(host, version), 1):
-                _check_cancel(cancel_event)
-                if _probe_url(session, url, cancel_event=cancel_event):
-                    highest = version + index * 10
-            if highest == version:
-                break
-            version = highest
-    return version
+    owns_auto_slot = getattr(_PROBE_THREAD_STATE, "owns_automatic_slot", False)
+    acquired_slot = False
+    if not owns_auto_slot:
+        if not _acquire_probe_slot(cancel_event):
+            raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
+        acquired_slot = True
+    try:
+        with requests.Session() as session:
+            session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
+            for _ in range(40):
+                highest = version
+                for index, url in enumerate(_candidate_urls(host, version), 1):
+                    _check_cancel(cancel_event)
+                    if _probe_url(session, url, cancel_event=cancel_event):
+                        highest = version + index * 10
+                if highest == version:
+                    break
+                version = highest
+        return version
+    finally:
+        if acquired_slot:
+            _release_probe_slot()
 
 
 def find_version(
@@ -119,17 +220,29 @@ def find_version(
     def _probe(url: str) -> bool:
         if cancel_event is not None and cancel_event.is_set():
             return False
-        session = getattr(thread_state, "session", None)
-        if session is None:
-            session = requests.Session()
-            session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
-            thread_state.session = session
-            with sessions_lock:
-                sessions.append(session)
-        return _probe_url(session, url, timeout, cancel_event=cancel_event)
+        if not _acquire_probe_slot(cancel_event):
+            return False
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            session = getattr(thread_state, "session", None)
+            if session is None:
+                session = requests.Session()
+                session.headers.update({"User-Agent": "PAE-VersionFinder/2.1"})
+                thread_state.session = session
+                with sessions_lock:
+                    sessions.append(session)
+            return _probe_url(session, url, timeout, cancel_event=cancel_event)
+        finally:
+            _release_probe_slot()
 
     try:
-        with ThreadPoolExecutor(max_workers=9 if _AUTOMATIC_SLOT.locked() else 10) as pool:
+        max_workers = (
+            MAX_CONCURRENT_DISCOVERY_PROBES - 1
+            if _AUTOMATIC_SLOT.locked()
+            else MAX_CONCURRENT_DISCOVERY_PROBES
+        )
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
             for _ in range(max_rounds):
                 if cancel_event is not None and cancel_event.is_set():
                     raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
@@ -173,23 +286,33 @@ def find_version_fallback(
     if cancel_event is not None and cancel_event.is_set():
         raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
     if host == PricoHost.JP:
-        with requests.Session() as session:
-            resp = session.get(
-                "https://redive.estertion.win/last_version_jp.json",
-                timeout=timeout,
-            )
-            resp.raise_for_status()
+        owns_auto_slot = getattr(_PROBE_THREAD_STATE, "owns_automatic_slot", False)
+        acquired_slot = False
+        if not owns_auto_slot:
+            if not _acquire_probe_slot(cancel_event):
+                raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
+            acquired_slot = True
+        try:
+            with requests.Session() as session:
+                resp = session.get(
+                    "https://redive.estertion.win/last_version_jp.json",
+                    timeout=timeout,
+                )
+                resp.raise_for_status()
+                if cancel_event is not None and cancel_event.is_set():
+                    raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
+                latest = resp.json()
             if cancel_event is not None and cancel_event.is_set():
                 raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
-            latest = resp.json()
-        if cancel_event is not None and cancel_event.is_set():
-            raise VersionDetectionCancelled("TruthVersion detection cancelled by user.")
-        value = latest.get("TruthVersion") if isinstance(latest, dict) else None
-        if isinstance(value, str) and value.isascii() and value.isdecimal():
-            value = int(value)
-        if type(value) is not int or value <= 0:
-            raise ValueError("Invalid TruthVersion from version endpoint.")
-        return value
+            value = latest.get("TruthVersion") if isinstance(latest, dict) else None
+            if isinstance(value, str) and value.isascii() and value.isdecimal():
+                value = int(value)
+            if type(value) is not int or value <= 0:
+                raise ValueError("Invalid TruthVersion from version endpoint.")
+            return value
+        finally:
+            if acquired_slot:
+                _release_probe_slot()
     raise RuntimeError(f"Could not find version for unsupported host: {host.name}")
 
 
@@ -242,6 +365,20 @@ def _discover_version(
 ) -> _VersionResult:
     """Select evidence for the exact candidate. Never publish a probe here."""
     _check_cancel(cancel_event)
+    if automatic and not getattr(_PROBE_THREAD_STATE, "owns_automatic_slot", False):
+        if not _AUTOMATIC_SLOT.acquire(blocking=False):
+            raise RuntimeError("Another TruthVersion check is already running.")
+        try:
+            with _automatic_probe_context():
+                return _discover_version(
+                    host,
+                    cancel_event=cancel_event,
+                    automatic=True,
+                    sequence=sequence,
+                )
+        finally:
+            _AUTOMATIC_SLOT.release()
+
     if sequence is None:
         sequence = _issue_sequence(host)
     cached = get_cached_version(host)
