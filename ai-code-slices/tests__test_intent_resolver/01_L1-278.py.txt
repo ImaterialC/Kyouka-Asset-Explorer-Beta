@@ -1,0 +1,278 @@
+"""Headless regression tests for src/intent_resolver.py & AND-intersected search."""
+from __future__ import annotations
+
+import ast
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from src import cdn_explorer_tree as cet
+from src.alias_catalog import AliasCatalog, MAX_RESOLVED_UNIT_IDS, UnitAliasRecord
+from src.intent_resolver import IntentResolver
+from src.mdb import MDB
+from src.metadata_catalog import MetadataCatalog
+
+
+def _create_synthetic_master_db(
+    db_path: Path,
+    *,
+    derived_mode: bool = False,
+) -> None:
+    conn = sqlite3.connect(db_path)
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "CREATE TABLE unit_data (unit_id INTEGER PRIMARY KEY, unit_name TEXT, kana TEXT)"
+        )
+        cur.executemany(
+            "INSERT INTO unit_data VALUES (?, ?, ?)",
+            [
+                (103601, "\u30ad\u30e7\u30a6\u30ab", "\u304d\u3087\u3046\u304b"),
+                (109701, "\u30ad\u30e7\u30a6\u30ab\uff08\u30cf\u30ed\u30a6\u30a3\u30f3\uff09", "\u304d\u3087\u3046\u304b"),
+                (120601, "\u30ad\u30e7\u30a6\u30ab\uff08\u30b9\u30d7\u30ea\u30f3\u30b0\uff09", "\u304d\u3087\u3046\u304b"),
+                (122701, "\u30ad\u30e7\u30a6\u30ab\uff08\u30b5\u30de\u30fc\uff09", "\u304d\u3087\u3046\u304b"),
+                (101001, "\u30cf\u30c4\u30cd", "\u306f\u3064\u306d"),
+                (113001, "\u30cf\u30c4\u30cd\uff08\u30b5\u30de\u30fc\uff09", "\u306f\u3064\u306d"),
+                (103801, "\u30b7\u30aa\u30ea", "\u3057\u304a\u308a"),
+                (112601, "\u30b7\u30aa\u30ea\uff08\u30de\u30b8\u30ab\u30eb\uff09", "\u3057\u304a\u308a"),
+                # Non-playable enemy & special IDs must be excluded from playable variants
+                (100000, "\u30e6\u30a6\u30ad", "\u3086\u3046\u304d"),
+                (300101, "Goblin", ""),
+            ],
+        )
+
+        # Skill tables for Metadata "ub" non-regression check
+        cur.execute("CREATE TABLE unit_skill_data (unit_id INTEGER PRIMARY KEY, union_burst INTEGER)")
+        cur.execute("CREATE TABLE skill_data (skill_id INTEGER PRIMARY KEY, name TEXT, description TEXT)")
+        cur.execute("INSERT INTO unit_skill_data VALUES (103601, 1036001)")
+        cur.execute("INSERT INTO skill_data VALUES (1036001, 'Cosmo Blue Flash', 'Magic damage')")
+
+        # story_detail: includes 1xxxxxx Bond Stories (with req_id and req_id==0 group fallback) + non-1xxxxxx
+        cur.execute(
+            "CREATE TABLE story_detail (story_id INTEGER PRIMARY KEY, story_group_id INTEGER, requirement_id INTEGER, title TEXT)"
+        )
+        cur.executemany(
+            "INSERT INTO story_detail VALUES (?, ?, ?, ?)",
+            [
+                (1036001, 1036, 103601, "Bond 1"),
+                (1036007, 1036, 103601, "Bond 7"),
+                (1036012, 1036, 0, "Bond 12 via group fallback"),
+                (1227001, 1227, 122701, "Summer Bond 1"),
+                (1038001, 1038, 103801, "Shiori Bond 1"),
+                # Main story 2xxxxxx must NEVER leak into Bond Stories
+                (2001001, 2001, 103601, "Main Story"),
+            ],
+        )
+
+        # still table: derived mode has only unit_id_1; full mode has unit_id_1..10
+        if derived_mode:
+            cur.execute(
+                "CREATE TABLE still (still_id INTEGER PRIMARY KEY, story_id INTEGER, my_page_flag INTEGER, unit_id_1 INTEGER)"
+            )
+            cur.executemany(
+                "INSERT INTO still VALUES (?, ?, ?, ?)",
+                [
+                    (103600701, 1036007, 1, 103601),
+                    (122700101, 1227001, 1, 122701),
+                    (103800101, 1038001, 1, 103801),
+                    # 5xxxxxxxx event guest CG featuring Kyouka must NOT leak into Bond CG
+                    (500100401, 5001004, 0, 103601),
+                ],
+            )
+        else:
+            cur.execute(
+                "CREATE TABLE still (still_id INTEGER PRIMARY KEY, story_id INTEGER, my_page_flag INTEGER, unit_id_1 INTEGER, unit_id_2 INTEGER)"
+            )
+            cur.executemany(
+                "INSERT INTO still VALUES (?, ?, ?, ?, ?)",
+                [
+                    (103600701, 1036007, 1, 103601, 0),
+                    (122700101, 1227001, 1, 0, 122701),
+                    (103800101, 1038001, 1, 103801, 0),
+                    (500100401, 5001004, 0, 103601, 0),
+                ],
+            )
+
+        # Event tables
+        cur.execute(
+            "CREATE TABLE event_story_detail (story_id INTEGER PRIMARY KEY, story_group_id INTEGER, title TEXT, sub_title TEXT)"
+        )
+        cur.executemany(
+            "INSERT INTO event_story_detail VALUES (?, ?, ?, ?)",
+            [
+                (5001001, 5001, "Hatsune Present", "Ep 1"),
+                (5001004, 5001, "Hatsune Present", "Ep 4"),
+            ],
+        )
+        cur.execute(
+            "CREATE TABLE seven_story_data (story_id INTEGER PRIMARY KEY, event_id INTEGER, title TEXT, sub_title TEXT)"
+        )
+        cur.execute(
+            "INSERT INTO seven_story_data VALUES (5055001, 10055, 'Little Adventure', 'Prologue')"
+        )
+        if not derived_mode:
+            cur.execute(
+                "CREATE TABLE hatsune_schedule (event_id INTEGER PRIMARY KEY, original_event_id INTEGER, series_event_id INTEGER)"
+            )
+            cur.execute("INSERT INTO hatsune_schedule VALUES (10001, 10001, 0)")
+            cur.execute(
+                "CREATE TABLE shiori_event_list (event_id INTEGER PRIMARY KEY, original_event_id INTEGER)"
+            )
+            cur.execute("INSERT INTO shiori_event_list VALUES (20001, 10001)")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _rich_cdn_targets() -> list[cet.ExplorerTarget]:
+    return [
+        # Kyouka 1036 art / spine / voice / video / story / still
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_icon_unit_103611.unity3d", size=100, content_md5="1" * 32, pool_token="k1"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="unit2_assetmanifest", raw_path="a/unit_icon_unit_103661.unity3d", size=100, content_md5="2" * 32, pool_token="k2"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="icon2_assetmanifest", raw_path="a/icon_unit_plate_103661.unity3d", size=100, content_md5="3" * 32, pool_token="k3"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="icon2_assetmanifest", raw_path="a/icon_equipment_103601.unity3d", size=100, content_md5="4" * 32, pool_token="k4"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="icon2_assetmanifest", raw_path="a/icon_skill_1036.unity3d", size=100, content_md5="5" * 32, pool_token="k5"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="spine2_assetmanifest", raw_path="a/spine_sdnormal_103631.unity3d", size=100, content_md5="6" * 32, pool_token="k6"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="spine2_assetmanifest", raw_path="a/spine_sdnormal_103661.unity3d", size=100, content_md5="7" * 32, pool_token="k7"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="spine2_assetmanifest", raw_path="a/spine_sdnormal_109761.unity3d", size=100, content_md5="8" * 32, pool_token="k8"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_1036001.unity3d", size=100, content_md5="9" * 32, pool_token="k9"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_1036012.unity3d", size=100, content_md5="a" * 32, pool_token="k10"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_still_103600701.unity3d", size=100, content_md5="b" * 32, pool_token="k11"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_still_122700101.unity3d", size=100, content_md5="c" * 32, pool_token="k12"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_spine_still_122700101.unity3d", size=100, content_md5="d" * 32, pool_token="k13"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_still_500100401.unity3d", size=100, content_md5="e" * 32, pool_token="k14"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_5001001.unity3d", size=100, content_md5="f" * 32, pool_token="k15"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_movie_210800901.unity3d", size=100, content_md5="1" * 32, pool_token="k16"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="event2_assetmanifest", raw_path="a/event_shiori_teaser_20001.unity3d", size=100, content_md5="2" * 32, pool_token="k17"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="event2_assetmanifest", raw_path="a/event_hatsuneeffect.unity3d", size=100, content_md5="3" * 32, pool_token="k18"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="event2_assetmanifest", raw_path="a/event_abd.unity3d", size=100, content_md5="4" * 32, pool_token="k19"),
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="storydata2_assetmanifest", raw_path="a/storydata_still_103800101.unity3d", size=100, content_md5="5" * 32, pool_token="k20"),
+        # Sound
+        cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/vo_cmn_1036.acb", size=100, pool_token="v1"),
+        cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/vo_cmn_103661.awb", size=100, pool_token="v2"),
+        cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/vo_btl_103661.acb", size=100, pool_token="v3"),
+        cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/t/vo_adv_1036001.acb", size=100, pool_token="v4"),
+        cet.ExplorerTarget.create(root_key="sound", manifest_name="soundmanifest", raw_path="v/t/vo_adv_5001001.acb", size=100, pool_token="v5"),
+        # Movie
+        cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/cutin_103601.usm", size=100, pool_token="m1"),
+        cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/character_103631_000001.usm", size=100, pool_token="m2"),
+        cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/character_103661_000002.usm", size=100, pool_token="m3"),
+        cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/cutin_101001.usm", size=100, pool_token="m4"),
+        cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/event_1000101.usm", size=100, pool_token="m5"),
+        cet.ExplorerTarget.create(root_key="movie", manifest_name="movie2manifest", raw_path="m/new_character_3007101.usm", size=100, pool_token="m6"),
+        # CDB (G-07)
+        cet.ExplorerTarget.create(root_key="asset_bundles", manifest_name="masterdata_assetmanifest", raw_path="a/masterdata_master_0003.cdb", size=500, content_md5="9" * 32, pool_token="cdb1"),
+    ]
+
+
+class IntentResolverTests(unittest.TestCase):
+    def test_module_hygiene_zero_tkinter_unitypy_pil_or_gui(self) -> None:
+        source_path = Path("src/intent_resolver.py")
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        forbidden = {"tkinter", "UnityPy", "PIL", "gui"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotIn(alias.name.split(".", 1)[0], forbidden)
+            elif isinstance(node, ast.ImportFrom):
+                mod = str(node.module or "")
+                self.assertNotIn(mod.split(".", 1)[0], forbidden)
+                self.assertNotIn("gui", mod.split("."))
+
+    def test_ub_vs_skill_separation_and_metadata_skill_non_regression(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "master.db"
+            _create_synthetic_master_db(db_path)
+            catalog = AliasCatalog.from_sqlite(db_path, user_path=Path(tmp) / "user_aliases.json")
+            resolver = IntentResolver(alias_catalog=catalog, sqlite_path=db_path, event_aliases_path=None)
+            tree = cet.CdnExplorerTree.from_targets(_rich_cdn_targets())
+
+            # Explorer: "ub" targets m/cutin_ & m/character_, NOT icon_skill_
+            for q in ("ub", "union burst", "unionburst"):
+                flt = tree.filter_tree(q, intent_resolver=resolver)
+                paths = {tree.get_node(l).target.raw_path for l in flt.visible_leaf_ids}
+                self.assertIn("m/cutin_103601.usm", paths)
+                self.assertIn("m/character_103631_000001.usm", paths)
+                self.assertNotIn("a/icon_skill_1036.unity3d", paths)
+                self.assertNotIn("m/new_character_3007101.usm", paths)
+
+            # Explorer: "skill" targets icon_skill_, NOT cutin_
+            flt_skill = tree.filter_tree("skill", intent_resolver=resolver)
+            skill_paths = {tree.get_node(l).target.raw_path for l in flt_skill.visible_leaf_ids}
+            self.assertIn("a/icon_skill_1036.unity3d", skill_paths)
+            self.assertNotIn("m/cutin_103601.usm", skill_paths)
+
+            # Metadata: "ub" still suggests skill_data / Unit skills
+            mdb = MDB(db_path)
+            try:
+                mc = MetadataCatalog(mdb, alias_catalog=catalog)
+                ub_res = mc.get_alias_catalog().resolve("ub")
+                self.assertIn("skill_data", ub_res.suggested_tables)
+                self.assertIn("Unit skills", ub_res.suggested_categories)
+            finally:
+                mdb.close()
+
+    def test_order_insensitive_who_x_what_and_rarity_6_precisions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "master.db"
+            _create_synthetic_master_db(db_path)
+            catalog = AliasCatalog.from_sqlite(db_path, user_path=Path(tmp) / "user_aliases.json")
+            resolver = IntentResolver(alias_catalog=catalog, sqlite_path=db_path, event_aliases_path=None)
+            tree = cet.CdnExplorerTree.from_targets(_rich_cdn_targets())
+
+            # Order-insensitive: kyouka ub == ub kyouka
+            p1 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("kyouka ub", intent_resolver=resolver).visible_leaf_ids}
+            p2 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("ub kyouka", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(p1, p2)
+            self.assertEqual(p1, {"m/cutin_103601.usm", "m/character_103631_000001.usm", "m/character_103661_000002.usm"})
+
+            # Order-insensitive: s.kyouka cg == cg s.kyouka (Candidate Bond CGs only, no 5xxxxxxxx event CG)
+            c1 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("s.kyouka cg", intent_resolver=resolver).visible_leaf_ids}
+            c2 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("cg s.kyouka", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(c1, c2)
+            self.assertEqual(c1, {"a/storydata_still_122700101.unity3d", "a/storydata_spine_still_122700101.unity3d"})
+
+            # 6* kyouka spine == spine 6* kyouka (only 61, NOT 31)
+            s1 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("6* kyouka spine", intent_resolver=resolver).visible_leaf_ids}
+            s2 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("spine 6* kyouka", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(s1, s2)
+            self.assertEqual(s1, {"a/spine_sdnormal_103661.unity3d", "a/spine_sdnormal_109761.unity3d"})
+
+            # 6* hw.kyouka spine extracts rarity BEFORE AliasCatalog (Tempering Lock 4)
+            hw6 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("6* hw.kyouka spine", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(hw6, {"a/spine_sdnormal_109761.unity3d"})
+
+            # 6* kyouka ub keeps cutin_103601 AND character_103661 (excludes character_103631)
+            ub6 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("6* kyouka ub", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(ub6, {"m/cutin_103601.usm", "m/character_103661_000002.usm"})
+
+            # 6* kyouka voice excludes vo_cmn_1036 (4d) and vo_adv_1036001
+            v6 = {tree.get_node(l).target.raw_path for l in tree.filter_tree("6* kyouka voice", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(v6, {"v/vo_cmn_103661.awb", "v/vo_btl_103661.acb"})
+
+            # kyouka voice (non-6*) includes 4-digit vo_cmn_1036.acb, 61, and vo_adv_1036001
+            v_all = {tree.get_node(l).target.raw_path for l in tree.filter_tree("kyouka voice", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(v_all, {"v/vo_cmn_1036.acb", "v/vo_cmn_103661.awb", "v/vo_btl_103661.acb", "v/t/vo_adv_1036001.acb"})
+
+            # kyouka story includes req_id=103601 (1036001), req_id=0 group fallback (1036012), vo_adv_1036001
+            # and strictly EXCLUDES storydata_still_, storydata_movie_, and 5001001
+            st_res = tree.filter_tree("kyouka story", intent_resolver=resolver)
+            st_paths = {tree.get_node(l).target.raw_path for l in st_res.visible_leaf_ids}
+            self.assertEqual(st_paths, {"a/storydata_1036001.unity3d", "a/storydata_1036012.unity3d", "v/t/vo_adv_1036001.acb"})
+            self.assertIn("Candidate", st_res.alias_banner_text)
+
+            # kyouka cg excludes 500100401 event guest CG!
+            cg_paths = {tree.get_node(l).target.raw_path for l in tree.filter_tree("kyouka cg", intent_resolver=resolver).visible_leaf_ids}
+            self.assertNotIn("a/storydata_still_500100401.unity3d", cg_paths)
+            self.assertIn("a/storydata_still_103600701.unity3d", cg_paths)
+
+            # unit_icon excludes icon_equipment_ and icon_skill_
+            ui_paths = {tree.get_node(l).target.raw_path for l in tree.filter_tree("kyouka unit", intent_resolver=resolver).visible_leaf_ids}
+            self.assertEqual(ui_paths, {"a/unit_icon_unit_103611.unity3d", "a/unit_icon_unit_103661.unity3d", "a/icon_unit_plate_103661.unity3d"})
+
+            # Chip-only Bond Story restricts strictly to 1xxxxxx (excludes 5001001 and stills)
+            bs_only = {tree.get_node(l).target.raw_path for l in tree.filter_tree("", intent_resolver=resolver, facet_filter="bond_story").visible_leaf_ids}
+            self.assertEqual(bs_only, {"a/storydata_1036001.unity3d", "a/storydata_1036012.unity3d", "v/t/vo_adv_1036001.acb"})
+

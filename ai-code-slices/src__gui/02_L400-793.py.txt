@@ -1,0 +1,394 @@
+def _load_cached_manifest_snapshot(
+    truth_version: int,
+    output_dir: Path,
+    *,
+    on_log: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> list[ManifestTarget] | None:
+    """Load a complete older manifest snapshot only from already-cached manifest files."""
+    version_dir = output_dir / "manifests" / str(int(truth_version))
+    required = (
+        version_dir / "manifest_assetmanifest",
+        version_dir / "soundmanifest",
+        version_dir / "movie2manifest",
+    )
+    if not all(path.is_file() for path in required):
+        return None
+
+    settings = RuntimeSettings(output_dir=str(output_dir), version=int(truth_version))
+    downloader = RobustDownloader(settings, cancel_event=cancel_event, on_log=on_log)
+    try:
+        asset_root = AssetManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        asset_root.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        asset_manifests = asset_root.files
+        if not asset_manifests or any(not item.path.is_file() for item in asset_manifests):
+            return None
+        for item in asset_manifests:
+            item.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+
+        sound_manifest = SoundManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        movie_manifest = MovieManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        sound_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        movie_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        if not sound_manifest.path.is_file() or not movie_manifest.path.is_file():
+            return None
+        manifests = [*asset_manifests, sound_manifest, movie_manifest]
+        return build_manifest_targets(manifests)
+    except Exception as exc:
+        if on_log is not None:
+            on_log(
+                "warn",
+                f"Could not use cached TruthVersion {truth_version} as a complete Delta baseline: "
+                f"{type(exc).__name__}: {exc}",
+            )
+        return None
+    finally:
+        downloader.close()
+
+
+COLORS = {
+    "bg": "#F6F3FB",
+    "surface": "#FFFFFF",
+    "surface_alt": "#EEE9F7",
+    "input_bg": "#FCFAFF",
+    "border": "#D8CDE9",
+    "text": "#29243A",
+    "muted": "#766D89",
+    "accent": "#9474C8",
+    "accent_hover": "#805FB8",
+    "accent_soft": "#E5DDF4",
+    "blue": "#BFD7F2",
+    "navy": "#39334F",
+    "gold": "#D7B45D",
+    "success": "#2E6A4D",
+    "warn": "#805812",
+    "danger": "#B84F67",
+    "danger_hover": "#A33F58",
+    "skip": "#8B839A",
+}
+
+
+DANGER_TOOLTIP_COLORS = ("#FFF5F5", "#991B1B", "#DC2626")
+
+
+def is_danger_tooltip(content: str, *, danger: bool = False) -> bool:
+    return danger or content.lstrip().startswith("⚠")
+
+
+class HoverTooltip:
+    """Small delayed tooltip helper used for dense tables and preset descriptions."""
+
+    _active_tooltips: "weakref.WeakSet[HoverTooltip]" = weakref.WeakSet()
+
+    @classmethod
+    def hide_all(cls) -> None:
+        """Hide any currently visible or pending HoverTooltip popups."""
+        for tip in list(cls._active_tooltips):
+            try:
+                tip._hide()
+            except Exception:
+                pass
+
+    def __init__(
+        self,
+        widget: tk.Widget,
+        text_provider: Callable[[Any], str],
+        *,
+        delay_ms: int = 90,
+        danger: bool = False,
+    ) -> None:
+        self.danger = danger
+        self.widget = widget
+        self.text_provider = text_provider
+        setattr(widget, "_kyouka_tooltip_attached", True)
+        setattr(widget, "_kyouka_tooltip_instance", self)
+        self.delay_ms = max(40, int(delay_ms))
+        self._after_id: str | None = None
+        self._pending_text = ""
+        self._window: tk.Toplevel | None = None
+        self._visible_text = ""
+        widget.bind("<Motion>", self._on_motion, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _on_motion(self, event: Any) -> None:
+        try:
+            content = str(self.text_provider(event) or "").strip()
+        except Exception:
+            content = ""
+        if not content:
+            self._hide()
+            return
+        if content == self._visible_text and self._window is not None:
+            return
+        if content == self._pending_text and self._after_id is not None:
+            return
+        self._hide()
+        self._pending_text = content
+        HoverTooltip._active_tooltips.add(self)
+        try:
+            self._after_id = self.widget.after(
+                self.delay_ms, lambda value=content: self._show(value)
+            )
+        except tk.TclError:
+            self._after_id = None
+            HoverTooltip._active_tooltips.discard(self)
+
+    def _show(self, content: str) -> None:
+        self._after_id = None
+        if not content or content != self._pending_text:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+            top = self.widget.winfo_toplevel()
+            try:
+                top_width = max(1, int(top.winfo_width()))
+                top_height = max(1, int(top.winfo_height()))
+            except (tk.TclError, AttributeError, TypeError, ValueError):
+                top_width = int(self.widget.winfo_screenwidth())
+                top_height = int(self.widget.winfo_screenheight())
+            wraplength = max(180, min(440, top_width - 24))
+
+            popup = tk.Toplevel(self.widget)
+            popup.wm_overrideredirect(True)
+            popup.attributes("-topmost", True)
+            danger = is_danger_tooltip(content, danger=self.danger)
+            bg, fg, border = (DANGER_TOOLTIP_COLORS if danger else
+                              (COLORS["surface"], COLORS["text"], COLORS["border"]))
+            if danger:
+                content = "⚠️ " + content.lstrip(" ⚠️\n\t")
+            popup.configure(bg=border)
+            label = tk.Label(
+                popup,
+                text=content,
+                justify="left",
+                anchor="w",
+                wraplength=wraplength,
+                bg=bg,
+                fg=fg,
+                padx=10,
+                pady=8,
+                relief="flat",
+                bd=0,
+                font=("Segoe UI", 9),
+            )
+            label.grid(row=0, column=0, padx=1, pady=1)
+            popup.update_idletasks()
+
+            # Keep the popup inside its containing app/dialog window. Flip
+            # left/up when the pointer is near an edge, then clamp as a fallback.
+            window_left = int(top.winfo_rootx())
+            window_top = int(top.winfo_rooty())
+            window_right = window_left + top_width
+            window_bottom = window_top + top_height
+            popup_width = int(popup.winfo_width())
+            popup_height = int(popup.winfo_height())
+            pointer_x = int(self.widget.winfo_pointerx())
+            pointer_y = int(self.widget.winfo_pointery())
+
+            min_x = window_left + 8
+            max_x = window_right - popup_width - 8
+            min_y = window_top + 8
+            max_y = window_bottom - popup_height - 8
+            try:
+                screen_left = int(top.winfo_vrootx())
+                screen_top = int(top.winfo_vrooty())
+                screen_right = screen_left + int(top.winfo_vrootwidth())
+                screen_bottom = screen_top + int(top.winfo_vrootheight())
+                min_x = max(min_x, screen_left + 8)
+                max_x = min(max_x, screen_right - popup_width - 8)
+                min_y = max(min_y, screen_top + 8)
+                max_y = min(max_y, screen_bottom - popup_height - 8)
+            except (tk.TclError, AttributeError, TypeError, ValueError):
+                pass
+            if max_x < min_x:
+                max_x = min_x
+            if max_y < min_y:
+                max_y = min_y
+
+            x = pointer_x + 14
+            if x > max_x:
+                x = pointer_x - popup_width - 14
+            y = pointer_y + 18
+            if y > max_y:
+                y = pointer_y - popup_height - 18
+            x = min(max(x, min_x), max_x)
+            y = min(max(y, min_y), max_y)
+            popup.geometry(f"+{x}+{y}")
+            self._window = popup
+            self._visible_text = self._pending_text
+            HoverTooltip._active_tooltips.add(self)
+        except tk.TclError:
+            self._window = None
+            self._visible_text = ""
+
+    def _hide(self, _event: Any = None) -> None:
+        HoverTooltip._active_tooltips.discard(self)
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self._pending_text = ""
+        self._visible_text = ""
+        if self._window is not None:
+            try:
+                self._window.destroy()
+            except tk.TclError:
+                pass
+            self._window = None
+
+
+def _preview_display_rows(
+    preview: DataminePreview,
+) -> list[tuple[str, str, str, str]]:
+    """Expose every resolved preview target; never sample or truncate the target list."""
+    rows: list[tuple[str, str, str, str]] = []
+    groups = (
+        ("AssetBundle (.unity3d)", preview.bundles),
+        ("Master Data (CDB/.sig)", getattr(preview, "cdb_files", [])),
+        ("Audio (.awb)", preview.sounds),
+        ("Video (.usm)", preview.movies),
+    )
+    for kind, items in groups:
+        for item in items:
+            try:
+                target_path = str(item.path)
+            except (AttributeError, OSError, TypeError, ValueError) as exc:
+                target_path = f"[path unavailable: {exc}]"
+            try:
+                size = max(0, int(getattr(item, "size", 0) or 0))
+            except (TypeError, ValueError):
+                size = 0
+            rows.append(
+                (
+                    kind,
+                    str(getattr(item, "name", "")),
+                    target_path,
+                    _format_bytes(size),
+                )
+            )
+    return rows
+
+
+def _open_folder_in_os(folder: Path) -> None:
+    target = folder.resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
+def _open_file_in_os(path: Path) -> None:
+    target = path.resolve()
+    if sys.platform == "win32":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
+def _preset_tree_tag(preset: Mapping[str, Any]) -> str:
+    """Return the Treeview visual tag distinguishing Special vs Common presets."""
+    profile = resolve_preset_capability(preset)
+    if profile.kind == PresetCapabilityKind.DELTA:
+        return "special_delta"
+    if profile.kind == PresetCapabilityKind.CDB:
+        return "special_cdb"
+    if str(preset.get("preset_type", "") or "").casefold() == "custom":
+        return "saved_recipe"
+    return "common_preset"
+
+
+def _delta_baseline_summary(output_dir: Path) -> str:
+    """Describe available Delta state or cached manifest baseline without mutating state."""
+    state_path = output_dir / ".kyouka_delta_state.json"
+    if state_path.is_file():
+        return f"Baseline status: saved Delta state found ({state_path.name})."
+    cached = discover_cached_manifest_versions(output_dir, 0)
+    if cached:
+        return (
+            f"Baseline status: no Delta state yet; {len(cached)} cached manifest snapshot(s) "
+            f"available (latest {cached[0]})."
+        )
+    return "Baseline status: no prior snapshot yet — first run establishes a baseline."
+
+
+DELTA_REVIEW_PAGE_SIZE = 250
+
+
+def _delta_review_page_indices(
+    targets: list[Any],
+    query: str = "",
+    page: int = 0,
+    page_size: int = DELTA_REVIEW_PAGE_SIZE,
+) -> tuple[list[int], int, int, int]:
+    """Return bounded visible row indices while retaining complete target selection."""
+    size = max(1, min(int(page_size), 1000))
+    needle = str(query or "").strip().casefold()
+    matches: list[int] = []
+    for index, target in enumerate(targets):
+        if needle:
+            searchable = " ".join(
+                str(value)
+                for value in (
+                    getattr(target, "asset_name", "") or getattr(target, "name", ""),
+                    getattr(target, "manifest_name", ""),
+                    getattr(target, "kind", ""),
+                    getattr(target, "cdn_path", "") or getattr(target, "raw_path", ""),
+                    getattr(target, "reason", ""),
+                    *getattr(target, "tags", ()),
+                    *getattr(target, "evidence", ()),
+                )
+            ).casefold()
+            if needle not in searchable:
+                continue
+        matches.append(index)
+
+    match_count = len(matches)
+    page_count = (match_count + size - 1) // size
+    if not match_count:
+        return [], 0, 0, 0
+    current_page = max(0, min(int(page), page_count - 1))
+    start = current_page * size
+    return matches[start:start + size], current_page, page_count, match_count
+
+
+@dataclass
+class _StartupProbe:
+    generation: int
+    host: version_finder.PricoHost
+    sequence: int
+    cancel: threading.Event = field(default_factory=threading.Event)
+    result: version_finder._VersionResult | None = None
+    error: str = ""
+
+    def run(self, control: queue.SimpleQueue) -> None:
+        # No Tk widgets or references to the application on this daemon.
+        try:
+            with version_finder._automatic_probe_context():
+                self.result = version_finder._discover_version(
+                    self.host, automatic=True, sequence=self.sequence, cancel_event=self.cancel
+                )
+        except version_finder.VersionDetectionCancelled:
+            pass
+        except Exception as exc:
+            self.error = f"{type(exc).__name__}: {exc}"[:300]
+        finally:
+            version_finder._AUTOMATIC_SLOT.release()
+            control.put(("startup_probe", self))
+
+

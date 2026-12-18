@@ -1,0 +1,471 @@
+    def _insert_tv_row(
+        self,
+        tv: Any,
+        parent_iid: str,
+        iid: str,
+        *,
+        text: str,
+        image: Any,
+        values: tuple[str, ...],
+        open_node: bool = False,
+    ) -> None:
+        try:
+            tv.insert(
+                parent_iid,
+                "end",
+                iid=iid,
+                text=text,
+                image=image,
+                values=values,
+                open=open_node,
+            )
+        except TypeError:
+            tv.insert(
+                parent_iid,
+                "end",
+                iid=iid,
+                text=text,
+                values=values,
+                open=open_node,
+            )
+
+    def _highlight_left_folder(self, fid: str) -> None:
+        """Select and focus ``fid`` in the Left pane while guarding async Tk echoes.
+
+        Tk queues ``<<TreeviewSelect>>`` asynchronously and may deliver multiple
+        queued notifications for sequential ``selection_set()`` calls; tracking
+        pending targets in ``_programmatic_left_iids`` suppresses stale echoes.
+        """
+        if self.folder_tree is None or fid not in self._materialized_folder_iids:
+            return
+        self._suppress_folder_select_echo = True
+        try:
+            sel_get = getattr(self.folder_tree, "selection", None)
+            current_sel = tuple(sel_get()) if callable(sel_get) else ()
+            if current_sel != (fid,):
+                self._programmatic_left_iids.add(fid)
+                sel_fn = getattr(self.folder_tree, "selection_set", None)
+                if callable(sel_fn):
+                    sel_fn(fid)
+            focus_fn = getattr(self.folder_tree, "focus", None)
+            if callable(focus_fn):
+                focus_fn(fid)
+            see_fn = getattr(self.folder_tree, "see", None)
+            if callable(see_fn):
+                see_fn(fid)
+        except (tk.TclError, AttributeError):
+            pass
+        finally:
+            self._suppress_folder_select_echo = False
+
+    def _should_show_folder_column(self, eff_folder: str, mode: ScopeMode) -> bool:
+        if mode == "global":
+            return True
+        if self.model is None:
+            return False
+        return bool(self.model.folder_children(eff_folder))
+
+    def _configure_right_displaycolumns(self, show_folder: bool) -> None:
+        if self.tree is None:
+            return
+        cols = (
+            ("size", "type", "manifest", "folder")
+            if show_folder
+            else ("size", "type", "manifest")
+        )
+        try:
+            self.tree.configure(displaycolumns=cols)
+        except (tk.TclError, AttributeError, TypeError):
+            pass
+
+    def _update_sort_headings(self) -> None:
+        if self.tree is None:
+            return
+        heading_fn = getattr(self.tree, "heading", None)
+        if not callable(heading_fn):
+            return
+        arrow = " v" if self.sort_desc else " ^"
+        active_col = "#0" if self.sort_key in ("path", "name") else self.sort_key
+        for col_id, base_text in _RIGHT_BASE_HEADINGS.items():
+            title = f"{base_text}{arrow}" if col_id == active_col else base_text
+            try:
+                heading_fn(col_id, text=title)
+            except (tk.TclError, AttributeError, TypeError):
+                continue
+
+    def _item_row_payload(self, leaf_id: str, folder_id: str, target: Any) -> tuple[str, Any, tuple[str, ...]]:
+        assert self.model is not None
+        show_raw = self._show_raw_path()
+        state = self.model.get_check_state(leaf_id)
+        name_text = target.raw_path if show_raw else target.asset_name
+        label = f"{CHECK_MARKERS[state]} {name_text}"
+        ikey = icon_key_for_target(target)
+        img = self._icon_for(ikey)
+        values = (
+            format_bytes(target.size),
+            _TYPE_DISPLAY_LABELS.get(ikey, "File"),
+            target.manifest_name,
+            self.model.qualified_folder_label(folder_id, show_raw_path=show_raw),
+        )
+        return (label, img, values)
+
+    def _render_item_page(self, *, scroll_top: bool = True) -> None:
+        self._materialized_iids.clear()
+        self._clear_treeview(self.tree)
+        if self.model is None:
+            self.current_page = None
+            self._set_var(self.right_header_var, "")
+            self._update_pager_ui()
+            return
+
+        eff_folder, vis_leaves, mode = self.resolve_item_scope()
+        show_folder_col = self._should_show_folder_column(eff_folder, mode)
+        self._configure_right_displaycolumns(show_folder_col)
+
+        page = self.model.get_item_page(
+            eff_folder,
+            offset=self.page_offset,
+            limit=self.page_size,
+            visible_leaf_ids=vis_leaves,
+            sort_key=self.sort_key,
+            sort_desc=self.sort_desc,
+            show_raw_path=self._show_raw_path(),
+        )
+        self.page_offset = page.offset
+        self.current_page = page
+
+        if self.tree is not None:
+            for row in page.rows:
+                label, img, values = self._item_row_payload(
+                    row.leaf_id, row.folder_id, row.target
+                )
+                self._insert_tv_row(
+                    self.tree,
+                    "",
+                    row.leaf_id,
+                    text=label,
+                    image=img,
+                    values=values,
+                    open_node=False,
+                )
+                self._materialized_iids.add(row.leaf_id)
+            if scroll_top:
+                yview_fn = getattr(self.tree, "yview_moveto", None)
+                if callable(yview_fn):
+                    try:
+                        yview_fn(0.0)
+                    except (tk.TclError, AttributeError):
+                        pass
+
+        self._update_right_header(eff_folder, mode, page.total)
+        self._update_sort_headings()
+        self._update_pager_ui()
+
+    def _update_right_header(self, eff_folder: str, mode: ScopeMode, total: int) -> None:
+        if self.model is None:
+            self._set_var(self.right_header_var, "")
+            return
+        node = self.model.get_node(eff_folder)
+        show_raw = self._show_raw_path()
+        folder_lbl = (
+            (node.raw_label if show_raw else node.friendly_label)
+            if node is not None
+            else "CDN"
+        )
+        query = self.filter_result.query if self.filter_result is not None else ""
+        facet_lbl = (
+            FACET_SPECS[self.active_facet].label
+            if self.active_facet != "all"
+            else ""
+        )
+        if query and facet_lbl:
+            scope_desc = f"'{query}' · {facet_lbl}"
+        elif query:
+            scope_desc = f"'{query}'"
+        elif facet_lbl:
+            scope_desc = facet_lbl
+        else:
+            scope_desc = ""
+
+        if mode == "global":
+            if scope_desc:
+                text = f"CDN Search ({total:,}): {scope_desc}"
+            else:
+                text = f"CDN Search ({total:,})"
+        elif mode == "narrowed":
+            if scope_desc:
+                text = f"Matches ({total:,}): {folder_lbl} · {scope_desc}"
+            else:
+                text = f"Matches ({total:,}): {folder_lbl}"
+        else:
+            text = f"{folder_lbl} ({total:,})"
+        self._set_var(self.right_header_var, text)
+
+    def _update_pager_ui(self) -> None:
+        page = self.current_page
+        if page is None or page.total <= self.page_size:
+            if page is not None and page.total > 0:
+                self._set_var(
+                    self.page_status_var,
+                    f"Page 1 / 1 ({page.start_display:,}-{page.end_display:,} of {page.total:,})",
+                )
+            else:
+                self._set_var(self.page_status_var, "Page 1 / 1 (0 of 0)")
+            for btn in (
+                self.btn_first_page,
+                self.btn_prev_page,
+                self.btn_next_page,
+                self.btn_last_page,
+            ):
+                self._set_widget_state(btn, "disabled")
+            if self.pager_frame is not None:
+                try:
+                    self.pager_frame.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            return
+
+        if self.pager_frame is not None:
+            try:
+                self.pager_frame.grid()
+            except (tk.TclError, AttributeError):
+                pass
+        self._set_var(
+            self.page_status_var,
+            f"Page {page.page_index + 1:,} / {page.page_count:,} "
+            f"({page.start_display:,}-{page.end_display:,} of {page.total:,})",
+        )
+        prev_state = "normal" if page.has_prev else "disabled"
+        next_state = "normal" if page.has_next else "disabled"
+        self._set_widget_state(self.btn_first_page, prev_state)
+        self._set_widget_state(self.btn_prev_page, prev_state)
+        self._set_widget_state(self.btn_next_page, next_state)
+        self._set_widget_state(self.btn_last_page, next_state)
+
+    # ------------------------------------------------------------------
+    # Breadcrumb & Back / Up navigation state machine
+    # ------------------------------------------------------------------
+    def breadcrumb_segments(self) -> tuple[tuple[str, str], ...]:
+        """Return ordered ``(folder_id, display_label)`` segments for the active address bar."""
+        if self.model is None:
+            return ()
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        path = self.model.folder_path(eff_folder)
+        show_raw = self._show_raw_path()
+        result: list[tuple[str, str]] = []
+        for fid in path[:BREADCRUMB_SLOT_COUNT]:
+            node = self.model.get_node(fid)
+            if node is None:
+                continue
+            label = node.raw_label if show_raw else node.friendly_label
+            result.append((fid, label))
+        return tuple(result)
+
+    def _update_address_bar(self) -> None:
+        if self.model is None:
+            self._set_widget_state(self.btn_back, "disabled")
+            self._set_widget_state(self.btn_up, "disabled")
+            self._set_var(self.breadcrumb_var, "")
+            for idx in range(BREADCRUMB_SLOT_COUNT):
+                self._breadcrumb_slot_targets[idx] = None
+                self._breadcrumb_slot_labels[idx] = ""
+            for btn in self.breadcrumb_buttons:
+                try:
+                    btn.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            for sep in self.breadcrumb_separators:
+                try:
+                    sep.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.breadcrumb_search_label is not None:
+                try:
+                    self.breadcrumb_search_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            return
+
+        eff_folder, _vis, mode = self.resolve_item_scope()
+        active_stack = self._active_back_stack()
+        has_valid_back = any(
+            self._is_valid_back_candidate(fid, eff_folder) for fid in active_stack
+        )
+        can_go_up = self.model.folder_parent(eff_folder) is not None
+        self._set_widget_state(self.btn_back, "normal" if has_valid_back else "disabled")
+        self._set_widget_state(self.btn_up, "normal" if can_go_up else "disabled")
+
+        segments = self.breadcrumb_segments()
+        labels = [lbl for _fid, lbl in segments]
+        show_search_tail = mode in ("global", "narrowed")
+        text_parts = [*labels, "Search Results"] if show_search_tail else labels
+        self._set_var(self.breadcrumb_var, " > ".join(text_parts))
+
+        seg_count = len(segments)
+        for idx in range(BREADCRUMB_SLOT_COUNT):
+            if idx < seg_count:
+                fid, lbl = segments[idx]
+                self._breadcrumb_slot_targets[idx] = fid
+                self._breadcrumb_slot_labels[idx] = lbl
+                if idx < len(self.breadcrumb_buttons):
+                    btn = self.breadcrumb_buttons[idx]
+                    short_lbl = truncate_breadcrumb_label(lbl, BREADCRUMB_MAX_LABEL_CHARS)
+                    try:
+                        btn.configure(text=short_lbl, state="normal")
+                        btn.grid()
+                    except (tk.TclError, AttributeError):
+                        pass
+                if idx < seg_count - 1 and idx < len(self.breadcrumb_separators) - 1:
+                    try:
+                        self.breadcrumb_separators[idx].grid()
+                    except (tk.TclError, AttributeError):
+                        pass
+                elif idx < len(self.breadcrumb_separators) - 1:
+                    try:
+                        self.breadcrumb_separators[idx].grid_remove()
+                    except (tk.TclError, AttributeError):
+                        pass
+            else:
+                self._breadcrumb_slot_targets[idx] = None
+                self._breadcrumb_slot_labels[idx] = ""
+                if idx < len(self.breadcrumb_buttons):
+                    try:
+                        self.breadcrumb_buttons[idx].grid_remove()
+                    except (tk.TclError, AttributeError):
+                        pass
+                if idx < len(self.breadcrumb_separators) - 1:
+                    try:
+                        self.breadcrumb_separators[idx].grid_remove()
+                    except (tk.TclError, AttributeError):
+                        pass
+
+        # Last separator (slot 3) precedes the fixed "Search Results" tail label.
+        tail_sep = (
+            self.breadcrumb_separators[BREADCRUMB_SLOT_COUNT - 1]
+            if len(self.breadcrumb_separators) >= BREADCRUMB_SLOT_COUNT
+            else None
+        )
+        if show_search_tail and seg_count > 0:
+            if tail_sep is not None:
+                try:
+                    tail_sep.grid()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.breadcrumb_search_label is not None:
+                try:
+                    self.breadcrumb_search_label.grid()
+                except (tk.TclError, AttributeError):
+                    pass
+        else:
+            if tail_sep is not None:
+                try:
+                    tail_sep.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+            if self.breadcrumb_search_label is not None:
+                try:
+                    self.breadcrumb_search_label.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+
+    def _on_breadcrumb_slot_click(self, slot_idx: int) -> bool:
+        if 0 <= slot_idx < len(self._breadcrumb_slot_targets):
+            target_fid = self._breadcrumb_slot_targets[slot_idx]
+            if target_fid:
+                return self.navigate_to(target_fid, push_history=True)
+        return False
+
+    def _breadcrumb_slot_tooltip(self, slot_idx: int) -> str:
+        if 0 <= slot_idx < len(self._breadcrumb_slot_labels):
+            lbl = self._breadcrumb_slot_labels[slot_idx]
+            fid = self._breadcrumb_slot_targets[slot_idx]
+            if lbl and fid:
+                if self._is_filtered() and fid == ROOT_ALL_ID:
+                    return f"Widen active search results back to '{lbl}' (all CDN roots)."
+                return f"Jump directly to folder '{lbl}' without changing selection."
+        return "Navigate to this folder segment in the CDN Explorer address bar."
+
+    def navigate_to(self, folder_id: str, *, push_history: bool = True) -> bool:
+        """Navigate to a valid folder node in the active scope without altering selection."""
+        if not self._is_navigable_in_scope(folder_id):
+            return False
+
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        if self._is_filtered():
+            if folder_id == eff_folder == self._search_scope_folder_id:
+                return False
+            if push_history and eff_folder != folder_id:
+                if not self._filter_back_stack or self._filter_back_stack[-1] != eff_folder:
+                    self._filter_back_stack.append(eff_folder)
+            self.current_folder_id = folder_id
+            self._search_scope_folder_id = folder_id
+            self._navigated_during_filter = True
+            self.page_offset = 0
+        else:
+            if folder_id == self.current_folder_id:
+                return False
+            if push_history:
+                if not self.back_stack or self.back_stack[-1] != self.current_folder_id:
+                    self.back_stack.append(self.current_folder_id)
+            self.current_folder_id = folder_id
+            self.page_offset = 0
+
+        next_eff, _next_vis, _next_mode = self.resolve_item_scope()
+        highlight_target = (
+            next_eff if next_eff in self._materialized_folder_iids else ROOT_ALL_ID
+        )
+        self._highlight_left_folder(highlight_target)
+        self._render_item_page(scroll_top=True)
+        self._update_address_bar()
+        return True
+
+    def go_up(self) -> bool:
+        """Navigate up one folder level toward the virtual ``CDN`` root."""
+        if self.model is None:
+            return False
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        parent_id = self.model.folder_parent(eff_folder)
+        if parent_id is None:
+            return False
+        return self.navigate_to(parent_id, push_history=True)
+
+    def go_back(self) -> bool:
+        """Navigate back through the active bounded history stack without dead pops."""
+        if self.model is None:
+            return False
+        eff_folder, _vis, _mode = self.resolve_item_scope()
+        stack = self._active_back_stack()
+        if not any(self._is_valid_back_candidate(fid, eff_folder) for fid in stack):
+            self._update_address_bar()
+            return False
+        while stack:
+            prev_fid = stack.pop()
+            if not self._is_valid_back_candidate(prev_fid, eff_folder):
+                continue
+            return self.navigate_to(prev_fid, push_history=False)
+        self._update_address_bar()
+        return False
+
+    # ------------------------------------------------------------------
+    # Pagination & sorting controls
+    # ------------------------------------------------------------------
+    def go_to_page(self, page_index: int) -> bool:
+        if self.model is None or self.current_page is None:
+            return False
+        max_idx = max(0, self.current_page.page_count - 1)
+        clamped_idx = max(0, min(int(page_index), max_idx))
+        new_offset = clamped_idx * self.page_size
+        if new_offset == self.page_offset:
+            return False
+        self.page_offset = new_offset
+        self._render_item_page(scroll_top=True)
+        return True
+
+    def go_first_page(self) -> bool:
+        return self.go_to_page(0)
+
+    def go_prev_page(self) -> bool:
+        if self.current_page is None:
+            return False
+        return self.go_to_page(self.current_page.page_index - 1)
+

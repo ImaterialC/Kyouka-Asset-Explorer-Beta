@@ -1,0 +1,413 @@
+    def test_story_metadata_uses_story_id(self) -> None:
+        result = SimpleNamespace(table_name='story_detail', values={'story_id': 9080155})
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.query, '9080155')
+        self.assertEqual(plan.typed_queries[0].manifest_names, ('storydata2_assetmanifest',))
+
+    def test_movie_row_emits_scoped_subtitle_supporting_video_and_story_queries(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="movie",
+                values={"movie_id": 210800901, "story_id": 2108009},
+            )
+        )
+        self.assertEqual(
+            plan.search_queries,
+            ("storydata_movie_210800901", "210800901", "storydata_2108009"),
+        )
+        by_role = {item.role: item for item in plan.typed_queries}
+        self.assertEqual(
+            set(by_role),
+            {"movie_subtitle_filename", "supporting_movie_filename", "story_id"},
+        )
+
+        subtitle = by_role["movie_subtitle_filename"]
+        self.assertEqual(subtitle.value, "storydata_movie_210800901")
+        self.assertEqual(subtitle.manifest_kinds, ("asset_bundle",))
+        self.assertEqual(subtitle.manifest_names, ("storydata2_assetmanifest",))
+        self.assertIn("Elements.SubtitleData", subtitle.evidence)
+
+        video = by_role["supporting_movie_filename"]
+        self.assertEqual(video.value, "210800901")
+        self.assertEqual(video.manifest_kinds, ("movie",))
+        self.assertEqual(video.manifest_names, ("movie2manifest",))
+        self.assertIn("not text or subtitle source", video.evidence)
+
+        story = by_role["story_id"]
+        self.assertEqual(story.value, "storydata_2108009")
+        self.assertEqual(story.manifest_kinds, ("asset_bundle",))
+        self.assertEqual(story.manifest_names, ("storydata2_assetmanifest",))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            story_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "storydata_movie_210800901.unity3d",
+                        3005,
+                        root / "a/storydata/assetbundle/storydata_movie_210800901.unity3d",
+                        "subtitle-pool",
+                        raw_path="a/storydata_movie_210800901.unity3d",
+                    ),
+                    AssetBundle(
+                        "storydata_2108009.unity3d",
+                        4096,
+                        root / "a/storydata/assetbundle/storydata_2108009.unity3d",
+                        "story-pool",
+                        raw_path="a/storydata_2108009.unity3d",
+                    ),
+                ],
+                root,
+            )
+            story_manifest.name = "storydata2_assetmanifest"
+            unrelated_bundle_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "storydata_movie_210800901.unity3d",
+                        3005,
+                        root / "a/unit/assetbundle/storydata_movie_210800901.unity3d",
+                        "unrelated-subtitle-pool",
+                        raw_path="a/unit/storydata_movie_210800901.unity3d",
+                    ),
+                    AssetBundle(
+                        "storydata_2108009.unity3d",
+                        4096,
+                        root / "a/unit/assetbundle/storydata_2108009.unity3d",
+                        "unrelated-story-pool",
+                        raw_path="a/unit/storydata_2108009.unity3d",
+                    ),
+                ],
+                root,
+            )
+            unrelated_bundle_manifest.name = "unit2_assetmanifest"
+            movie_manifest = MovieManifest(
+                [
+                    MovieFile(
+                        "movie_210800901.usm",
+                        8192,
+                        root / "m/movie/usm/movie_210800901.usm",
+                        "movie-pool",
+                        raw_path="m/movie_210800901.usm",
+                    )
+                ],
+                root,
+            )
+            unrelated_movie_manifest = MovieManifest(
+                [
+                    MovieFile(
+                        "movie_210800901.usm",
+                        8192,
+                        root / "m/other/usm/movie_210800901.usm",
+                        "other-movie-pool",
+                        raw_path="m/other_210800901.usm",
+                    )
+                ],
+                root,
+            )
+            unrelated_movie_manifest.name = "other_moviemanifest"
+            sound_manifest = SoundManifest(
+                [SoundFile("vo_210800901.awb", 1024, root / "v/vo_210800901.awb", "sound-pool")],
+                root,
+            )
+
+            miner = Dataminer.__new__(Dataminer)
+            with (
+                patch.object(
+                    Dataminer,
+                    "get_manifests",
+                    return_value=[
+                        unrelated_bundle_manifest,
+                        story_manifest,
+                        unrelated_movie_manifest,
+                        movie_manifest,
+                        sound_manifest,
+                    ],
+                ),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    plan.typed_queries,
+                    limit=20,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(
+                {(item.manifest_name, item.asset_name, item.match_roles) for item in matches},
+                {
+                    ("storydata2_assetmanifest", "storydata_movie_210800901.unity3d", ("movie_subtitle_filename",)),
+                    ("movie2manifest", "movie_210800901.usm", ("supporting_movie_filename",)),
+                    ("storydata2_assetmanifest", "storydata_2108009.unity3d", ("story_id",)),
+                },
+            )
+
+    def test_movie_row_without_positive_story_id_omits_story_query(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="movie",
+                values={"movie_id": 210800901, "story_id": 0},
+            )
+        )
+        self.assertEqual(
+            [(item.value, item.role, item.manifest_names) for item in plan.typed_queries],
+            [
+                ("storydata_movie_210800901", "movie_subtitle_filename", ("storydata2_assetmanifest",)),
+                ("210800901", "supporting_movie_filename", ("movie2manifest",)),
+            ],
+        )
+
+    def test_non_story_tables_with_explicit_story_columns_emit_scoped_storydata_candidates(self) -> None:
+        cases = (
+            ("event_top_adv", {"id": 1, "story_id": 5004408}, "storydata_5004408"),
+            (
+                "empress_sfc_special_adv",
+                {"id": 1, "princess_select_story_id": 9500017},
+                "storydata_9500017",
+            ),
+            ("tower_schedule", {"id": 25, "opening_story_id": 7025000}, "storydata_7025000"),
+            ("space_top_data", {"id": 3, "story_id": 4007003}, "storydata_4007003"),
+            ("still", {"story_id": 4007003}, "storydata_4007003"),
+        )
+        for table_name, values, expected_story_query in cases:
+            with self.subTest(table=table_name):
+                plan = build_metadata_search_plan(
+                    SimpleNamespace(table_name=table_name, values=values)
+                )
+                story_queries = [
+                    item for item in plan.typed_queries if item.role == "story_id"
+                ]
+                self.assertEqual(len(story_queries), 1)
+                self.assertEqual(story_queries[0].value, expected_story_query)
+                self.assertEqual(story_queries[0].manifest_kinds, ("asset_bundle",))
+                self.assertEqual(
+                    story_queries[0].manifest_names,
+                    ("storydata2_assetmanifest",),
+                )
+
+    def test_still_and_space_top_data_preserve_visual_queries_alongside_story_id(self) -> None:
+        still_plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="still",
+                values={"still_id": 400700301, "story_id": 4007003, "unit_id_1": 100111},
+            )
+        )
+        self.assertEqual(
+            [(item.value, item.role, item.manifest_names) for item in still_plan.typed_queries],
+            [
+                ("400700301", "still_id", ()),
+                ("100111", "still_unit_id", ()),
+                ("storydata_4007003", "story_id", ("storydata2_assetmanifest",)),
+            ],
+        )
+
+        still_image_only = build_metadata_search_plan(
+            SimpleNamespace(table_name="still", values={"still_id": 100101201, "story_id": 0})
+        )
+        self.assertEqual(
+            [(item.value, item.role) for item in still_image_only.typed_queries],
+            [("100101201", "still_id")],
+        )
+
+        space_plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="space_top_data",
+                values={"bg_id": 500400, "story_id": 4007003},
+            )
+        )
+        self.assertEqual(
+            [(item.value, item.role, item.manifest_names) for item in space_plan.typed_queries],
+            [
+                ("storydata_4007003", "story_id", ("storydata2_assetmanifest",)),
+                ("500400", "bg_id", ()),
+            ],
+        )
+
+    def test_batched_cdn_queries_load_manifests_once_and_merge_match_provenance(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = RuntimeSettings(output_dir=temp_dir)
+            shared = AssetBundle(
+                "unit_asset_100101_100111.unity3d",
+                2048,
+                Path(temp_dir) / "a/unit/assetbundle/unit_asset_100101_100111.unity3d",
+                "shared-hash",
+            )
+            manifest = Manifest([shared], Path(temp_dir))
+            queries = (
+                MetadataAssetQuery(
+                    "100101",
+                    "unit_id",
+                    ("asset_bundle",),
+                    "unit_data relation",
+                ),
+                MetadataAssetQuery(
+                    "100111",
+                    "prefab_id_battle",
+                    ("asset_bundle",),
+                    "prefab relation",
+                ),
+            )
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]) as get_manifests,
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    queries,
+                    settings=settings,
+                )
+
+            get_manifests.assert_called_once()
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].matched_queries, ("100101", "100111"))
+            self.assertEqual(matches[0].match_roles, ("unit_id", "prefab_id_battle"))
+            self.assertEqual(
+                matches[0].match_evidence,
+                ("unit_data relation", "prefab relation"),
+            )
+
+    def test_batched_cdn_lookup_reserves_results_for_specific_related_ids(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            assets = [
+                AssetBundle(
+                    f"unit_asset_100101_{index}.unity3d",
+                    2048,
+                    root / f"a/unit/assetbundle/unit_asset_100101_{index}.unity3d",
+                    f"unit-hash-{index}",
+                )
+                for index in range(55)
+            ]
+            assets.append(
+                AssetBundle(
+                    "unit_prefab_100111.unity3d",
+                    2048,
+                    root / "a/unit/assetbundle/unit_prefab_100111.unity3d",
+                    "prefab-hash",
+                )
+            )
+            manifest = Manifest(assets, root)
+            queries = (
+                MetadataAssetQuery(
+                    "100101",
+                    "unit_id",
+                    ("asset_bundle",),
+                    "Owning unit ID",
+                ),
+                MetadataAssetQuery(
+                    "100111",
+                    "prefab_id_battle",
+                    ("asset_bundle",),
+                    "Related battle prefab ID",
+                ),
+            )
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    queries,
+                    limit=50,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 26)
+            prefab_matches = [
+                item for item in matches
+                if item.asset_name == "unit_prefab_100111.unity3d"
+            ]
+            self.assertEqual(len(prefab_matches), 1)
+            self.assertEqual(prefab_matches[0].matched_queries, ("100111",))
+            self.assertEqual(prefab_matches[0].match_roles, ("prefab_id_battle",))
+
+    def test_dataminer_cdn_lookup_honors_manifest_scope_and_keeps_query_evidence(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = RuntimeSettings(output_dir=temp_dir)
+            manifests = [Manifest(), SoundManifest(), MovieManifest()]
+            with (
+                patch.object(Dataminer, "get_manifests", return_value=manifests),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_assets(
+                    "vo_cmn_100101",
+                    settings=settings,
+                    query_role="homescreen_voice_filename",
+                    query_evidence="Homescreen voice filename convention.",
+                    allowed_kinds=("sound",),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].kind, "sound")
+            self.assertEqual(matches[0].matched_queries, ("vo_cmn_100101",))
+            self.assertEqual(matches[0].match_roles, ("homescreen_voice_filename",))
+            self.assertEqual(
+                matches[0].match_evidence,
+                ("Homescreen voice filename convention.",),
+            )
+
+    def test_story_cdn_candidate_search_is_scoped_to_story_manifest(self) -> None:
+        miner = Dataminer.__new__(Dataminer)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            story_file = AssetBundle(
+                "storydata_9080155.unity3d",
+                2048,
+                root / "a/storydata/assetbundle/storydata_9080155.unity3d",
+                "story-pool-token",
+                raw_path="a/storydata_9080155.unity3d",
+            )
+            unrelated_file = AssetBundle(
+                "storydata_9080155.unity3d",
+                2048,
+                root / "a/unit/assetbundle/storydata_9080155.unity3d",
+                "unrelated-pool-token",
+                raw_path="a/unit/storydata_9080155.unity3d",
+            )
+            story_manifest = Manifest([story_file], root)
+            story_manifest.name = "storydata2_assetmanifest"
+            unrelated_manifest = Manifest([unrelated_file], root)
+            unrelated_manifest.name = "unit2_assetmanifest"
+            plan = build_metadata_search_plan(
+                SimpleNamespace(table_name="story_detail", values={"story_id": 9080155})
+            )
+            story_query = next(query for query in plan.typed_queries if query.role == "story_id")
+
+            with (
+                patch.object(
+                    Dataminer,
+                    "get_manifests",
+                    return_value=[unrelated_manifest, story_manifest],
+                ),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    (story_query,),
+                    limit=10,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(matches[0].asset_name, "storydata_9080155.unity3d")
+            self.assertEqual(matches[0].manifest_name, "storydata2_assetmanifest")
+            self.assertEqual(matches[0].raw_path, "a/storydata_9080155.unity3d")
+            self.assertEqual(matches[0].match_roles, ("story_id",))
+
+    def test_manifest_search_returns_candidate_types_and_sizes(self) -> None:
+        matches = iter_manifest_asset_matches(
+            [Manifest(), SoundManifest(), MovieManifest()], '100101', limit=10
+        )
+        self.assertEqual(
+            [(m.manifest_name, m.asset_name, m.kind, m.size) for m in matches],
+            [
+                ('unit2_assetmanifest', 'unit_chara_serif_100101.unity3d', 'asset_bundle', 2048),
+                ('soundmanifest', 'vo_cmn_100101.awb', 'sound', 4096),
+                ('movie2manifest', 'movie_100101.usm', 'movie', 8192),
+            ],
+        )
+        self.assertTrue(all(match.path for match in matches))
+

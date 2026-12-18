@@ -1,0 +1,433 @@
+@dataclass(frozen=True)
+class ExplorerTarget:
+    """Immutable manifest entry identity preserved across Explorer display and handoff."""
+
+    target_id: str
+    root_key: RootKey
+    kind: TargetKind
+    manifest_name: str
+    asset_name: str
+    raw_path: str
+    local_rel_path: str
+    size: int
+    content_md5: str = ""
+    pool_token: str = ""
+    is_cdb_or_sig: bool = False
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        root_key: RootKey,
+        manifest_name: str,
+        raw_path: str,
+        size: int,
+        asset_name: str | None = None,
+        local_rel_path: str | None = None,
+        content_md5: str = "",
+        pool_token: str = "",
+        is_cdb_or_sig: bool | None = None,
+    ) -> "ExplorerTarget":
+        norm_raw = _normalize_posix_rel(raw_path)
+        norm_manifest = str(manifest_name or "").strip()
+        resolved_name = (
+            str(asset_name).strip()
+            if asset_name is not None and str(asset_name).strip()
+            else PurePosixPath(norm_raw).name
+        )
+        # Monotonic fail-closed G-07 isolation: explicit False must never
+        # override .cdb / .cdb.sig / .sig filename detection.
+        cdb_flag = bool(is_cdb_or_sig) or _is_cdb_or_sig_path(norm_raw, resolved_name)
+        if cdb_flag:
+            kind: TargetKind = "cdb"
+        elif root_key == "sound":
+            kind = "sound"
+        elif root_key == "movie":
+            kind = "movie"
+        else:
+            kind = "asset_bundle"
+
+        norm_local = (
+            _normalize_posix_rel(local_rel_path)
+            if local_rel_path is not None and str(local_rel_path).strip()
+            else _derive_local_rel_path(
+                norm_raw, root_key=root_key, is_cdb_or_sig=cdb_flag
+            )
+        )
+        norm_pool = str(pool_token or "").strip()
+        # Keep content_md5 strictly separate from pool_token: sound/movie
+        # manifests do not provide a verified byte-level field-2 content MD5.
+        if root_key in ("sound", "movie"):
+            norm_md5 = ""
+        else:
+            candidate_md5 = str(content_md5 or "").strip().casefold()
+            norm_md5 = candidate_md5 if _MD5_HEX_RE.fullmatch(candidate_md5) else ""
+
+        norm_size = max(0, int(size or 0))
+        target_id = f"{root_key}|{norm_manifest}|{norm_raw}|{norm_pool}"
+        return cls(
+            target_id=target_id,
+            root_key=root_key,
+            kind=kind,
+            manifest_name=norm_manifest,
+            asset_name=resolved_name,
+            raw_path=norm_raw,
+            local_rel_path=norm_local,
+            size=norm_size,
+            content_md5=norm_md5,
+            pool_token=norm_pool,
+            is_cdb_or_sig=cdb_flag,
+        )
+
+    @classmethod
+    def from_manifest_item(
+        cls,
+        item: Any,
+        *,
+        manifest_name: str,
+        root_key: RootKey,
+        base_dir: Path | None = None,
+    ) -> "ExplorerTarget":
+        raw_attr = getattr(item, "raw_path", None)
+        if raw_attr is None or not str(raw_attr).strip():
+            raw_attr = getattr(item, "_path", "") or getattr(item, "name", "")
+        raw_path = _normalize_posix_rel(str(raw_attr))
+        asset_name = str(getattr(item, "name", "") or PurePosixPath(raw_path).name).strip()
+        cdb_flag = _is_cdb_or_sig_path(raw_path, asset_name, item=item)
+        local_rel_path = _derive_local_rel_path(
+            raw_path,
+            root_key=root_key,
+            item=item,
+            base_dir=base_dir,
+            is_cdb_or_sig=cdb_flag,
+        )
+        size = max(0, int(getattr(item, "size", 0) or 0))
+        pool_token = str(getattr(item, "hash", "") or "").strip()
+        content_md5 = (
+            str(getattr(item, "content_md5", "") or "").strip()
+            if root_key == "asset_bundles"
+            else ""
+        )
+        return cls.create(
+            root_key=root_key,
+            manifest_name=manifest_name,
+            raw_path=raw_path,
+            asset_name=asset_name,
+            local_rel_path=local_rel_path,
+            size=size,
+            content_md5=content_md5,
+            pool_token=pool_token,
+            is_cdb_or_sig=cdb_flag,
+        )
+
+
+@dataclass(frozen=True)
+class ExplorerGroupClassification:
+    """Deterministic folder assignment for one ``ExplorerTarget``."""
+
+    root_key: RootKey
+    group_key: str
+    group_friendly: str
+    group_raw: str
+    group_description: str
+    subgroup_key: str | None = None
+    subgroup_friendly: str | None = None
+    subgroup_raw: str | None = None
+    subgroup_description: str = ""
+
+
+def _prefix_matches(basename_lower: str, prefix: str) -> bool:
+    if prefix.endswith("_"):
+        return basename_lower.startswith(prefix)
+    if not basename_lower.startswith(prefix):
+        return False
+    if len(basename_lower) == len(prefix):
+        return True
+    next_char = basename_lower[len(prefix)]
+    return next_char in ("_", "-", ".", "/") or next_char.isdigit()
+
+
+def _extract_catchall_subgroup(basename_lower: str, manifest_name: str) -> tuple[str, str, str, str]:
+    stem = PurePosixPath(basename_lower).stem
+    tokens = [tok for tok in _TOKEN_SPLIT_RE.split(stem) if tok]
+    lead = tokens[0] if tokens else "misc"
+    if lead.isdigit():
+        m_base = re.sub(r"2?_?assetmanifest$", "", manifest_name.casefold().strip())
+        lead = m_base if m_base and not m_base.isdigit() else "numeric"
+    if lead in _CATCHALL_SUBGROUP_LABELS:
+        friendly, desc = _CATCHALL_SUBGROUP_LABELS[lead]
+    elif lead in _GLOSSARY_BY_CODE:
+        friendly = f"{_GLOSSARY_BY_CODE[lead]} ({lead})"
+        desc = _GLOSSARY_BY_CODE[lead]
+    else:
+        friendly = f"Prefix: {lead}"
+        desc = f"Unity AssetBundles beginning with '{lead}'."
+    return lead, friendly, f"a/{lead}*", desc
+
+
+def _extract_event_subgroup(basename_lower: str) -> tuple[str, str, str, str]:
+    """Derive deterministic subgroup under ``Event Assets (event_)`` for ``a/event_*``."""
+    stem = PurePosixPath(basename_lower).stem
+    remainder = stem[len("event_") :] if stem.startswith("event_") else stem
+    if remainder == "shiori_teaser" or remainder.startswith("shiori_teaser_"):
+        return (
+            "shiori_teaser",
+            "Side Story Teasers (shiori_teaser)",
+            "a/event_shiori_teaser_*",
+            "Permanent Side Story (shiori) teaser preview bundles.",
+        )
+    if remainder.startswith("hatsune"):
+        return (
+            "hatsune",
+            "Story Event Shared (hatsune)",
+            "a/event_hatsune*",
+            "Shared monthly Story Event UI/effect bundles.",
+        )
+    tokens = [tok for tok in _TOKEN_SPLIT_RE.split(remainder) if tok]
+    if not tokens or tokens[0].isdigit():
+        return (
+            "misc",
+            "Event: misc",
+            "a/event_* (misc)",
+            "Event AssetBundles with numeric or uncategorized stems under a/event_*.",
+        )
+    lead = tokens[0]
+    return (
+        lead,
+        f"Event: {lead}",
+        f"a/event_{lead}*",
+        f"Event AssetBundles with leading prefix '{lead}' (manifest token, not DB-verified event identity).",
+    )
+
+
+def classify_explorer_group(target: ExplorerTarget) -> ExplorerGroupClassification:
+    """Assign an ``ExplorerTarget`` to a deterministic virtual folder group."""
+    raw_lower = target.raw_path.casefold()
+    base_lower = target.asset_name.casefold()
+
+    if target.root_key == "sound":
+        if raw_lower.startswith("v/") or base_lower.startswith("vo_"):
+            gk = "voice"
+        elif raw_lower.startswith("b/") or base_lower.startswith("bgm_"):
+            gk = "bgm"
+        elif raw_lower.startswith("s/") or base_lower.startswith("se_"):
+            gk = "se"
+        else:
+            gk = "other_sound"
+        friendly, raw_lbl, desc = _SOUND_GROUPS[gk]
+        return ExplorerGroupClassification(
+            root_key="sound",
+            group_key=gk,
+            group_friendly=friendly,
+            group_raw=raw_lbl,
+            group_description=desc,
+        )
+
+    if target.root_key == "movie":
+        if raw_lower.startswith("m/"):
+            for gkey, prefixes, friendly, raw_lbl, desc in _MOVIE_PREFIX_GROUPS:
+                if any(base_lower.startswith(pfx) for pfx in prefixes):
+                    return ExplorerGroupClassification(
+                        root_key="movie",
+                        group_key=gkey,
+                        group_friendly=friendly,
+                        group_raw=raw_lbl,
+                        group_description=desc,
+                    )
+        friendly, raw_lbl, desc = _MOVIE_OTHER_GROUP
+        return ExplorerGroupClassification(
+            root_key="movie",
+            group_key="other_movie",
+            group_friendly=friendly,
+            group_raw=raw_lbl,
+            group_description=desc,
+        )
+
+    if target.is_cdb_or_sig:
+        return ExplorerGroupClassification(
+            root_key="asset_bundles",
+            group_key="masterdata_cdb",
+            group_friendly="Master Data (CDB / Raw Only)",
+            group_raw="a/masterdata_master_*",
+            group_description=(
+                "Raw Coneshell CDB and detached signature files (isolated from UnityPy)."
+            ),
+        )
+
+    if base_lower.startswith("event_"):
+        sub_key, sub_friendly, sub_raw, sub_desc = _extract_event_subgroup(base_lower)
+        return ExplorerGroupClassification(
+            root_key="asset_bundles",
+            group_key="event",
+            group_friendly="Event Assets (event_)",
+            group_raw="a/event_*",
+            group_description="Story Event, Side Story teaser, and event UI/asset bundles under a/event_*.",
+            subgroup_key=sub_key,
+            subgroup_friendly=sub_friendly,
+            subgroup_raw=sub_raw,
+            subgroup_description=sub_desc,
+        )
+
+    for gkey, prefixes, friendly, raw_lbl, desc in _ASSET_PREFIX_GROUPS:
+        if any(_prefix_matches(base_lower, prefix) for prefix in prefixes):
+            return ExplorerGroupClassification(
+                root_key="asset_bundles",
+                group_key=gkey,
+                group_friendly=friendly,
+                group_raw=raw_lbl,
+                group_description=desc,
+            )
+
+    sub_key, sub_friendly, sub_raw, sub_desc = _extract_catchall_subgroup(
+        base_lower, target.manifest_name
+    )
+    return ExplorerGroupClassification(
+        root_key="asset_bundles",
+        group_key="other",
+        group_friendly="Other AssetBundles (a/)",
+        group_raw="a/* (other)",
+        group_description="Additional Unity AssetBundle prefixes grouped alphabetically.",
+        subgroup_key=sub_key,
+        subgroup_friendly=sub_friendly,
+        subgroup_raw=sub_raw,
+        subgroup_description=sub_desc,
+    )
+
+
+@dataclass(frozen=True)
+class ExplorerNode:
+    """Single node in the virtual CDN folder tree."""
+
+    node_id: str
+    parent_id: str | None
+    node_kind: NodeKind
+    friendly_label: str
+    raw_label: str
+    description: str
+    manifest_label: str
+    target: ExplorerTarget | None = None
+    child_ids: tuple[str, ...] = ()
+    file_count: int = 0
+    total_bytes: int = 0
+
+
+@dataclass(frozen=True)
+class ExplorerSelectionSummary:
+    """Deduplicated selection aggregate for handoff and regression tests."""
+
+    targets: tuple[ExplorerTarget, ...]
+    standard_targets: tuple[ExplorerTarget, ...]
+    cdb_targets: tuple[ExplorerTarget, ...]
+    file_count: int
+    total_bytes: int
+    visible_selected_count: int
+    hidden_selected_count: int
+
+
+@dataclass(frozen=True)
+class ExplorerSelectionStats:
+    """O(1) incremental selection aggregates for the bottom selection bar."""
+
+    selected_count: int
+    selected_bytes: int
+    visible_selected_count: int
+    hidden_selected_count: int
+    cdb_selected_count: int
+    cdb_selected_bytes: int
+
+    @property
+    def standard_selected_count(self) -> int:
+        return max(0, self.selected_count - self.cdb_selected_count)
+
+    @property
+    def standard_selected_bytes(self) -> int:
+        return max(0, self.selected_bytes - self.cdb_selected_bytes)
+
+
+@dataclass(frozen=True)
+class ExplorerItemRow:
+    """Immutable Right-pane row projection (check state is queried live from the model)."""
+
+    leaf_id: str
+    folder_id: str
+    target: ExplorerTarget
+
+
+@dataclass(frozen=True)
+class ExplorerItemPage:
+    """Bounded fixed-window slice of descendant items for one Explorer folder."""
+
+    folder_id: str
+    rows: tuple[ExplorerItemRow, ...]
+    offset: int
+    limit: int
+    total: int
+    sort_key: ItemSortKey
+    sort_desc: bool
+    scoped: bool
+
+    @property
+    def page_count(self) -> int:
+        if self.total <= 0:
+            return 1
+        return max(1, (self.total + self.limit - 1) // self.limit)
+
+    @property
+    def page_index(self) -> int:
+        return self.offset // max(1, self.limit)
+
+    @property
+    def start_display(self) -> int:
+        return (self.offset + 1) if self.rows else 0
+
+    @property
+    def end_display(self) -> int:
+        return (self.offset + len(self.rows)) if self.rows else 0
+
+    @property
+    def has_prev(self) -> bool:
+        return self.offset > 0
+
+    @property
+    def has_next(self) -> bool:
+        return (self.offset + len(self.rows)) < self.total
+
+
+@dataclass(frozen=True)
+class ExplorerFilterResult:
+    """Immutable view produced by ``CdnExplorerTree.filter_tree``."""
+
+    query: str
+    visible_node_ids: frozenset[str]
+    visible_leaf_ids: frozenset[str]
+    filtered_counts: dict[str, tuple[int, int]]
+    matched_leaf_count: int
+    total_leaf_count: int
+    alias_resolution: AliasResolution | None
+    alias_banner_text: str
+    matched_glossary_codes: tuple[str, ...] = ()
+    intent_resolution: IntentResolution | None = None
+    active_facet: FacetKey = "all"
+    selected_variant_ids: frozenset[int] | None = None
+
+    @property
+    def is_filtered(self) -> bool:
+        return bool(
+            self.query.strip()
+            or self.active_facet != "all"
+            or self.selected_variant_ids is not None
+        )
+
+
+@dataclass(frozen=True)
+class ExplorerHandoffPlan:
+    """Download-tab handoff plan enforcing strict ``G-07`` CDB isolation."""
+
+    action: HandoffAction
+    standard_targets: tuple[ExplorerTarget, ...] = ()
+    cdb_targets: tuple[ExplorerTarget, ...] = ()
+    total_standard_bytes: int = 0
+    total_cdb_bytes: int = 0
+    warning_message: str = ""
+
+

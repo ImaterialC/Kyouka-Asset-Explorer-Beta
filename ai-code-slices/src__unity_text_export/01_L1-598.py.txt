@@ -1,0 +1,598 @@
+"""Standalone read-only streaming JP text corpus exporter for local Unity AssetBundles.
+
+Strict safety and boundary guarantees:
+- Read-only on all input .unity3d / .asset files (never modifies source bytes).
+- G-07 pre-UnityPy boundary: allowlists only .unity3d/.asset in directory walks,
+  explicitly rejects/skips .cdb, .cdb.sig, .sig, .db, .sqlite, .sqlite3, .db3,
+  and sniffs SQLite/Coneshell V3/V4 magic headers before calling UnityPy.load().
+- Processes one bundle at a time (del env + gc.collect()) and streams rows to
+  staged CSV/TSV/JSON files under explicit aggregate run limits.
+- Reuses proven path-safety, atomic-promotion, hashing, and zero-JP sanitization
+  helpers from coneshell_v3 and cdb_full_extract.
+"""
+from __future__ import annotations
+
+import csv
+import gc
+import hashlib
+import json
+import os
+import stat
+import struct
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, TextIO
+
+from . import __version__
+from .asset_bundle import (
+    MAX_BUNDLE_JAPANESE_TEXT_BYTES,
+    BundleInspectionLimitError,
+    _get_unitypy,
+)
+from .bundle_content_index import (
+    BundleContentProfile,
+    TextAssetPayloadKind,
+    classify_text_asset_name,
+    sniff_text_asset_payload,
+)
+from .cdb_full_extract import _sanitize_no_jp
+from .coneshell_v3 import (
+    CdbError,
+    ReadLimits,
+    SQLITE_MAGIC,
+    V3_MAGIC,
+    _atomic_promote,
+    _canonical,
+    _ensure_distinct_paths,
+    _hash_staged_file,
+    _is_reparse_or_symlink,
+    _reject_link_components,
+    _validate_output_target,
+)
+from .monobehaviour_extractors import (
+    UnityHierarchyResolver,
+    classify_ui_text_component,
+    extract_consttext_records,
+    extract_subtitle_records,
+    extract_ui_component_texts,
+)
+from .story_deserializer import CommandId, extract_story_command_texts
+from .translation_export import (
+    TRANSLATION_TABLE_FIELDS,
+    contains_japanese_text,
+    spreadsheet_safe_cell,
+)
+from .typetree_provider import (
+    DISABLED_TYPETREE_PROVIDER,
+    TypeTreeProvider,
+    load_typetree_provider,
+)
+from .unity_text import (
+    CORPUS_EXTRACTION_BOUNDS,
+    decode_text_asset_payload,
+    extract_japanese_text_fields_detailed,
+    extract_text_asset_fields_detailed,
+    has_game_specific_typetree,
+    read_monobehaviour_header_safe,
+    read_monobehaviour_typetree_checked,
+    read_monoscript_metadata,
+)
+
+UNITY_EXPORT_SCHEMA_VERSION = 1
+ALLOWED_UNITY_EXTENSIONS = frozenset({".unity3d", ".asset"})
+FORBIDDEN_NON_UNITY_EXTENSIONS = frozenset(
+    {".cdb", ".sig", ".db", ".sqlite", ".sqlite3", ".db3"}
+)
+VALID_EXPORT_FORMATS = frozenset({"csv", "tsv", "json", "all"})
+V2_MAGIC = 0x02007ADA  # Little-endian wire bytes: DA 7A 00 02
+V4_MAGIC = 0x04007ADA  # Little-endian wire bytes: DA 7A 00 04
+CDB_0004_MAGIC = 0xB86F4E76  # Little-endian wire bytes: 76 4E 6F B8
+_MAX_UNPARSED_CLASS_KEYS = 100
+
+
+@dataclass(frozen=True)
+class UnityExportLimits:
+    """Aggregate run limits for standalone streaming Unity text export."""
+
+    max_files: int = 10_000
+    max_total_input_bytes: int = 4 * 1024 * 1024 * 1024
+    max_total_rows: int = 2_000_000
+    max_total_text_bytes: int = 512 * 1024 * 1024
+    max_unique_digests: int = 500_000
+    max_objects_per_bundle: int = 100_000
+    max_staged_output_bytes: int = 1024 * 1024 * 1024
+    max_raw_text_bytes_per_bundle: int = MAX_BUNDLE_JAPANESE_TEXT_BYTES
+
+    def __post_init__(self) -> None:
+        for name in (
+            "max_files",
+            "max_total_input_bytes",
+            "max_total_rows",
+            "max_total_text_bytes",
+            "max_unique_digests",
+            "max_objects_per_bundle",
+            "max_staged_output_bytes",
+            "max_raw_text_bytes_per_bundle",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+
+
+class _InputBudgetExceeded(Exception):
+    """Raised when reading/sizing a bundle would exceed remaining max_total_input_bytes."""
+
+
+class _ExportWriterError(Exception):
+    """Raised when staging/writing/serializing an output row fails."""
+
+
+class _PromotionRollbackError(Exception):
+    """Raised when atomic promotion fails and rollback also encounters errors."""
+
+    def __init__(self, cause: Exception, rollback_errors: list[str]) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.rollback_errors = rollback_errors
+
+
+@dataclass(frozen=True)
+class _BundleDiscoveryResult:
+    bundles: list[tuple[Path, str]]
+    skipped_count: int
+    skipped_reasons: dict[str, int]
+    run_warnings: list[str]
+    fatal_error: str | None
+    source_canonicals: set[str]
+    source_dev_inos: set[tuple[int, int]]
+
+
+def _value(data: Any, key: str, default: Any = None) -> Any:
+    if isinstance(data, Mapping):
+        return data.get(key, default)
+    return getattr(data, key, default)
+
+
+def _canonical_entry_id(
+    bundle_rel_path: str,
+    serialized_file_key: str,
+    path_id: int,
+    full_field_path: str,
+    occurrence_index: int,
+) -> str:
+    """Compute a collision-free injective entry_id from the full 5-tuple."""
+    canonical = json.dumps(
+        [
+            str(bundle_rel_path),
+            str(serialized_file_key),
+            int(path_id),
+            str(full_field_path),
+            int(occurrence_index),
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8", errors="surrogateescape")
+    return "unity_" + hashlib.sha256(canonical).hexdigest()[:32]
+
+
+def _check_non_unity_extension(path: Path) -> str | None:
+    """Return a non-empty skip/rejection reason if path is not an allowed Unity bundle."""
+    name_cf = path.name.casefold()
+    if name_cf.endswith(".cdb.sig"):
+        return "forbidden_extension:.cdb.sig"
+    suffix = path.suffix.casefold()
+    if suffix in FORBIDDEN_NON_UNITY_EXTENSIONS:
+        return f"forbidden_extension:{suffix}"
+    if suffix not in ALLOWED_UNITY_EXTENSIONS:
+        return f"unsupported_extension:{suffix or '(none)'}"
+    return None
+
+
+def _sniff_forbidden_magic(path: Path) -> str | None:
+    """Inspect leading file magic bytes before calling UnityPy.load()."""
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(16)
+    except OSError as exc:
+        return f"header_read_error:{type(exc).__name__}"
+    if header.startswith(SQLITE_MAGIC):
+        return "forbidden_magic:sqlite3"
+    if len(header) >= 4:
+        magic_le = int(struct.unpack("<I", header[:4])[0])
+        if magic_le == V2_MAGIC:
+            return "forbidden_magic:coneshell_v2"
+        if magic_le == V3_MAGIC:
+            return "forbidden_magic:coneshell_v3"
+        if magic_le == V4_MAGIC:
+            return "forbidden_magic:coneshell_v4"
+        if magic_le == CDB_0004_MAGIC:
+            return "forbidden_magic:cdb_0004"
+    return None
+
+
+def _hash_bundle_file(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+) -> tuple[int, str, str]:
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha256 = hashlib.sha256()
+    size = 0
+    with path.open("rb") as stream:
+        if max_bytes is not None:
+            st = os.fstat(stream.fileno())
+            if st.st_size > max_bytes:
+                raise _InputBudgetExceeded()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            size += len(chunk)
+            if max_bytes is not None and size > max_bytes:
+                raise _InputBudgetExceeded()
+            md5.update(chunk)
+            sha256.update(chunk)
+    return size, md5.hexdigest(), sha256.hexdigest()
+
+
+def _create_stage_file(target_path: Path) -> Path:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f".{target_path.name}.",
+        suffix=".stage",
+        dir=target_path.parent,
+    )
+    os.close(fd)
+    return Path(temp_name)
+
+
+def _promote_staged_outputs(
+    staged_pairs: list[tuple[str, Path, Path]],
+    *,
+    overwrite: bool,
+    read_limits: ReadLimits,
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Verify staged hashes and promote all outputs in one rollback-capable transaction."""
+    verified: list[tuple[str, Path, Path, int, str, os.stat_result]] = []
+    for label, staged_path, dest_path in staged_pairs:
+        _validate_output_target(dest_path, overwrite=overwrite, stage="atomic_output_write")
+        byte_size, sha256_hex = _hash_staged_file(staged_path, read_limits)
+        staged_stat = staged_path.lstat()
+        verified.append((label, staged_path, dest_path, byte_size, sha256_hex, staged_stat))
+
+    newly_promoted: list[Path] = []
+    backups: list[tuple[Path, Path]] = []
+    cleanup_warnings: list[str] = []
+    output_manifest: dict[str, dict[str, Any]] = {}
+
+    try:
+        for label, staged_path, dest_path, byte_size, sha256_hex, staged_stat in verified:
+            had_existing = False
+            if overwrite and os.path.lexists(dest_path):
+                dest_st = dest_path.lstat()
+                if (
+                    _is_reparse_or_symlink(dest_path)
+                    or dest_path.is_dir()
+                    or not stat.S_ISREG(dest_st.st_mode)
+                    or dest_st.st_nlink > 1
+                ):
+                    raise CdbError(
+                        "atomic_output_write",
+                        f"Refusing to overwrite symlink, reparse point, directory, or hardlinked file: {dest_path}.",
+                    )
+                fd, bak_name = tempfile.mkstemp(
+                    prefix=f".{dest_path.name}.",
+                    suffix=".bak",
+                    dir=dest_path.parent,
+                )
+                os.close(fd)
+                backup_path = Path(bak_name)
+                try:
+                    os.replace(dest_path, backup_path)
+                except Exception:
+                    backup_path.unlink(missing_ok=True)
+                    raise
+                backups.append((backup_path, dest_path))
+                had_existing = True
+
+            warnings = _atomic_promote(
+                staged_path,
+                dest_path,
+                overwrite=overwrite,
+                expected_staged_stat=staged_stat,
+            )
+            cleanup_warnings.extend(warnings)
+            if not had_existing:
+                newly_promoted.append(dest_path)
+            output_manifest[label] = {
+                "path": str(dest_path.resolve()),
+                "bytes": byte_size,
+                "sha256": sha256_hex,
+            }
+
+        for backup_path, _orig_path in backups:
+            try:
+                backup_path.unlink(missing_ok=True)
+            except OSError as exc:
+                cleanup_warnings.append(
+                    f"Promoted cleanly, but backup cleanup failed for {backup_path.name}: {exc}"
+                )
+        return output_manifest, cleanup_warnings
+    except Exception as exc:
+        # Roll back all previously promoted destinations in reverse order.
+        rollback_errors: list[str] = []
+        for promoted_path in reversed(newly_promoted):
+            try:
+                promoted_path.unlink(missing_ok=True)
+            except OSError as rb_exc:
+                rollback_errors.append(f"unlink {promoted_path.name}: {rb_exc}")
+        for backup_path, orig_path in reversed(backups):
+            try:
+                if os.path.lexists(backup_path):
+                    os.replace(backup_path, orig_path)
+            except OSError as rb_exc:
+                rollback_errors.append(f"restore {orig_path.name}: {rb_exc}")
+        if rollback_errors:
+            raise _PromotionRollbackError(exc, rollback_errors) from exc
+        raise
+    finally:
+        for _label, staged_path, _dest_path, _sz, _h, _st in verified:
+            staged_path.unlink(missing_ok=True)
+
+
+class _StreamingExportWriters:
+    """Streams rows directly to staged CSV, TSV, and/or JSON files."""
+
+    def __init__(self, targets: dict[str, Path]) -> None:
+        self._targets = dict(targets)
+        self._staged: dict[str, Path] = {}
+        self._handles: dict[str, TextIO] = {}
+        self._csv_writers: dict[str, csv.DictWriter] = {}
+        self._json_handle: TextIO | None = None
+        self._json_first = True
+        self._closed = False
+
+    def open(self) -> None:
+        try:
+            for fmt, dest in self._targets.items():
+                stage = _create_stage_file(dest)
+                self._staged[fmt] = stage
+                if fmt in {"csv", "tsv"}:
+                    handle = stage.open("w", encoding="utf-8", newline="")
+                    self._handles[fmt] = handle
+                    delimiter = "," if fmt == "csv" else "\t"
+                    writer = csv.DictWriter(
+                        handle,
+                        fieldnames=TRANSLATION_TABLE_FIELDS,
+                        delimiter=delimiter,
+                        lineterminator="\n",
+                        extrasaction="ignore",
+                    )
+                    writer.writeheader()
+                    self._csv_writers[fmt] = writer
+                elif fmt == "json":
+                    handle = stage.open("w", encoding="utf-8", newline="\n")
+                    self._handles[fmt] = handle
+                    handle.write("[\n")
+                    self._json_handle = handle
+        except Exception:
+            self.abort()
+            raise
+
+    def write_entry(self, entry: Mapping[str, Any]) -> None:
+        try:
+            context = entry.get("context") or {}
+            context_json = json.dumps(
+                context,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+            json_payload = (
+                json.dumps(dict(entry), ensure_ascii=False, default=str)
+                if self._json_handle is not None
+                else None
+            )
+            for fmt, writer in self._csv_writers.items():
+                row = {
+                    field: spreadsheet_safe_cell(entry.get(field, ""))
+                    for field in TRANSLATION_TABLE_FIELDS
+                    if field != "context_json"
+                }
+                row["context_json"] = context_json
+                writer.writerow(row)
+
+            if self._json_handle is not None and json_payload is not None:
+                chunk = json_payload if self._json_first else (",\n" + json_payload)
+                self._json_handle.write(chunk)
+                self._json_first = False
+        except Exception as exc:
+            raise _ExportWriterError(f"{type(exc).__name__}: {exc}") from exc
+
+    def finalize_staged(self) -> list[tuple[str, Path, Path]]:
+        if self._closed:
+            return []
+        self._closed = True
+        if self._json_handle is not None:
+            self._json_handle.write("\n]\n" if not self._json_first else "]\n")
+        for handle in self._handles.values():
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+        self._handles.clear()
+        return [
+            (fmt, self._staged[fmt], self._targets[fmt])
+            for fmt in self._targets
+        ]
+
+    def abort(self) -> None:
+        self._closed = True
+        for handle in list(self._handles.values()):
+            try:
+                handle.close()
+            except OSError:
+                pass
+        self._handles.clear()
+        for stage in list(self._staged.values()):
+            stage.unlink(missing_ok=True)
+        self._staged.clear()
+
+
+def _discover_unity_bundles(
+    input_path: Path,
+    limits: UnityExportLimits,
+) -> _BundleDiscoveryResult:
+    """Walk input_path safely under G-07 allowlist + magic rules."""
+    _reject_link_components(input_path)
+    if not input_path.exists():
+        return _BundleDiscoveryResult(
+            bundles=[],
+            skipped_count=0,
+            skipped_reasons={},
+            run_warnings=[],
+            fatal_error=f"Input path does not exist: {input_path}",
+            source_canonicals=set(),
+            source_dev_inos=set(),
+        )
+
+    skipped_count = 0
+    skipped_reasons: dict[str, int] = {}
+    run_warnings: list[str] = []
+    source_canonicals: set[str] = set()
+    source_dev_inos: set[tuple[int, int]] = set()
+
+    def _note_skip(reason: str) -> None:
+        nonlocal skipped_count
+        skipped_count += 1
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+
+    if input_path.is_file():
+        st = input_path.lstat()
+        if _is_reparse_or_symlink(input_path) or not stat.S_ISREG(st.st_mode):
+            return _BundleDiscoveryResult(
+                bundles=[],
+                skipped_count=0,
+                skipped_reasons={},
+                run_warnings=[],
+                fatal_error=f"Input must be a regular non-symlink file: {input_path}",
+                source_canonicals=source_canonicals,
+                source_dev_inos=source_dev_inos,
+            )
+        source_canonicals.add(_canonical(input_path))
+        if st.st_ino:
+            source_dev_inos.add((st.st_dev, st.st_ino))
+        ext_reason = _check_non_unity_extension(input_path)
+        if ext_reason is not None:
+            return _BundleDiscoveryResult(
+                bundles=[],
+                skipped_count=1,
+                skipped_reasons={ext_reason: 1},
+                run_warnings=[],
+                fatal_error=f"Unsupported direct input file ({ext_reason}): {input_path.name}",
+                source_canonicals=source_canonicals,
+                source_dev_inos=source_dev_inos,
+            )
+        magic_reason = _sniff_forbidden_magic(input_path)
+        if magic_reason is not None:
+            return _BundleDiscoveryResult(
+                bundles=[],
+                skipped_count=1,
+                skipped_reasons={magic_reason: 1},
+                run_warnings=[],
+                fatal_error=f"Rejected non-Unity file header ({magic_reason}): {input_path.name}",
+                source_canonicals=source_canonicals,
+                source_dev_inos=source_dev_inos,
+            )
+        return _BundleDiscoveryResult(
+            bundles=[(input_path.resolve(), input_path.name)],
+            skipped_count=0,
+            skipped_reasons={},
+            run_warnings=[],
+            fatal_error=None,
+            source_canonicals=source_canonicals,
+            source_dev_inos=source_dev_inos,
+        )
+
+    if not input_path.is_dir():
+        return _BundleDiscoveryResult(
+            bundles=[],
+            skipped_count=0,
+            skipped_reasons={},
+            run_warnings=[],
+            fatal_error=f"Input path is neither a regular file nor a directory: {input_path}",
+            source_canonicals=source_canonicals,
+            source_dev_inos=source_dev_inos,
+        )
+
+    resolved_root = input_path.resolve()
+    bundles: list[tuple[Path, str]] = []
+    # Deterministic sorted walk without following symlinks.
+    for dirpath, dirnames, filenames in os.walk(resolved_root, followlinks=False):
+        current_dir = Path(dirpath)
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            candidate_dir = current_dir / dirname
+            if _is_reparse_or_symlink(candidate_dir):
+                _note_skip("symlink_directory")
+                continue
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
+
+        for filename in sorted(filenames):
+            candidate = current_dir / filename
+            if _is_reparse_or_symlink(candidate):
+                _note_skip("symlink_file")
+                continue
+            try:
+                st = candidate.lstat()
+            except OSError:
+                _note_skip("stat_error")
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                _note_skip("non_regular_file")
+                continue
+            source_canonicals.add(_canonical(candidate))
+            if st.st_ino:
+                source_dev_inos.add((st.st_dev, st.st_ino))
+            ext_reason = _check_non_unity_extension(candidate)
+            if ext_reason is not None:
+                _note_skip(ext_reason)
+                continue
+            magic_reason = _sniff_forbidden_magic(candidate)
+            if magic_reason is not None:
+                _note_skip(magic_reason)
+                continue
+
+            if len(bundles) >= limits.max_files:
+                run_warnings.append(
+                    f"Reached max_files limit ({limits.max_files}); remaining bundles were not scanned."
+                )
+                return _BundleDiscoveryResult(
+                    bundles=bundles,
+                    skipped_count=skipped_count,
+                    skipped_reasons=skipped_reasons,
+                    run_warnings=run_warnings,
+                    fatal_error=None,
+                    source_canonicals=source_canonicals,
+                    source_dev_inos=source_dev_inos,
+                )
+
+            resolved_file = candidate.resolve()
+            try:
+                rel_path = resolved_file.relative_to(resolved_root).as_posix()
+            except ValueError:
+                _note_skip("outside_input_root")
+                continue
+            bundles.append((resolved_file, rel_path))
+
+    return _BundleDiscoveryResult(
+        bundles=bundles,
+        skipped_count=skipped_count,
+        skipped_reasons=skipped_reasons,
+        run_warnings=run_warnings,
+        fatal_error=None,
+        source_canonicals=source_canonicals,
+        source_dev_inos=source_dev_inos,
+    )
+
+

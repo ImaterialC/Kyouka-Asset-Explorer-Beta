@@ -1,0 +1,463 @@
+    def _handle_ui_event(self, kind: str, payload: Any) -> None:
+        """Apply one queued UI event on the Tk thread."""
+        if kind == "log":
+            lvl, msg = payload
+            self._append_log(lvl, msg)
+        elif kind == "stage":
+            self.stage_var.set(str(payload))
+        elif kind == "progress":
+            stg, done, tot, item, summ = payload
+            footer = getattr(self, "_telemetry_footer", None)
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            mailbox = getattr(self, "_transfer_mailbox", None)
+            if footer is not None and tel_state is not None:
+                t_snap = mailbox.snapshot() if mailbox is not None else None
+                p_snap = tel_state.snapshot(t_snap)
+                if p_snap.mode == "pipeline":
+                    stage_label = str(stg or "").strip() or "Pipeline"
+                    if len(stage_label) > 16:
+                        stage_label = stage_label[:15] + "…"
+                    item_label = str(item or "").strip()
+                    if len(item_label) > 36:
+                        item_label = "…" + item_label[-35:]
+                    if p_snap.n_dl > 0:
+                        if p_snap.n_proc > 0 and p_snap.dl_done >= p_snap.n_dl:
+                            prefix = (
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} · "
+                                f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                            )
+                        elif p_snap.n_proc > 0:
+                            prefix = (
+                                f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,} · "
+                                f"Proc {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                            )
+                        else:
+                            prefix = f"DL {p_snap.dl_done:,}/{p_snap.n_dl:,}"
+                    else:
+                        prefix = f"{stage_label} {p_snap.proc_resolved:,}/{p_snap.n_proc:,}"
+                    status_text = f"{prefix}: {item_label}" if item_label else prefix
+                    if len(status_text) > 84:
+                        status_text = status_text[:83] + "…"
+                    self.stage_var.set(status_text)
+                    footer.apply_snapshot(p_snap)
+                elif tot > 0:
+                    tel_state.set_single_bar(
+                        mode="determinate",
+                        value=done,
+                        maximum=tot,
+                        run_token=getattr(self, "_run_token", None),
+                    )
+                    self.progress_bar.stop()
+                    self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
+                    pct = (done / tot) * 100.0
+                    self.progress_pct_var.set(f"{pct:.2f}%")
+                    stage_label = str(stg or "").strip()
+                    if len(stage_label) > 28:
+                        stage_label = stage_label[:27] + "…"
+                    item_label = str(item or "").strip()
+                    if len(item_label) > 44:
+                        item_label = "…" + item_label[-43:]
+                    status_text = (
+                        f"{stage_label}: {item_label} — {pct:.2f}%"
+                        if item_label else f"{stage_label} — {pct:.2f}%"
+                    )
+                    if len(status_text) > 84:
+                        status_text = status_text[:83] + "…"
+                    self.stage_var.set(status_text)
+                    footer.set_activity(
+                        active_http_count=(t_snap.active_http_count if t_snap else 0),
+                        indeterminate=False,
+                    )
+                self.stats_var.set(
+                    f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
+                    f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                    f"FAIL CONV: {summ.failed_converts}"
+                )
+                return
+
+            stage_key = str(stg or "").strip().casefold()
+            dl_progress = getattr(self, "_pipeline_download_progress", None)
+            if stage_key == "download" and tot > 0:
+                dl_progress = (done, tot)
+                self._pipeline_download_progress = dl_progress
+
+            if (
+                tot > 0
+                and dl_progress is not None
+                and dl_progress[0] < dl_progress[1]
+                and stage_key != "download"
+            ):
+                # Interleaved Stage 2/3 progress while downloads are still active:
+                # keep the bar anchored to overall download progress instead of
+                # flickering on partial conversion/inspection subtotals.
+                dl_done, dl_tot = dl_progress
+                dl_pct = (dl_done / dl_tot) * 100.0
+                stage_label = str(stg or "").strip() or "streaming"
+                if len(stage_label) > 16:
+                    stage_label = stage_label[:15] + "…"
+                item_label = str(item or "").strip()
+                if len(item_label) > 36:
+                    item_label = "…" + item_label[-35:]
+                status_text = (
+                    f"DL {dl_done:,}/{dl_tot:,} ({dl_pct:.1f}%) · {stage_label} {done:,}/{tot:,}: {item_label}"
+                    if item_label
+                    else f"DL {dl_done:,}/{dl_tot:,} ({dl_pct:.1f}%) · {stage_label} {done:,}/{tot:,}"
+                )
+                if len(status_text) > 84:
+                    status_text = status_text[:83] + "…"
+                self.stage_var.set(status_text)
+            elif tot > 0:
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate", maximum=tot, value=done)
+                pct = (done / tot) * 100.0
+                self.progress_pct_var.set(f"{pct:.2f}% ({done:,}/{tot:,})")
+                stage_label = str(stg or "").strip()
+                if len(stage_label) > 28:
+                    stage_label = stage_label[:27] + "…"
+                item_label = str(item or "").strip()
+                if len(item_label) > 44:
+                    # Preserve the filename/path tail, where the useful target name lives.
+                    item_label = "…" + item_label[-43:]
+                status_text = (
+                    f"{stage_label}: {item_label} — {pct:.2f}%"
+                    if item_label else f"{stage_label} — {pct:.2f}%"
+                )
+                if len(status_text) > 84:
+                    status_text = status_text[:83] + "…"
+                self.stage_var.set(status_text)
+            self.stats_var.set(
+                f"DL: {summ.downloaded}  |  SKIP: {summ.skipped}  |  "
+                f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
+                f"FAIL CONV: {summ.failed_converts}"
+            )
+        elif kind == "startup_probe":
+            self._finish_automatic_probe(payload)
+        elif kind == "foreground_version":
+            generation, run, result = payload
+            if (not self._closing and generation == self._version_generation
+                    and run == self._run_token and self.settings.version is None):
+                if self._cancel_event.is_set():
+                    self._version_failed("Cancelled")
+                else:
+                    self._accept_version(result, self._cancel_event)
+        elif kind == TRAY_ACTION_RESTORE:
+            self._restore_from_tray()
+        elif kind == TRAY_ACTION_QUIT:
+            self._on_close(force_quit=True)
+        elif kind == "done":
+            self._pipeline_download_progress = None
+            cb, res = payload
+            cancel_ev = getattr(self, "_cancel_event", None)
+            was_cancelled = bool(getattr(res, "cancelled", False)) or bool(
+                cancel_ev is not None and cancel_ev.is_set()
+            )
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            footer = getattr(self, "_telemetry_footer", None)
+            pre_mode = tel_state.snapshot(None).mode if tel_state is not None else ""
+            self.progress_bar.stop()
+            if pre_mode == "indeterminate":
+                end_val = 0.0 if was_cancelled else 100.0
+                self.progress_bar.configure(
+                    mode="determinate", maximum=100.0, value=end_val
+                )
+                if tel_state is not None:
+                    tel_state.set_single_bar(
+                        mode="determinate", value=end_val, maximum=100.0
+                    )
+                    tel_state.handle_event(
+                        {"kind": "run_finished", "cancelled": was_cancelled}
+                    )
+                self.progress_pct_var.set("Cancelled" if was_cancelled else "100%")
+            else:
+                if tel_state is not None:
+                    tel_state.handle_event(
+                        {"kind": "run_finished", "cancelled": was_cancelled}
+                    )
+                self.progress_bar.configure(mode="determinate")
+            if footer is not None:
+                if tel_state is not None:
+                    p_snap = tel_state.snapshot(None)
+                    footer.apply_snapshot(p_snap)
+                    if was_cancelled and p_snap.mode == "pipeline":
+                        self.progress_pct_var.set(
+                            f"{p_snap.total_fraction * 100.0:.2f}%"
+                        )
+                footer.set_activity(active_http_count=0, indeterminate=False)
+                footer.set_subbars_visible(False)
+            with self._guard_version():
+                self._set_busy(False)
+                if cb is not None:
+                    cb(res)
+        elif kind == "error":
+            self._pipeline_download_progress = None
+            tel_state = getattr(self, "_pipeline_telemetry", None)
+            footer = getattr(self, "_telemetry_footer", None)
+            pre_mode = tel_state.snapshot(None).mode if tel_state is not None else ""
+            if tel_state is not None:
+                tel_state.mark_failed()
+            self.progress_bar.stop()
+            if pre_mode == "indeterminate":
+                self.progress_bar.configure(mode="determinate", maximum=100.0, value=0.0)
+                self.progress_pct_var.set("Failed")
+            else:
+                self.progress_bar.configure(mode="determinate")
+            if footer is not None:
+                if tel_state is not None:
+                    p_snap = tel_state.snapshot(None)
+                    footer.apply_snapshot(p_snap)
+                    if p_snap.mode in {"pipeline", "single"} and pre_mode != "indeterminate":
+                        self.progress_pct_var.set(
+                            f"{p_snap.total_fraction * 100.0:.2f}%"
+                        )
+                footer.set_activity(active_http_count=0, indeterminate=False)
+                footer.set_subbars_visible(False)
+            with self._guard_version():
+                self._set_busy(False)
+                cb, exc = payload
+                self._append_log("error", f"[ERROR] {exc}")
+                self.stage_var.set("An error occurred.")
+                if cb is not None:
+                    cb(exc)
+                else:
+                    messagebox.showerror("Error", str(exc))
+
+    def _drain_queue(self) -> None:
+        try:
+            # Activity events are bounded and may discard stale updates. Drain them
+            # first so the reliable completion/error event is applied last and wins.
+            for _ in range(80):
+                try:
+                    kind, payload = self._ui_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_ui_event(kind, payload)
+                except Exception as exc:
+                    try:
+                        self._append_log(
+                            "error",
+                            f"[GUI] Failed to apply {kind!r} UI event: "
+                            f"{type(exc).__name__}: {exc}",
+                        )
+                    except Exception:
+                        # A failing/destroyed log widget must not stop queue polling.
+                        pass
+
+            # A separate, normally tiny queue protects done/error/version signals
+            # from being evicted when high-volume activity updates fill the UI queue.
+            for _ in range(20):
+                try:
+                    kind, payload = self._ui_control_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_ui_event(kind, payload)
+                except Exception as exc:
+                    try:
+                        self._append_log(
+                            "error",
+                            f"[GUI] Failed to apply control event {kind!r}: "
+                            f"{type(exc).__name__}: {exc}",
+                        )
+                    except Exception:
+                        pass
+
+            if self._dropped_ui_events and self._ui_queue.empty():
+                dropped = self._dropped_ui_events
+                self._dropped_ui_events = 0
+                self._append_log(
+                    "warn",
+                    f"[GUI] {dropped:,} stale UI update(s) were discarded to keep the activity queue bounded.",
+                )
+
+            if getattr(self, "_busy", False):
+                footer = getattr(self, "_telemetry_footer", None)
+                tel_state = getattr(self, "_pipeline_telemetry", None)
+                mailbox = getattr(self, "_transfer_mailbox", None)
+                if footer is not None and tel_state is not None:
+                    t_snap = mailbox.snapshot() if mailbox is not None else None
+                    footer.apply_snapshot(tel_state.snapshot(t_snap))
+        finally:
+            # Always keep the Tk poll alive, even if one event callback fails.
+            try:
+                self.root.after(60, self._drain_queue)
+            except tk.TclError:
+                # The main window may be closed while a worker is responding to cancellation.
+                return
+
+    def _get_dataminer(
+        self,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+        *,
+        reviewed_version: int | None = None,
+    ) -> Dataminer:
+        version = reviewed_version if reviewed_version is not None else self._effective_truth_version()
+        if version is None:
+            # A cold foreground run never waits on the daemon or holds the
+            # miner lock during discovery. Claim a completed result once.
+            generation, run = self._version_generation, self._run_token
+            probe = self._automatic_probe or self._pending_probe
+            result = None
+            if probe is not None and self._probe_current(probe):
+                probe.cancel.set()
+                if probe.result is not None and probe.result.confirmed:
+                    result = probe.result
+            try:
+                if result is None:
+                    result = version_finder._discover_version(Config.host, cancel_event=cancel_event)
+                version = result.version
+            finally:
+                self._queue_ui_event("foreground_version", (generation, run, result))
+        with self._dm_lock:
+            if self._dm is None or self._dm.version != version:
+                self._dm = Dataminer(
+                    version=version,
+                    settings=self.settings,
+                    on_log=callbacks.on_log if callbacks else None,
+                    cancel_event=cancel_event,
+                )
+            else:
+                self._dm.settings = self.settings
+            return self._dm
+
+    def _request_cancel(self) -> None:
+        self._cancel_event.set()
+        if not self._cancel_event.is_set():
+            self.stage_var.set("Finishing verified cleanup...")
+            return
+        self.stage_var.set("Stopping safely...")
+        self._append_log("warn", "Cancellation requested. Waiting for active workers and cleaning up partial files...")
+
+    # ------------------------------------------------------------------
+    # Actions: Version, Preview, Download
+    # ------------------------------------------------------------------
+    def _initialize_version_header(self) -> None:
+        pinned = self.settings.version
+        self._startup_truth_version = pinned if pinned is not None else version_finder.get_cached_version(Config.host)
+        self._sync_truth_version_label()
+        if hasattr(self, "version_status_var"):
+            self.version_status_var.set("(Pinned)" if pinned is not None else "(Checking...)")
+
+    def _supersede_probe(self) -> None:
+        self._version_generation = getattr(self, "_version_generation", 0) + 1
+        for probe in (getattr(self, "_automatic_probe", None), getattr(self, "_pending_probe", None)):
+            if probe is not None:
+                probe.cancel.set()
+        self._pending_probe = None
+        self._refresh_requested = False
+
+    def _start_automatic_probe(self) -> None:
+        if self._closing or self.settings.version is not None:
+            return
+        if self._automatic_probe is not None:
+            self._refresh_requested = self._automatic_probe.cancel.is_set()
+            return
+        if self._busy:
+            self._refresh_requested = True
+            return
+        self._supersede_probe()
+        self.version_status_var.set("(Checking...)")
+        probe = _StartupProbe(self._version_generation, Config.host, version_finder._issue_sequence(Config.host))
+        if not version_finder._AUTOMATIC_SLOT.acquire(blocking=False):
+            self._version_failed("Another check is running")
+            return
+        self._automatic_probe = probe
+        try:
+            self._automatic_thread = threading.Thread(
+                target=probe.run, args=(self._ui_control_queue,), daemon=True, name="TruthVersion"
+            )
+            self._automatic_thread.start()
+        except Exception as exc:
+            self._automatic_thread = self._automatic_probe = None
+            version_finder._AUTOMATIC_SLOT.release()
+            self._version_failed(str(exc))
+
+    def _finish_automatic_probe(self, probe: _StartupProbe) -> None:
+        if self._closing or probe is not self._automatic_probe:
+            return
+        if self._automatic_thread is not None and self._automatic_thread.is_alive():
+            self.root.after(10, self._finish_automatic_probe, probe)
+            return
+        # Keep the result accessible to a cold worker across the handoff.
+        if self._probe_current(probe):
+            self._pending_probe = probe
+        self._automatic_probe = self._automatic_thread = None
+        self._try_adopt_probe()
+
+    def _probe_current(self, probe: _StartupProbe) -> bool:
+        return (not self._closing and not probe.cancel.is_set()
+                and probe.generation == self._version_generation
+                and self.settings.version is None and probe.host == Config.host)
+
+    @contextmanager
+    def _guard_version(self):
+        """Protect nested Tk dialogs and completion-to-continuation handoffs."""
+        self._version_guard_depth = getattr(self, "_version_guard_depth", 0) + 1
+        try:
+            yield
+        finally:
+            self._version_guard_depth -= 1
+            self._schedule_adoption()
+
+    def _schedule_adoption(self) -> None:
+        if (not getattr(self, "_closing", False) and not getattr(self, "_busy", False)
+                and not self._version_guard_depth and not getattr(self, "_adoption_scheduled", False)
+                and (getattr(self, "_pending_probe", None) or getattr(self, "_refresh_requested", False))):
+            self._adoption_scheduled = True
+            self.root.after_idle(self._try_adopt_probe)
+
+    def _try_adopt_probe(self) -> None:
+        self._adoption_scheduled = False
+        if self._closing:
+            return
+        probe = self._pending_probe
+        if self._busy or self._version_guard_depth or self._delta_review is not None:
+            if (probe and self._probe_current(probe) and probe.result and probe.result.confirmed
+                    and probe.result.version != self._effective_truth_version()):
+                self.version_status_var.set("(Update pending)")
+            return
+        self._pending_probe = None
+        if probe and self._probe_current(probe):
+            if probe.result is None:
+                self._version_failed(probe.error)
+            else:
+                self._accept_version(probe.result, probe.cancel)
+        if self._refresh_requested:
+            self._start_automatic_probe()
+
+    def _version_failed(self, reason: str) -> None:
+        suffix = "Cancelled" if reason == "Cancelled" else "Check failed"
+        if self.settings.version is not None:
+            status = f"Pinned · {suffix}"
+        elif self._effective_truth_version() is not None:
+            status = f"Cached · {suffix}"
+        else:
+            status = f"{suffix} · Retry"
+        self.version_status_var.set(f"({status})")
+        self._append_log("warn", f"TruthVersion: {reason or suffix}")
+
+    def _accept_version(self, result: version_finder._VersionResult | None, cancel: threading.Event) -> None:
+        # GUI publication and generation invalidation are serialized on Tk.
+        if self._closing or cancel.is_set() or (result and result.host != Config.host):
+            return
+        if result is None:
+            self._version_failed("Discovery failed")
+            return
+        if self.settings.version is not None:
+            if result.confirmed:
+                self.version_status_var.set(f"(Pinned · Latest {result.version})")
+            else:
+                self._version_failed(result.diagnostic)
+            return
+        result = version_finder._publish_version(result, cancel)
+        if result.source != "builtin":
+            self._set_detected_truth_version(result.version)
+        if result.confirmed:
+            self.version_status_var.set("")
+            self._append_log("success", f"TruthVersion {result.version} confirmed by {result.source}.")
+            if result.diagnostic:
+                self._append_log("warn", result.diagnostic)
+        else:
+            self._version_failed(result.diagnostic)
+

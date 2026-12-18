@@ -1,0 +1,448 @@
+    def _query_table_for_unit_ids(
+        self,
+        table_name: str,
+        unit_ids: Sequence[int],
+        *,
+        table_limit: int,
+    ) -> tuple[list[MetadataSearchResult], bool]:
+        """Run one bounded exact ``unit_id`` / ``target_unit_id`` probe on ``table_name``."""
+        if not unit_ids:
+            return [], False
+        schema = self._columns(table_name)
+        available = {item["name"] for item in schema}
+        id_cols = [col for col in ("unit_id", "target_unit_id") if col in available]
+        if not id_cols:
+            return [], False
+
+        bounded_ids = tuple(int(uid) for uid in unit_ids[:8])
+        placeholders = ", ".join("?" for _ in bounded_ids)
+        where = " OR ".join(
+            f"{_quote_identifier(col)} IN ({placeholders})" for col in id_cols
+        )
+        params: list[Any] = list(bounded_ids) * len(id_cols)
+        params.append(max(1, int(table_limit)))
+        rows = self.database.fetchall(
+            f"SELECT * FROM {_quote_identifier(table_name)} WHERE {where} LIMIT ?",
+            tuple(params),
+        )
+        names = [item["name"] for item in schema]
+        out: list[MetadataSearchResult] = []
+        for row in rows:
+            values = {
+                names[index]: row[index]
+                for index in range(min(len(names), len(row)))
+            }
+            out.append(
+                MetadataSearchResult(
+                    table_name=table_name,
+                    key=self._record_key(values, schema),
+                    title=self._record_title(values),
+                    preview=self._record_preview(values),
+                    values=values,
+                    derived={
+                        **self._story_annotations(table_name, values),
+                        **self._unit_asset_annotations(table_name, values),
+                    },
+                )
+            )
+        return out, True
+
+    def _query_suggested_table_rows(
+        self,
+        table_name: str,
+        *,
+        category: str,
+        japanese_fields: Mapping[str, list[dict[str, Any]]],
+        table_limit: int,
+    ) -> tuple[list[MetadataSearchResult], bool]:
+        """Sample bounded rows from a Layer 3 feature-suggested table."""
+        schema = self._columns(table_name)
+        if category == "All Japanese text":
+            jp_cols = [item["name"] for item in japanese_fields.get(table_name, ())]
+            if not jp_cols:
+                return [], False
+            where = " OR ".join(
+                f"CAST({_quote_identifier(col)} AS TEXT) GLOB ?" for col in jp_cols
+            )
+            params: tuple[Any, ...] = tuple(JAPANESE_TEXT_GLOB for _ in jp_cols) + (
+                max(1, int(table_limit)),
+            )
+            sql = f"SELECT * FROM {_quote_identifier(table_name)} WHERE ({where}) LIMIT ?"
+        else:
+            params = (max(1, int(table_limit)),)
+            sql = f"SELECT * FROM {_quote_identifier(table_name)} LIMIT ?"
+
+        rows = self.database.fetchall(sql, params)
+        names = [item["name"] for item in schema]
+        out: list[MetadataSearchResult] = []
+        for row in rows:
+            values = {
+                names[index]: row[index]
+                for index in range(min(len(names), len(row)))
+            }
+            out.append(
+                MetadataSearchResult(
+                    table_name=table_name,
+                    key=self._record_key(values, schema),
+                    title=self._record_title(values),
+                    preview=self._record_preview(values),
+                    values=values,
+                    derived={
+                        **self._story_annotations(table_name, values),
+                        **self._unit_asset_annotations(table_name, values),
+                    },
+                )
+            )
+        return out, True
+
+    def search(
+        self,
+        query: str,
+        *,
+        category: str = "All metadata categories",
+        limit: int | None = None,
+        skill_level: int = 1,
+        unit_id: int | str | None = None,
+        browse: bool = False,
+    ) -> MetadataSearchResults:
+        """
+        Search curated metadata tables by ID or text.
+
+        Text search includes every non-BLOB column, not only columns named
+        'description'. Numeric searches also perform exact matches against common
+        identifier columns. When alias/Romaji resolution applies, the literal/ID
+        query always executes first and bounded alias-expanded hits are appended
+        strictly afterward, deduplicated by ``(table_name, record_key)``.
+        """
+        needle = str(query or "").strip()
+        if not needle and category != "Specific Unit (ID)" and not browse:
+            raise ValueError(
+                "Enter an ID/name/text query or explicitly enable category browse mode."
+            )
+        if browse and needle:
+            raise ValueError("Category browse mode requires an empty search query.")
+
+        active_limit = self.max_results if limit is None else max(
+            1, min(int(limit), self.max_results)
+        )
+        if category == "Specific Unit (ID)":
+            if unit_id is None:
+                raise ValueError("Choose a Unit from the active Master DB first.")
+            try:
+                parsed_unit_id = int(unit_id)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("Select a valid Unit ID from the active Master DB.") from exc
+            self.last_alias_resolution = None
+            return MetadataSearchResults(
+                self._search_unit_records(
+                    parsed_unit_id,
+                    needle,
+                    skill_level=skill_level,
+                    limit=active_limit,
+                ),
+                alias_resolution=None,
+            )
+        if category == "Unit skills":
+            alias_resolution = self.get_alias_catalog().resolve(needle) if needle else None
+            self.last_alias_resolution = alias_resolution
+            results = self._search_unit_skills(
+                needle,
+                skill_level=skill_level,
+                limit=active_limit,
+            )
+            if (
+                alias_resolution is not None
+                and alias_resolution.has_expansion
+                and len(results) < active_limit
+            ):
+                seen_identities = {
+                    self._result_identity(item.table_name, item.key, item.values)
+                    for item in results
+                }
+                alias_note = alias_resolution.summary_note or alias_resolution.original_query
+
+                def _append_skill_alias_hits(items: Iterable[MetadataSearchResult]) -> None:
+                    for item in items:
+                        if len(results) >= active_limit:
+                            break
+                        ident = self._result_identity(item.table_name, item.key, item.values)
+                        if ident in seen_identities:
+                            continue
+                        seen_identities.add(ident)
+                        results.append(
+                            MetadataSearchResult(
+                                table_name=item.table_name,
+                                key=item.key,
+                                title=item.title,
+                                preview=item.preview,
+                                values=item.values,
+                                derived={
+                                    **item.derived,
+                                    "Matched via alias": alias_note,
+                                },
+                            )
+                        )
+
+                if alias_resolution.resolved_unit_ids:
+                    remaining = active_limit - len(results)
+                    unit_skill_hits = self._search_unit_skills(
+                        "",
+                        skill_level=skill_level,
+                        limit=remaining,
+                        unit_ids=alias_resolution.resolved_unit_ids,
+                    )
+                    _append_skill_alias_hits(unit_skill_hits)
+
+                text_expansions = [
+                    term
+                    for term in alias_resolution.expanded_terms[:MAX_ALIAS_EXPANSIONS]
+                    if term and term.casefold() != needle.casefold()
+                ]
+                for term in text_expansions[:MAX_ALIAS_EXPANSIONS]:
+                    if len(results) >= active_limit:
+                        break
+                    remaining = active_limit - len(results)
+                    exp_hits = self._search_unit_skills(
+                        term,
+                        skill_level=skill_level,
+                        limit=remaining,
+                    )
+                    _append_skill_alias_hits(exp_hits)
+
+            return MetadataSearchResults(results, alias_resolution=alias_resolution)
+
+        alias_resolution = self.get_alias_catalog().resolve(needle) if needle else None
+        self.last_alias_resolution = alias_resolution
+
+        tables = self._resolve_tables(category, needle)
+        if not tables:
+            return MetadataSearchResults([], alias_resolution=alias_resolution)
+
+        japanese_fields = (
+            self._japanese_text_fields_by_table()
+            if category == "All Japanese text"
+            else {}
+        )
+        per_table_cap = 20 if category == "All Japanese text" else 40
+        results: list[MetadataSearchResult] = []
+        seen_identities: set[tuple[str, str]] = set()
+
+        def _append_unique(
+            items: Iterable[MetadataSearchResult],
+            *,
+            alias_note: str = "",
+        ) -> None:
+            for item in items:
+                if len(results) >= active_limit:
+                    break
+                ident = self._result_identity(item.table_name, item.key, item.values)
+                if ident in seen_identities:
+                    continue
+                seen_identities.add(ident)
+                if alias_note:
+                    item = MetadataSearchResult(
+                        table_name=item.table_name,
+                        key=item.key,
+                        title=item.title,
+                        preview=item.preview,
+                        values=item.values,
+                        derived={
+                            **item.derived,
+                            "Matched via alias": alias_note,
+                        },
+                    )
+                results.append(item)
+
+        # 1. Always run the literal/ID search first and preserve its exact ranking.
+        for table_name in tables:
+            remaining = active_limit - len(results)
+            if remaining <= 0:
+                break
+            table_limit = min(remaining, per_table_cap)
+            matched_rows, _executed = self._query_table_for_term(
+                table_name,
+                needle,
+                category=category,
+                japanese_fields=japanese_fields,
+                table_limit=table_limit,
+            )
+            _append_unique(matched_rows)
+
+        # 2. Bounded alias expansion strictly after literal/ID hits.
+        if (
+            alias_resolution is not None
+            and alias_resolution.has_expansion
+            and len(results) < active_limit
+        ):
+            probe_count = 0
+            alias_note = alias_resolution.summary_note or alias_resolution.original_query
+
+            # Prioritize suggested_tables and unit-bearing tables within the 64-probe ceiling.
+            table_set = set(tables)
+            priority_order: list[str] = []
+            for name in (*alias_resolution.suggested_tables, *_ALIAS_PRIORITY_TABLES, *tables):
+                if name in table_set and name not in priority_order:
+                    priority_order.append(name)
+
+            # 2a. Resolved Unit IDs via bounded IN (...) probes (one probe per table).
+            if alias_resolution.resolved_unit_ids:
+                for table_name in priority_order:
+                    if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
+                        break
+                    remaining = active_limit - len(results)
+                    table_limit = min(remaining, per_table_cap)
+                    unit_rows, executed = self._query_table_for_unit_ids(
+                        table_name,
+                        alias_resolution.resolved_unit_ids,
+                        table_limit=table_limit,
+                    )
+                    if executed:
+                        probe_count += 1
+                    _append_unique(unit_rows, alias_note=alias_note)
+
+            # 2b. Canonical text expansions (at most MAX_ALIAS_EXPANSIONS = 4).
+            text_expansions = [
+                term
+                for term in alias_resolution.expanded_terms[:MAX_ALIAS_EXPANSIONS]
+                if term and term.casefold() != needle.casefold()
+            ]
+            for term in text_expansions[:MAX_ALIAS_EXPANSIONS]:
+                if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
+                    break
+                for table_name in priority_order:
+                    if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
+                        break
+                    remaining = active_limit - len(results)
+                    table_limit = min(remaining, per_table_cap)
+                    exp_rows, executed = self._query_table_for_term(
+                        table_name,
+                        term,
+                        category=category,
+                        japanese_fields=japanese_fields,
+                        table_limit=table_limit,
+                    )
+                    if executed:
+                        probe_count += 1
+                    _append_unique(exp_rows, alias_note=alias_note)
+
+            # 2c. Feature-suggested tables (Layer 3), bounded to the shared probe budget.
+            for table_name in alias_resolution.suggested_tables:
+                if len(results) >= active_limit or probe_count >= MAX_ALIAS_TABLE_PROBES:
+                    break
+                if table_name not in table_set:
+                    continue
+                remaining = active_limit - len(results)
+                table_limit = min(remaining, per_table_cap)
+                feat_rows, executed = self._query_suggested_table_rows(
+                    table_name,
+                    category=category,
+                    japanese_fields=japanese_fields,
+                    table_limit=table_limit,
+                )
+                if executed:
+                    probe_count += 1
+                _append_unique(feat_rows, alias_note=alias_note)
+
+        return MetadataSearchResults(results, alias_resolution=alias_resolution)
+
+    @staticmethod
+    def _display_number(value: float | int) -> str:
+        number = float(value)
+        if number.is_integer():
+            return str(int(number))
+        return f"{number:g}"
+
+    def _skill_action_level_analysis(
+        self, action: dict[str, Any], skill_level: int
+    ) -> dict[str, Any]:
+        """
+        Calculate only the skill-action patterns supported by the supplied DB.
+
+        action_type 1: a1 + a2 * skill level + a3 * relevant attack stat.
+        action_type 10 and 90: a2 + a3 * skill level for the observed stat
+        effect rows. Other action types remain raw to avoid inventing formulas.
+        """
+        action_type = int(action.get("action_type") or 0)
+        value_1 = float(action.get("action_value_1") or 0)
+        value_2 = float(action.get("action_value_2") or 0)
+        value_3 = float(action.get("action_value_3") or 0)
+        description = _as_text(action.get("description"))
+        display = _as_text(action.get("level_up_disp"))
+
+        if (
+            action_type == 1
+            and int(action.get("class_id") or 0) in (1, 2)
+            and "{0}" in description
+        ):
+            attack_stat = (
+                "Physical ATK" if int(action.get("class_id") or 0) == 1
+                else "Magic ATK"
+            )
+            level_component = value_1 + value_2 * skill_level
+            formula = (
+                f"{self._display_number(value_1)} + "
+                f"{self._display_number(value_2)} × Skill Lv + "
+                f"{self._display_number(value_3)} × {attack_stat}"
+            )
+            selected_formula = (
+                f"{self._display_number(level_component)} + "
+                f"{self._display_number(value_3)} × {attack_stat}"
+            )
+            return {
+                "formula_status": "verified_pattern",
+                "formula": formula,
+                "selected_level": skill_level,
+                "level_component": level_component,
+                "resolved_description": description.replace(
+                    "{0}", f"({selected_formula})"
+                ),
+                "resolved_level_up_display": display.replace(
+                    "{0}", f"({selected_formula})"
+                ) if display else "",
+                "note": (
+                    "This is a damage formula preview. Final damage still depends "
+                    "on the character's attack stat and battle modifiers."
+                ),
+            }
+
+        if (
+            action_type in (10, 90)
+            and value_1 == 1.0
+            and "{0}" in description
+        ):
+            amount = value_2 + value_3 * skill_level
+            formula = (
+                f"{self._display_number(value_2)} + "
+                f"{self._display_number(value_3)} × Skill Lv"
+            )
+            effect_family = (
+                "regular stat effect" if action_type == 10
+                else "start-of-battle stat effect"
+            )
+            return {
+                "formula_status": "verified_pattern",
+                "formula": formula,
+                "selected_level": skill_level,
+                "calculated_amount": amount,
+                "resolved_description": description.replace(
+                    "{0}", self._display_number(amount)
+                ),
+                "resolved_level_up_display": display.replace(
+                    "{0}", self._display_number(amount)
+                ) if display else "",
+                "note": (
+                    f"Calculated from the observed action_type {action_type} "
+                    f"{effect_family} fields. Other action parameters remain "
+                    "available in the raw record."
+                ),
+            }
+
+        return {
+            "formula_status": "raw_only",
+            "selected_level": skill_level,
+            "note": (
+                f"No verified level formula is implemented for action_type "
+                f"{action_type}. All original action values are preserved below."
+            ),
+        }
+

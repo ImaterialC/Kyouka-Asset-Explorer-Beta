@@ -1,0 +1,98 @@
+# `tests/test_gui_settings_and_presets.py` — 1595L | 70.8 KB | `python_ast` (valid) | Base: `4235823` | sha256-lf:7822326a638b
+> Cite original lines (`orig_line = slice_start + local_line - 1`). Cross-slice: `GuiSettingsAndPresetTests` [1-3]
+
+## Context
+- **Imports:** `__future__`, `queue`, `tempfile`, `threading`, `unittest`, `pathlib`, `types`, `src`; 10 deferred
+- **Classes (3):**
+  - `FakeValue` L29-37 [1]
+  - `FakeBusyWidget` L40-85 [1]
+  - `GuiSettingsAndPresetTests(unittest.TestCase)` L88-1591 [1-3]
+
+## Slices
+
+| # | Slice | Orig Lines | KB | Span |
+|---:|---|---:|---:|---|
+| 1 | [`01_L1-542.py.txt`](01_L1-542.py.txt) | 1-542 | 23.3 | module: `__init__`..`test_sending_manifest_to_download_clears_old_preset_selection` (29) |
+| 2 | [`02_L543-1081.py.txt`](02_L543-1081.py.txt) | 543-1081 | 22.9 | GuiSettingsAndPresetTests: `test_video_preset_requires_live_verification_before_changing_filters`..`test_specific_unit_search_passes_selected_database_unit_id` (26) |
+| 3 | [`03_L1082-1595.py.txt`](03_L1082-1595.py.txt) | 1082-1595 | 24.6 | GuiSettingsAndPresetTests: `test_metadata_queue_keeps_exact_path_and_hash_targets`..`test_legacy_user_presets_coexist_nondestructively_with_stage2_builtins` (13) |
+
+## Symbols
+
+### `class FakeValue` (29-37) [1]
+- `__init__` 30-31 [1]
+- `get` 33-34 [1]
+- `set` 36-37 [1]
+
+### `class FakeBusyWidget` (40-85) [1]
+- `__init__` 41-46 [1]
+- `winfo_children` 48-49 [1]
+- `winfo_class` 51-52 [1]
+- `winfo_exists` 54-55 [1]
+- `instate` 57-63 [1]
+- `state` 65-76 [1]
+- `cget` 78-81 [1]
+- `configure` 83-85 [1]
+
+### `class GuiSettingsAndPresetTests` (88-1591) [1-3]
+- `test_danger_motion_reuses_visible_popup` 89-102 [1]
+- `test_danger_tooltip_marker_and_wcag_contrast` 104-116 [1]
+  - `luminance` 110-113 [1]
+- `test_raw_consent_is_consumed_before_dispatch_and_never_saved` 118-146 [1]
+  - `dispatch` 132-134 [1]
+- `test_aborted_download_and_unrelated_background_run_disarm_cleanup` 148-172 [1]
+- `test_control_events_survive_a_full_activity_queue` 174-189 [1]
+- `test_control_event_is_processed_after_stale_activity_updates` 191-208 [1]
+- `test_queue_poll_reschedules_when_a_control_callback_raises` 210-229 [1]
+  - `broken_callback` 220-221 [1]
+- `test_busy_state_locks_actions_but_preserves_cancel_and_save_log` 231-268 [1]
+- `test_background_task_can_switch_to_activity_log_before_start` 270-289 [1]
+- `test_log_tab_has_a_specific_hover_explanation` 291-301 [1]
+- `test_busy_state_blocks_direct_queue_filter_preset_and_log_mutations` 303-327 [1]
+- `test_save_settings_persists_and_applies_selected_output_directory` 329-405 [1]
+- `test_exact_bundle_target_uses_all_content_without_mutating_saved_settings` 407-421 [1]
+- `test_audio_and_video_exact_targets_keep_user_bundle_content_profile` 423-437 [1]
+- `test_master_db_update_closes_cached_connection_before_replacing_database` 439-478 [1]
+- `test_master_db_status_reports_bundled_snapshot_when_active_file_is_missing` 480-499 [1]
+- `test_exact_target_handoff_returns_to_download_workspace` 501-508 [1]
+- `test_sending_manifest_to_download_clears_old_preset_selection` 510-541 [1]
+- `test_video_preset_requires_live_verification_before_changing_filters` 543-576 [2]
+- `test_filter_validation_accepts_the_new_cdn_path_field` 578-591 [2]
+- `test_filter_fields_keep_explicit_scopes_without_hidden_extra_join` 593-609 [2]
+- `test_video_scope_explains_raw_download_vs_mp4_conversion` 611-616 [2]
+- `test_describe_filter_scope_handles_mixed_manifests_audio_acb_and_cdn_roots` 618-639 [2]
+- `test_all_cdn_paths_preset_clears_target_filters_and_bundle_content_limits` 641-674 [2]
+- `test_manual_filter_edit_clears_stale_preset_selection` 676-689 [2]
+- `test_manual_edit_during_preset_application_keeps_verified_selection` 691-702 [2]
+- `test_expected_preset_no_match_clears_selection_and_preserves_filters` 705-733 [2]
+- `test_preset_tooltip_shows_last_verification_status` 735-746 [2]
+- `test_double_clicking_preset_triggers_verification_and_application` 749-770 [2]
+- `test_delta_review_paginates_large_target_lists_without_truncating_counts` 772-793 [2]
+- `test_manifest_inspect_paging_searches_original_cdn_path` 795-806 [2]
+- `test_delta_review_search_with_no_matches_returns_an_empty_page` 808-823 [2]
+- `test_delta_review_search_and_page_clamping_are_consistent` 825-854 [2]
+- `test_help_menu_commands_have_beginner_tooltips` 856-869 [2]
+- `test_preview_display_rows_include_every_real_target` 871-907 [2]
+- `test_start_preview_switches_to_main_preview_tab_before_running` 909-929 [2]
+- `test_master_db_status_has_compact_visible_state_and_tooltip_details` 931-949 [2]
+- `test_missing_master_db_disables_metadata_actions_but_shows_install_guidance` 952-975 [2]
+- `test_installed_master_db_hides_missing_notice_and_reenables_metadata` 977-992 [2]
+- `test_metadata_category_only_shows_skill_level_for_unit_skills` 994-1004 [2]
+- `test_specific_unit_category_shows_dynamic_unit_picker` 1007-1024 [2]
+- `test_empty_metadata_query_prompts_to_browse_selected_category` 1026-1038 [2]
+- `test_cancelled_empty_metadata_browse_does_not_start_search` 1040-1051 [2]
+- `test_specific_unit_search_passes_selected_database_unit_id` 1053-1080 [2]
+- `test_metadata_queue_keeps_exact_path_and_hash_targets` 1082-1116 [3]
+- `test_metadata_results_retain_truth_version_when_settings_change` 1118-1139 [3]
+- `test_queue_preview_version_warning_retry_and_cancel` 1141-1217 [3]
+- `test_invalid_filter_expands_on_action_only` 1219-1233 [3]
+- `test_metadata_queue_identity_includes_hash` 1235-1243 [3]
+- `test_delta_download_handoff_forwards_user_profile_conversions_and_authoritative_refresh` 1246-1332 [3]
+  - `run_task` 1272-1275 [3]
+- `test_master_db_update_routes_failure_through_custom_error_handler` 1334-1385 [3]
+  - `run_task` 1358-1366 [3]
+- `test_saved_preset_round_trip_restores_selected_cdn_path_in_gui` 1387-1473 [3]
+- `test_failed_queue_refresh_reports_recovery_error_without_crashing` 1476-1491 [3]
+- `test_retry_button_reports_corrupt_queue_and_does_not_start_worker` 1493-1509 [3]
+- `test_auto_version_event_replaces_miner_on_next_lookup_without_touching_worker` 1513-1537 [3]
+- `test_version_event_respects_pinned_settings_and_preview` 1539-1550 [3]
+- `test_legacy_user_presets_coexist_nondestructively_with_stage2_builtins` 1552-1591 [3]

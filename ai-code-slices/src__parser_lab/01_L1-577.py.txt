@@ -1,0 +1,577 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import re
+import struct
+import sys
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, Mapping
+from uuid import uuid4
+
+from . import __version__
+from .asset_bundle import MAX_BUNDLE_JAPANESE_TEXT_BYTES, _get_unitypy
+from .bundle_content_index import (
+    BundleContentProfile,
+    TextAssetPayloadKind,
+    classify_text_asset_name,
+    sniff_text_asset_payload,
+)
+from .coneshell_v3 import V3_MAGIC, inspect_cdb_v3
+from .monobehaviour_extractors import (
+    UnityHierarchyResolver,
+    classify_ui_text_component,
+    extract_ui_component_texts,
+)
+from .story_deserializer import extract_story_command_texts
+from .translation_export import contains_japanese_text
+from .typetree_provider import load_typetree_provider, resolve_env_unity_version
+from .unity_text import (
+    CORPUS_EXTRACTION_BOUNDS,
+    decode_text_asset_payload,
+    extract_japanese_text_fields_detailed,
+    extract_text_asset_fields_detailed,
+    has_game_specific_typetree,
+    read_monobehaviour_header_safe,
+    read_monobehaviour_typetree_checked,
+    read_monoscript_metadata,
+)
+
+StageStatus = Literal["passed", "partial", "failed", "skipped", "unsupported"]
+SUPPORTED_UNITY_SUFFIXES = {".unity3d", ".asset"}
+# Match the raw TextAsset byte ceiling used by the normal Unity inventory path.
+MAX_PARSER_LAB_STORY_PAYLOAD_BYTES = MAX_BUNDLE_JAPANESE_TEXT_BYTES
+CDB_EXTENSIONS = {".cdb"}
+SIGNATURE_EXTENSIONS = {".sig"}
+SUPPORTED_OBJECT_TYPES = {
+    "TextAsset",
+    "Texture2D",
+    "Sprite",
+    "MonoBehaviour",
+    "ScriptableObject",
+}
+
+
+@dataclass
+class ParserLabStage:
+    name: str
+    status: StageStatus
+    message: str
+    metrics: dict[str, int | float | str | bool] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ParserLabReport:
+    input_path: str
+    input_name: str
+    extension: str
+    inspected_at_utc: str
+    operating_system: str
+    python_version: str
+    application_version: str
+    unitypy_version: str = ""
+    byte_size: int | None = None
+    actual_md5: str = ""
+    sha256: str = ""
+    expected_size: int | None = None
+    expected_md5: str = ""
+    expected_sha256: str = ""
+    expected_output_sha256: str = ""
+    format_candidate: str = "unknown"
+    outcome: str = "failed"
+    first_failed_stage: str = ""
+    first_blocked_stage: str = ""
+    rsa_signature: dict[str, Any] = field(default_factory=dict)
+    aes_gcm: dict[str, Any] = field(default_factory=dict)
+    sqlite_summary: dict[str, Any] = field(default_factory=dict)
+    output_sha256: str = ""
+    output_path: str = ""
+    output_promoted: bool = False
+    warnings: list[str] = field(default_factory=list)
+    serialized_file_count: int | None = None
+    object_count: int = 0
+    object_scan_truncated: bool = False
+    object_type_counts: dict[str, int] = field(default_factory=dict)
+    object_read_failures: int = 0
+    supported_payload_objects: int = 0
+    successfully_read_payload_objects: int = 0
+    unparsed_script_objects: int = 0
+    text_decode_failures: int = 0
+    japanese_text_field_count: int = 0
+    japanese_text_samples: list[dict[str, str | int]] = field(default_factory=list)
+    story_text_asset_count: int = 0
+    story_payload_bytes: int = 0
+    story_payload_limit_exceeded: bool = False
+    story_command_count: int = 0
+    story_japanese_command_count: int = 0
+    story_command_id_counts: dict[str, int] = field(default_factory=dict)
+    story_command_id_counts_truncated: bool = False
+    story_parse_failures: int = 0
+    story_decode_warnings: int = 0
+    story_text_assets: list[dict[str, str | int]] = field(default_factory=list)
+    text_extraction_truncated: bool = False
+    text_truncation_reasons: list[str] = field(default_factory=list)
+    text_asset_payload_kinds: dict[str, int] = field(default_factory=dict)
+    unparsed_monobehaviour_classes: dict[str, int] = field(default_factory=dict)
+    typetree_mode: str = "none"
+    typetree_status: str = "disabled"
+    typetree_fingerprint: str = ""
+    ui_text_component_count: int = 0
+    ui_text_components: list[dict[str, Any]] = field(default_factory=list)
+    stages: list[ParserLabStage] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _normalize_expected_md5(value: str | None) -> str:
+    digest = str(value or "").strip().casefold()
+    if digest and re.fullmatch(r"[0-9a-f]{32}", digest) is None:
+        raise ValueError("Expected manifest MD5 must be exactly 32 hexadecimal characters.")
+    return digest
+
+
+def _normalize_expected_sha256(value: str | None, label: str = "Expected SHA-256") -> str:
+    digest = str(value or "").strip().casefold()
+    if digest and re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError(f"{label} must be exactly 64 hexadecimal characters.")
+    return digest
+
+
+def _value(data: Any, key: str, default: Any = None) -> Any:
+    if isinstance(data, Mapping):
+        return data.get(key, default)
+    return getattr(data, key, default)
+
+
+def _bounded_error(value: object, limit: int = 500) -> str:
+    text = f"{type(value).__name__}: {value}"
+    return text[:limit]
+
+
+def _add_stage(
+    report: ParserLabReport,
+    name: str,
+    status: StageStatus,
+    message: str,
+    *,
+    metrics: dict[str, int | float | str | bool] | None = None,
+    errors: list[str] | None = None,
+) -> None:
+    report.stages.append(
+        ParserLabStage(
+            name=name,
+            status=status,
+            message=message,
+            metrics=metrics or {},
+            errors=(errors or [])[:50],
+        )
+    )
+    if status == "failed" and not report.first_failed_stage:
+        report.first_failed_stage = name
+    if status in {"partial", "failed", "unsupported"} and not report.first_blocked_stage:
+        report.first_blocked_stage = name
+
+
+def _finalize(report: ParserLabReport, *, forced_outcome: str = "") -> ParserLabReport:
+    statuses = [stage.status for stage in report.stages]
+    if "failed" in statuses:
+        report.outcome = "failed"
+    elif "unsupported" in statuses:
+        report.outcome = "unsupported"
+    elif "partial" in statuses or forced_outcome == "partial":
+        report.outcome = "partial"
+    else:
+        report.outcome = "complete"
+    return report
+
+
+def _bounded_story_payload(
+    raw_payload: Any,
+    max_bytes: int,
+) -> tuple[bytearray | bytes | None, int]:
+    """Restore Story bytes without allocating an unbounded UTF-8 copy.
+
+    For UnityPy strings, encode in bounded chunks and stop as soon as the
+    remaining aggregate byte budget would be exceeded. A size of -1 means the
+    full encoded size was intentionally not materialized.
+    """
+    if isinstance(raw_payload, str):
+        encoded = bytearray()
+        for offset in range(0, len(raw_payload), 64 * 1024):
+            chunk = raw_payload[offset : offset + 64 * 1024].encode(
+                "utf-8",
+                errors="surrogateescape",
+            )
+            if len(encoded) + len(chunk) > max_bytes:
+                return None, -1
+            encoded.extend(chunk)
+        return encoded, len(encoded)
+    if isinstance(raw_payload, memoryview):
+        payload_size = raw_payload.nbytes
+        if payload_size > max_bytes:
+            return None, payload_size
+        return raw_payload.tobytes(), payload_size
+    if isinstance(raw_payload, (bytes, bytearray)):
+        payload_size = len(raw_payload)
+        if payload_size > max_bytes:
+            return None, payload_size
+        return bytes(raw_payload), payload_size
+    raise TypeError("Story TextAsset payload is not a string or bytes-like value.")
+
+
+def _hash_file(path: Path) -> tuple[int, str, str]:
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha256 = hashlib.sha256()
+    byte_count = 0
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            byte_count += len(chunk)
+            md5.update(chunk)
+            sha256.update(chunk)
+    return byte_count, md5.hexdigest(), sha256.hexdigest()
+
+
+def _append_text_samples(
+    report: ParserLabReport,
+    *,
+    path_id: int,
+    object_type: str,
+    object_name: str,
+    fields: tuple[Any, ...],
+    max_samples: int,
+) -> None:
+    report.japanese_text_field_count += len(fields)
+    for item in fields:
+        if len(report.japanese_text_samples) >= max_samples:
+            return
+        source_text = str(getattr(item, "source_text", "") or "")
+        field_path = str(getattr(item, "field_path", "") or "")
+        report.japanese_text_samples.append(
+            {
+                "path_id": path_id,
+                "object_type": object_type,
+                "object_name": object_name[:200],
+                "field_path": field_path[:400],
+                "source_text": source_text[:500],
+            }
+        )
+
+
+def _inspect_unity_bundle(
+    report: ParserLabReport,
+    path: Path,
+    *,
+    max_objects: int,
+    max_text_samples: int,
+    typetree_path: Path | str | None = None,
+) -> None:
+    try:
+        unitypy = _get_unitypy()
+    except Exception as exc:
+        _add_stage(
+            report,
+            "unitypy_load",
+            "failed",
+            "UnityPy could not be initialized.",
+            errors=[_bounded_error(exc)],
+        )
+        return
+
+    if unitypy is None:
+        _add_stage(
+            report,
+            "unitypy_load",
+            "failed",
+            "UnityPy is unavailable. Install the project dependencies before inspecting Unity samples.",
+        )
+        return
+
+    try:
+        env = unitypy.load(str(path))
+    except Exception as exc:
+        _add_stage(
+            report,
+            "unitypy_load",
+            "failed",
+            "UnityPy could not open the sample as a Unity environment.",
+            errors=[_bounded_error(exc)],
+        )
+        return
+
+    report.unitypy_version = str(getattr(unitypy, "__version__", "") or "unknown")
+    serialized_count: int | None = None
+    serialized_inventory_error = ""
+    try:
+        files = getattr(env, "files", None)
+        if files is not None:
+            serialized_count = len(files)
+    except Exception as exc:
+        serialized_inventory_error = _bounded_error(exc)
+    report.serialized_file_count = serialized_count
+
+    try:
+        unity_version = resolve_env_unity_version(env, default="")
+    except Exception as exc:
+        unity_version = "unavailable"
+        if not serialized_inventory_error:
+            serialized_inventory_error = f"Unity version metadata: {_bounded_error(exc)}"
+    try:
+        provider = load_typetree_provider(typetree_path, strict=False)
+    except Exception as exc:
+        provider = None
+        report.typetree_mode = "error"
+        report.typetree_status = "error"
+        report.typetree_fingerprint = ""
+        err_warn = f"TypeTree provider error: {_bounded_error(exc, 300)}"
+        if err_warn not in report.warnings and len(report.warnings) < 50:
+            report.warnings.append(err_warn)
+        provider_degraded = True
+    else:
+        report.typetree_mode = provider.mode
+        report.typetree_status = provider.status
+        report.typetree_fingerprint = provider.typetree_fingerprint
+        for warn in provider.warnings:
+            if warn not in report.warnings and len(report.warnings) < 50:
+                report.warnings.append(warn)
+        attach_warnings: list[str] = []
+        attached_gen = provider.attach_to_environment(
+            env,
+            unity_version="" if unity_version == "unavailable" else unity_version,
+            warnings_out=attach_warnings,
+        )
+        for warn in attach_warnings:
+            if warn not in report.warnings and len(report.warnings) < 50:
+                report.warnings.append(warn)
+        if provider.active and attached_gen is None:
+            report.typetree_status = "error"
+        provider_degraded = report.typetree_mode != "none" and report.typetree_status in {
+            "unavailable_dependency",
+            "error",
+        }
+    _add_stage(
+        report,
+        "unitypy_load",
+        "passed",
+        (
+            "UnityPy loaded the sample. Container block/decompression details are handled internally by UnityPy and are not exposed as a separate public stage."
+        ),
+        metrics={"unity_version": unity_version[:80]},
+    )
+    if serialized_inventory_error:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "partial",
+            "UnityPy loaded the sample, but its SerializedFile inventory could not be read.",
+            errors=[serialized_inventory_error],
+        )
+    elif serialized_count is None or serialized_count == 0:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "partial",
+            "UnityPy did not expose a non-empty SerializedFile inventory for this sample.",
+            metrics={"serialized_file_count": serialized_count if serialized_count is not None else -1},
+        )
+    else:
+        _add_stage(
+            report,
+            "serialized_file_open",
+            "passed",
+            "UnityPy exposed a non-empty SerializedFile inventory.",
+            metrics={"serialized_file_count": serialized_count},
+        )
+
+    object_count = 0
+    objects = None
+    obj = None
+    data = None
+    raw_payload = None
+    serialized_tree = None
+    fields: tuple[Any, ...] = ()
+    read_errors: list[str] = []
+    read_failure_count = 0
+    iterator_error: str = ""
+    scan_truncated = False
+    script_unparsed = 0
+    decode_failures = 0
+    supported_payload_objects = 0
+    successfully_read_payload_objects = 0
+    object_types: dict[str, int] = {}
+    text_samples_before = report.japanese_text_field_count
+    story_text_asset_count = 0
+    story_payload_bytes = 0
+    story_payload_limit_exceeded = False
+    story_scan_incomplete = False
+    story_command_count = 0
+    story_japanese_command_count = 0
+    story_command_id_counts: dict[str, int] = {}
+    story_command_id_counts_truncated = False
+    story_parse_failures = 0
+    story_decode_warnings = 0
+    story_truncated = False
+    story_parse_errors: list[str] = []
+    story_text_assets: list[dict[str, str | int]] = []
+    text_truncation_reasons_set: set[str] = set()
+    text_asset_payload_kinds: dict[str, int] = {}
+    unparsed_monobehaviour_classes: dict[str, int] = {}
+    hierarchy_resolver = UnityHierarchyResolver()
+    pending_ui_components: list[tuple[int, str, str, str, str, str, str, Any, tuple[tuple[str, str], ...]]] = []
+
+    try:
+        try:
+            objects = iter(env.objects)
+        except Exception as exc:
+            objects = None
+            iterator_error = _bounded_error(exc)
+
+        while objects is not None and object_count < max_objects:
+            try:
+                obj = next(objects)
+            except StopIteration:
+                break
+            except Exception as exc:
+                iterator_error = _bounded_error(exc)
+                break
+
+            object_count += 1
+            try:
+                object_type = str(_value(_value(obj, "type"), "name", "") or "Unknown")
+            except Exception as exc:
+                read_failure_count += 1
+                if len(read_errors) < 50:
+                    read_errors.append(f"object #{object_count}: {_bounded_error(exc)}")
+                continue
+
+            object_type = object_type[:100] or "Unknown"
+            if object_type in object_types or len(object_types) < 100:
+                object_types[object_type] = object_types.get(object_type, 0) + 1
+            else:
+                object_types["Other / additional types"] = (
+                    object_types.get("Other / additional types", 0) + 1
+                )
+            if object_type in {"GameObject", "Transform", "RectTransform"}:
+                hierarchy_resolver.register_object(obj)
+                continue
+            if object_type not in SUPPORTED_OBJECT_TYPES:
+                continue
+            if object_type in {"TextAsset", "MonoBehaviour", "ScriptableObject"}:
+                supported_payload_objects += 1
+
+            try:
+                path_id = int(_value(obj, "path_id", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                path_id = 0
+
+            if object_type in {"Texture2D", "Sprite"}:
+                # Count image objects without decoding large texture payloads.
+                continue
+
+            if object_type == "TextAsset" and (
+                story_payload_limit_exceeded
+                or story_payload_bytes >= MAX_PARSER_LAB_STORY_PAYLOAD_BYTES
+            ):
+                # Once the aggregate Story budget is exhausted, identify later
+                # Story TextAssets by name only. UnityPy's peek_name() reads the
+                # name field without materializing the complete m_Script value.
+                try:
+                    peek_name = getattr(obj, "peek_name", None)
+                    if not callable(peek_name):
+                        raise RuntimeError(
+                            "UnityPy TextAsset exposes no peek_name(); refusing an unbounded read."
+                        )
+                    object_name = str(peek_name() or "")
+                    if not object_name:
+                        raise RuntimeError(
+                            "UnityPy could not peek the TextAsset name after the Story payload budget."
+                        )
+                except Exception as exc:
+                    # We cannot prove this remaining TextAsset is non-Story, so
+                    # the Story scan must be reported as incomplete.
+                    story_scan_incomplete = True
+                    if story_payload_bytes >= MAX_PARSER_LAB_STORY_PAYLOAD_BYTES:
+                        story_payload_limit_exceeded = True
+                    read_failure_count += 1
+                    if len(read_errors) < 50:
+                        read_errors.append(
+                            f"path_id={path_id} type=TextAsset name peek: {_bounded_error(exc)}"
+                        )
+                    continue
+
+                if classify_text_asset_name(object_name, path.name) == BundleContentProfile.STORY_ONLY.value:
+                    story_payload_limit_exceeded = True
+                    story_text_asset_count += 1
+                    if len(story_text_assets) < 50:
+                        story_text_assets.append(
+                            {
+                                "path_id": path_id,
+                                "object_name": object_name[:200],
+                                "payload_bytes": -1,
+                                "command_count": 0,
+                                "japanese_command_count": 0,
+                                "parser_status": "skipped_limit",
+                            }
+                        )
+                    continue
+
+            if object_type == "TextAsset" and not story_payload_limit_exceeded:
+                # A single oversized Story TextAsset would otherwise be fully
+                # materialized by UnityPy before the byte budget can inspect m_Script.
+                # Use the serialized object size as a conservative upper bound and
+                # peek its name before reading only when that upper bound exceeds
+                # the remaining Story budget.
+                remaining_payload_budget = (
+                    MAX_PARSER_LAB_STORY_PAYLOAD_BYTES - story_payload_bytes
+                )
+                try:
+                    serialized_object_size = int(_value(obj, "byte_size", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    serialized_object_size = 0
+                if serialized_object_size > remaining_payload_budget:
+                    peek_name = getattr(obj, "peek_name", None)
+                    if not callable(peek_name):
+                        story_scan_incomplete = True
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight: UnityPy has no peek_name(); oversized TextAsset skipped conservatively."
+                            )
+                        continue
+                    try:
+                        peeked_name = str(peek_name() or "")
+                    except Exception as exc:
+                        story_scan_incomplete = True
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight name peek: {_bounded_error(exc)}"
+                            )
+                        continue
+                    if not peeked_name:
+                        story_scan_incomplete = True
+                        read_failure_count += 1
+                        if len(read_errors) < 50:
+                            read_errors.append(
+                                f"path_id={path_id} type=TextAsset preflight: UnityPy returned no name for an oversized TextAsset; skipped conservatively."
+                            )
+                        continue
+                    if classify_text_asset_name(peeked_name, path.name) == BundleContentProfile.STORY_ONLY.value:
+                        story_payload_limit_exceeded = True
+                        story_text_asset_count += 1
+                        if len(story_text_assets) < 50:
+                            story_text_assets.append(
+                                {
+                                    "path_id": path_id,
+                                    "object_name": peeked_name[:200],
+                                    "payload_bytes": -1,
+                                    "command_count": 0,
+                                    "japanese_command_count": 0,
+                                    "parser_status": "skipped_limit",
+                                }
+                            )
