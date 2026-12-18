@@ -3881,6 +3881,14 @@ class KyoukaAssetExplorerApp:
         except_filter: str,
         cdn_path_filter: str = "*",
     ) -> tuple[Any, ...]:
+        version = self._effective_truth_version()
+        if version is None:
+            version = getattr(self, "_handoff_version", None)
+        if version is None:
+            # A cold preview may resolve a version without confirming it for the header.
+            preview = getattr(self, "_last_preview", None)
+            if preview is not None and preview.request_key:
+                version = preview.request_key[-1]
         return (
             manifest_filter,
             bundle_filter,
@@ -3893,7 +3901,7 @@ class KyoukaAssetExplorerApp:
             self._exact_target_requires_all_content,
             str(getattr(self.settings, "typetree_path", "") or "").strip(),
             str(self.settings.resolve_output_dir()),
-            self._effective_truth_version(),
+            version,
         )
 
     def _on_asset_content_profile_changed(self, _event: Any = None) -> None:

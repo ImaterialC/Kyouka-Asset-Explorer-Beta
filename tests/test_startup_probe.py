@@ -213,6 +213,59 @@ class StartupProbeTests(unittest.TestCase):
         self.assertEqual(app._get_dataminer.call_args.kwargs["reviewed_version"], 200)
         self.assertIs(app._get_dataminer.return_value.datamine.call_args.kwargs["preview"], preview)
 
+    def test_unconfirmed_resolved_preview_survives_summary(self):
+        from src.dataminer import DataminePreview
+        from src.preset_capabilities import PresetCapabilityKind, capability_profile_for_kind
+
+        app = self.app
+        app._invalidate_download_preview = Mock()
+        app._queue_active = Mock(return_value=False)
+        app._active_capability_profile = Mock(return_value=capability_profile_for_kind(
+            PresetCapabilityKind.ASSET_BUNDLE
+        ))
+        app._effective_filters = Mock(return_value=("manifest", "", "", False, "a/"))
+        app._effective_except_filter = Mock(return_value="")
+        app._settings_for_current_target = Mock(return_value=app.settings)
+        app._exact_target_requires_all_content = False
+        app._run_in_background = Mock()
+        app._populate_preview_tree = Mock()
+        app.filter_status_label = Mock()
+        app.asset_content_profile_var = Mock()
+        app.asset_content_profile_var.get.return_value = "all bundle content"
+        app.notebook = app.preview_tab = app.preview_summary_var = app.progress_pct_var = Mock()
+        app.action_target_summary_var = app.action_preview_summary_var = Mock()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        preview = DataminePreview(request_key=("miner", 10068510), bundles=[SimpleNamespace(size=1)])
+
+        for handoff in (10068510, None):
+            with self.subTest(handoff=handoff):
+                app._handoff_version = handoff
+                app.preview_tree.reset_mock()
+                app.preview_tree.get_children.return_value = ()
+                app._effective_filters.return_value = ("manifest", "", "", False, "a/")
+                app._startup_truth_version = None
+                app._start_preview()
+                app.preview_tree.delete.reset_mock()
+                app.preview_tree.get_children.return_value = ("row",)
+                with patch("src.gui._preview_display_rows", return_value=[("row",)]):
+                    app._run_in_background.call_args.kwargs["on_done"](preview)
+                self.assertEqual(app._last_preview_key[-1], 10068510)
+                app.preview_tree.delete.assert_not_called()
+                self.assertIn("Preview: 1 files", app.action_preview_summary_var.set.call_args.args[0])
+                self.assertIsNone(app._effective_truth_version())
+                self.assertIsNone(app.settings.version)
+                self.assertFalse(self.cache.exists())
+
+                app._effective_filters.return_value = ("changed", "", "", False, "a/")
+                app._update_download_action_summary()
+                app.preview_tree.delete.assert_called_once_with("row")
+                app.preview_tree.delete.reset_mock()
+                app._effective_filters.return_value = ("manifest", "", "", False, "a/")
+                app._startup_truth_version = 10071810
+                app._update_download_action_summary()
+                app.preview_tree.delete.assert_called_once_with("row")
+
     def test_manual_pin_and_foreground_cancellation(self):
         app = self.app
         app.settings.version = 123
