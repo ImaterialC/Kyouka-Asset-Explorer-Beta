@@ -107,7 +107,6 @@ class LocalConverterTabCharacterizationTests(unittest.TestCase):
         app._dropped_ui_events = 0
         app._busy_widget_states = []
         app._explicit_widget_tooltips = {}
-        app._local_paths = []
         app._telemetry_footer = None
         app._worker_thread = None
 
@@ -406,6 +405,179 @@ class LocalConverterTabCharacterizationTests(unittest.TestCase):
         info.assert_called_once_with(
             "Task in Progress", "Wait for the current task to finish or click Cancel."
         )
+
+
+class LocalConverterTabStandaloneTests(unittest.TestCase):
+    """Exercise LocalConverterTab purely via callbacks with no app instance."""
+
+    def _make_tab(
+        self,
+        *,
+        on_submit=None,
+        register_tooltip=None,
+        pick_files=None,
+        pick_folder=None,
+        notify_empty=None,
+    ):
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable: {exc}")
+        root.withdraw()
+        self.addCleanup(root.destroy)
+
+        from src.ui.local_converter_tab import LocalConverterTab
+
+        submitted = []
+        tooltips = []
+        notices = []
+        tab = LocalConverterTab(
+            root,
+            on_submit=on_submit if on_submit is not None else submitted.append,
+            register_tooltip=(
+                register_tooltip
+                if register_tooltip is not None
+                else lambda widget, text: tooltips.append((widget, text))
+            ),
+            pick_files=pick_files,
+            pick_folder=pick_folder,
+            notify_empty=(
+                notify_empty
+                if notify_empty is not None
+                else lambda title, msg: notices.append((title, msg))
+            ),
+        )
+        return root, tab, submitted, tooltips, notices
+
+    def test_callback_lifecycle_immutable_snapshot_and_tooltips(self) -> None:
+        from dataclasses import FrozenInstanceError
+        from src.ui.local_converter_tab import CLEAR_LIST_TOOLTIP, OVERWRITE_TOOLTIP
+
+        f1 = Path("C:/tmp/sample_1.unity3d")
+        d1 = Path("C:/tmp/sample_dir")
+        _root, tab, submitted, tooltips, notices = self._make_tab(
+            pick_files=lambda: (str(f1), str(f1)),
+            pick_folder=lambda: str(d1),
+        )
+
+        # Danger tooltips are registered on the exact controls via callback.
+        self.assertEqual(
+            tooltips,
+            [(tab.btn_clear, CLEAR_LIST_TOOLTIP), (tab.overwrite_check, OVERWRITE_TOOLTIP)],
+        )
+
+        # Empty submit calls notify_empty, returns False, and does not emit.
+        self.assertFalse(tab.submit())
+        self.assertEqual(submitted, [])
+        self.assertEqual(notices, [("Empty List", "Add at least one file or folder first.")])
+
+        # Add, deduplicate, and configure options.
+        tab.add_files()
+        tab.add_folder()
+        self.assertEqual(tab.paths, (f1, d1))
+        self.assertEqual(tab.listbox.get(0, "end"), (str(f1), f"[FOLDER] {d1}"))
+
+        tab.filter_var.set("  chara_  ")
+        tab.overwrite_var.set(True)
+        tab.conversion_vars["convert_images"].set(False)
+        tab.conversion_vars["convert_spine"].set(True)
+        tab.conversion_vars["convert_video"].set(True)
+
+        self.assertTrue(tab.submit())
+        self.assertEqual(len(submitted), 1)
+        req = submitted[0]
+        self.assertIsInstance(req.paths, tuple)
+        self.assertEqual(req.paths, (f1, d1))
+        self.assertEqual(req.file_filter, "chara_")
+        self.assertTrue(req.overwrite)
+        self.assertFalse(req.convert_images)
+        self.assertTrue(req.convert_storydata)
+        self.assertTrue(req.convert_text)
+        self.assertTrue(req.convert_spine)
+        self.assertTrue(req.convert_audio)
+        self.assertTrue(req.convert_video)
+
+        with self.assertRaises(FrozenInstanceError):
+            req.file_filter = "changed"  # type: ignore[misc]
+
+        # Post-submit clear and option changes leave emitted request untouched.
+        self.assertEqual(tab.paths, (f1, d1))
+        tab.clear_files()
+        tab.filter_var.set("other")
+        tab.overwrite_var.set(False)
+        tab.conversion_vars["convert_images"].set(True)
+        self.assertEqual(tab.paths, ())
+        self.assertEqual(tab.listbox.get(0, "end"), ())
+        self.assertEqual(req.paths, (f1, d1))
+        self.assertEqual(req.file_filter, "chara_")
+        self.assertTrue(req.overwrite)
+        self.assertFalse(req.convert_images)
+
+    def test_empty_folder_cancel_does_not_add_dot_path(self) -> None:
+        _root, tab, _submitted, _tooltips, _notices = self._make_tab(
+            pick_files=lambda: (),
+            pick_folder=lambda: "",
+        )
+        tab.add_files()
+        tab.add_folder()
+        self.assertEqual(tab.paths, ())
+        self.assertEqual(tab.listbox.get(0, "end"), ())
+
+    def test_module_stays_decoupled_light_and_localized(self) -> None:
+        import ast
+
+        module_path = Path(__file__).resolve().parents[1] / "src" / "ui" / "local_converter_tab.py"
+        source = module_path.read_text(encoding="utf-8")
+        self.assertNotRegex(
+            source,
+            r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]",
+        )
+        forbidden = {"PIL", "pystray", "gui", "config", "dataminer"}
+        for node in ast.walk(ast.parse(source, filename=str(module_path))):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertTrue(
+                        forbidden.isdisjoint(alias.name.split(".")),
+                        f"Forbidden import {alias.name!r}",
+                    )
+            elif isinstance(node, ast.ImportFrom):
+                parts = (node.module or "").split(".")
+                self.assertTrue(
+                    forbidden.isdisjoint(parts),
+                    f"Forbidden from-import {node.module!r}",
+                )
+                if node.level > 0:
+                    for alias in node.names:
+                        self.assertNotIn(alias.name, forbidden)
+
+    def test_app_holds_no_legacy_local_converter_state_attributes(self) -> None:
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable: {exc}")
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.root = root
+        app.settings = RuntimeSettings()
+        app._explicit_widget_tooltips = {}
+        app.notebook = ttk.Notebook(root)
+        app._build_tab_local_converter()
+        for legacy in (
+            "_local_paths",
+            "local_listbox",
+            "local_filter_var",
+            "local_overwrite_var",
+            "local_img_var",
+            "local_story_var",
+            "local_text_var",
+            "local_spine_var",
+            "local_audio_var",
+            "local_video_var",
+            "btn_run_local_convert",
+        ):
+            self.assertFalse(hasattr(app, legacy), f"Legacy attribute {legacy} leaked onto app")
+        self.assertIsNotNone(app._local_converter_tab)
 
 
 if __name__ == "__main__":

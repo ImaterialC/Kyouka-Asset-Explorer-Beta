@@ -112,6 +112,7 @@ from .progress_telemetry import (
     canonical_telemetry_target_id,
     compute_proc_eligible,
 )
+from .ui.local_converter_tab import LocalConvertRequest, LocalConverterTab
 from .ui.palette import COLORS, DANGER_TOOLTIP_COLORS, is_danger_tooltip
 from .ui.tooltips import HoverTooltip
 from .ui import (
@@ -636,7 +637,7 @@ class KyoukaAssetExplorerApp:
         self._explorer_alias_catalog_cache: AliasCatalog | None = None
         self._intent_resolver_cache: IntentResolver | None = None
         self._glossary_aliases_widgets: GlossaryAliasesPanelWidgets | None = None
-        self._local_paths: list[Path] = []
+        self._local_converter_tab: LocalConverterTab | None = None
         self._support_dialog: SupportAuthorDialog | None = None
         self._completion_dialog: DownloadCompleteDialog | None = None
         self._pending_completion_data: tuple[DatamineSummary, float | None] | None = None
@@ -2649,94 +2650,13 @@ class KyoukaAssetExplorerApp:
     # Tab 3: Local Offline Converter
     # ------------------------------------------------------------------
     def _build_tab_local_converter(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="Converter")
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(1, weight=1)
-
-        info = ttk.LabelFrame(
-            tab,
-            text="Convert existing raw files (.unity3d, .awb, .usm) locally without an internet connection",
-            padding=10,
+        self._local_converter_tab = LocalConverterTab(
+            self.notebook,
+            on_submit=self._dispatch_local_convert,
+            register_tooltip=self._register_widget_tooltip,
+            colors=COLORS,
         )
-        info.grid(row=0, column=0, sticky="ew")
-        btn_bar = ttk.Frame(info, style="Card.TFrame")
-        info.columnconfigure(0, weight=1)
-        btn_bar.grid(row=0, column=0, sticky="ew")
-
-        ttk.Button(btn_bar, text="Add Files...", command=self._add_local_files).grid(
-            row=0, column=0, padx=(0, 6)
-        )
-        ttk.Button(btn_bar, text="Add Folder...", command=self._add_local_folder).grid(
-            row=0, column=1, padx=(0, 6)
-        )
-        clear_button = ttk.Button(btn_bar, text="Clear List", command=self._clear_local_files)
-        clear_button.grid(row=0, column=2)
-        self._register_widget_tooltip(clear_button, self._tooltip_widget_text(clear_button))
-
-        # Selected files list
-        list_frame = ttk.Frame(tab)
-        list_frame.grid(row=1, column=0, sticky="nsew", pady=8)
-        list_frame.columnconfigure(0, weight=1)
-        list_frame.rowconfigure(0, weight=1)
-
-        self.local_listbox = tk.Listbox(
-            list_frame,
-            bg=COLORS["input_bg"],
-            fg=COLORS["text"],
-            selectbackground=COLORS["accent"],
-            relief="flat",
-        )
-        l_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.local_listbox.yview)
-        self.local_listbox.configure(yscrollcommand=l_scroll.set)
-        self.local_listbox.grid(row=0, column=0, sticky="nsew")
-        l_scroll.grid(row=0, column=1, sticky="ns")
-
-        # Options & Start
-        opt = ttk.LabelFrame(tab, text="Local Conversion Options", padding=10)
-        opt.grid(row=2, column=0, sticky="ew")
-        opt.columnconfigure(1, weight=1)
-
-        ttk.Label(opt, text="File Name Filter (optional):", style="Card.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
-        self.local_filter_var = tk.StringVar()
-        ttk.Entry(opt, textvariable=self.local_filter_var).grid(row=0, column=1, sticky="ew")
-
-        self.local_overwrite_var = tk.BooleanVar(value=False)
-        overwrite = ttk.Checkbutton(
-            opt, text="Overwrite existing converted files", variable=self.local_overwrite_var
-        )
-        overwrite.grid(row=0, column=2, padx=(12, 0))
-        self._register_widget_tooltip(
-            overwrite, "⚠️ Replace existing converted files. Local source files are always kept."
-        )
-
-        chk_row = ttk.Frame(opt, style="Card.TFrame")
-        chk_row.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 8))
-        self.local_img_var = tk.BooleanVar(value=True)
-        self.local_story_var = tk.BooleanVar(value=True)
-        self.local_text_var = tk.BooleanVar(value=True)
-        self.local_spine_var = tk.BooleanVar(value=False)
-        self.local_audio_var = tk.BooleanVar(value=True)
-        self.local_video_var = tk.BooleanVar(value=False)
-        for text, var in [
-            ("Images (.png/.webp)", self.local_img_var),
-            ("Storydata (.json)", self.local_story_var),
-            ("TextAssets (.txt)", self.local_text_var),
-            ("Spine (.cysp)", self.local_spine_var),
-            ("Audio (.awb -> .wav)", self.local_audio_var),
-            ("Video (.usm -> .mp4)", self.local_video_var),
-        ]:
-            ttk.Checkbutton(chk_row, text=text, variable=var).pack(side="left", padx=(0, 12))
-
-        self.btn_run_local_convert = ttk.Button(
-            opt,
-            text="Start Offline Conversion",
-            style="Primary.TButton",
-            command=self._start_local_convert,
-        )
-        self.btn_run_local_convert.grid(row=2, column=0, sticky="w")
+        self.notebook.add(self._local_converter_tab.frame, text="Converter")
 
     # ------------------------------------------------------------------
     # Tab 4: Glossary & ID Decoder
@@ -10800,56 +10720,24 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     # Actions: Local Offline Converter
     # ------------------------------------------------------------------
-    def _add_local_files(self) -> None:
-        picked = filedialog.askopenfilenames(
-            title="Select Raw Asset Files",
-            filetypes=[
-                ("Game Raw Assets", "*.unity3d *.awb *.usm"),
-                ("Unity AssetBundle", "*.unity3d"),
-                ("Audio Archive", "*.awb"),
-                ("Criware Video", "*.usm"),
-                ("All Files", "*.*"),
-            ],
-        )
-        for p_str in picked:
-            p = Path(p_str)
-            if p not in self._local_paths:
-                self._local_paths.append(p)
-                self.local_listbox.insert("end", str(p))
-
-    def _add_local_folder(self) -> None:
-        folder = filedialog.askdirectory(title="Select a folder containing .unity3d / .awb / .usm files")
-        if folder:
-            p = Path(folder)
-            if p not in self._local_paths:
-                self._local_paths.append(p)
-                self.local_listbox.insert("end", f"[FOLDER] {p}")
-
-    def _clear_local_files(self) -> None:
-        self._local_paths.clear()
-        self.local_listbox.delete(0, "end")
-
-    def _start_local_convert(self) -> None:
-        if not self._local_paths:
-            messagebox.showinfo("Empty List", "Add at least one file or folder first.")
-            return
+    def _dispatch_local_convert(self, request: LocalConvertRequest) -> None:
         conv_settings = replace(
             self.settings,
             enable_convert=True,
             download_mode=(
                 DownloadMode.REDOWNLOAD.value
-                if self.local_overwrite_var.get()
+                if request.overwrite
                 else DownloadMode.SKIP.value
             ),
-            convert_images=self.local_img_var.get(),
-            convert_storydata=self.local_story_var.get(),
-            convert_text=self.local_text_var.get(),
-            convert_spine=self.local_spine_var.get(),
-            convert_audio=self.local_audio_var.get(),
-            convert_video=self.local_video_var.get(),
+            convert_images=request.convert_images,
+            convert_storydata=request.convert_storydata,
+            convert_text=request.convert_text,
+            convert_spine=request.convert_spine,
+            convert_audio=request.convert_audio,
+            convert_video=request.convert_video,
         )
-        targets = list(self._local_paths)
-        flt = self.local_filter_var.get().strip()
+        targets = list(request.paths)
+        flt = request.file_filter
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
             return Dataminer.convert_local_files(
