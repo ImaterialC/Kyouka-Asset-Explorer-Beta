@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.121
+**Ledger revision:** 1.0.122
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -25,7 +25,7 @@ Do not add wishlists, speculative ideas, current bug backlogs, or narratives of 
 
 ## Current revision
 
-**1.0.121 — M-04C.2:** Adds opt-in read-only TypeTree JSON / DummyDll providers, provider-fingerprint-scoped Unity inventory and bundle-content caches, UI prefab `.uitext.json` extraction, and `--typetree-path` support in CLI and Settings. An unset provider reports coverage mode `"none"` and preserves v1.0.120 behavior. See the [Unity pipeline contract](docs/ledger/UNITY_PIPELINE.md) and [Delta and GUI contract](docs/ledger/DELTA_AND_GUI.md).
+**1.0.122 — UX-04.** The GUI opens as soon as the workspace is ready. See [TruthVersion startup and discovery](docs/ledger/DELTA_AND_GUI.md#truthversion-startup-and-discovery) for background checks, foreground discovery and cache publication.
 
 ## Subsystem index
 

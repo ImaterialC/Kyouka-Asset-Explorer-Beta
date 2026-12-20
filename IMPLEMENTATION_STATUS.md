@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Implementation Status
 
-**Verified main baseline** · 1.0.120 at `c20f5d21e640b87be2a45832e941d311fb237b41` · Proposed release 1.0.121 · 17 December 2026.
+**Verified main baseline** · 1.0.121 at `9a9b0fa4bf1dfa36667e97c8932089c72fbb4373` · Proposed release 1.0.122 · 18 December 2026.
 
 **Purpose:** compact capability index. This file answers *what exists and how complete it is*. Technical contracts live in one relevant file under [LEDGER.md](LEDGER.md); approved next work lives in [ROADMAP.md](ROADMAP.md).
 
@@ -16,6 +16,7 @@
 | Capability | Status | Current scope and boundary | Technical source / tests |
 |---|---|---|---|
 | TruthVersion and manifest discovery | **Implemented** | Detects/pins the current version and loads asset, sound, and movie manifests. Network failure is not evidence that a resource is absent. | `src/version_finder.py`, `src/manifests/`; `tests/test_version_finder.py` |
+| Fast GUI startup (UX-04) | **Implemented** | The workspace opens with the configured pin, cached version or `auto`. The header reports background discovery. A foreground task can take over discovery without waiting for startup requests. | `src/gui.py`, `src/version_finder.py`, `tests/test_startup_splash.py`, `tests/test_startup_probe.py`, `tests/test_version_finder.py` |
 | Stage 4 progress, warnings and completion | **Implemented** | Aligned batch, per-file and conversion bars, red risk tooltips and six counters including committed download bytes. Completion selects one of two encodings of the supplied animation with static fallback. | `src/progress_telemetry.py`, `src/gui.py`, `src/ui/`, `test_progress_telemetry.py`, `test_completion_popup_and_tray.py` |
 | Optional raw cleanup | **Implemented** | One standard Filter download at a time. Keeps sources on missing evidence, errors and cancellation. Queue, Delta, CDB, retries, CLI and offline conversion never opt in. | `src/raw_cleanup.py`, `src/dataminer.py`, `test_pipelined_dataminer.py`, `test_download_handoff.py` |
 | Explorer and Metadata Download Queue | **Implemented** | Exact selections accumulate with source and TruthVersion information. Preview lists output paths. Partial runs retain unresolved targets. Standard preset highlights preserve applied filters, and Advanced Filters exposes their scope. | `src/download_handoff.py`, `src/gui.py`, `src/ui/download_right_panel.py`, `src/dataminer.py`, tests in `test_download_handoff`, `test_explorer_tab`, `test_gui_settings_and_presets` and `test_preset_capabilities_and_ui` |

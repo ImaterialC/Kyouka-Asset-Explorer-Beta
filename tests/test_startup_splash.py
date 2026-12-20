@@ -6,17 +6,12 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import assets.splash as splash_mod
 from src import __version__
 from src.cli import _build_arg_parser
-from src.gui import (
-    KyoukaAssetExplorerApp,
-    SPLASH_STARTUP_TIMEOUT_SECONDS,
-    _should_dismiss_startup_splash,
-)
+from src.gui import KyoukaAssetExplorerApp, launch_gui
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -113,55 +108,36 @@ class _FakeCanvas:
 
 
 class StartupSplashTests(unittest.TestCase):
-    def test_splash_waits_for_truth_version_or_timeout(self) -> None:
-        self.assertFalse(
-            _should_dismiss_startup_splash(False, SPLASH_STARTUP_TIMEOUT_SECONDS - 0.1)
-        )
-        self.assertTrue(
-            _should_dismiss_startup_splash(False, SPLASH_STARTUP_TIMEOUT_SECONDS)
-        )
-        self.assertTrue(_should_dismiss_startup_splash(True, 0.0))
-
-    def test_version_detection_marks_startup_ready_after_truth_version_arrives(self) -> None:
-        app = object.__new__(KyoukaAssetExplorerApp)
-        app._startup_ready = False
-        app._startup_truth_version = None
-        app._startup_status = "Detecting..."
-        app._busy = False
-        app._dm_lock = threading.Lock()
-        app._dm = object()
-        app.version_var = FakeValue()
-        app.stage_var = FakeValue()
-        app.progress_pct_var = FakeValue()
-        app.progress_bar = Mock()
-
-        def run_task(task_fn, *, on_done=None, on_error=None):
-            callbacks = SimpleNamespace(on_stage=Mock(), on_log=Mock())
-            try:
-                result = task_fn(callbacks, threading.Event())
-            except Exception as exc:
-                if on_error is not None:
-                    on_error(exc)
-            else:
-                if on_done is not None:
-                    on_done(result)
-
-        app._run_in_background = run_task
-
-        with patch(
-            "src.gui.version_finder.get_latest_version",
-            return_value=10071810,
+    def test_reveal_precedes_idle_probe_without_timer(self) -> None:
+        calls = []
+        root = Mock()
+        root.deiconify.side_effect = lambda: calls.append("reveal")
+        root.after_idle.side_effect = lambda fn: calls.append(fn)
+        splash = Mock()
+        splash.close.side_effect = lambda: calls.append("close")
+        app = Mock()
+        with (
+            patch("src.gui.tk.Tk", return_value=root),
+            patch("src.gui.apply_window_icon"),
+            patch("src.gui.KyoukaSplashScreen", return_value=splash),
+            patch("src.gui.KyoukaAssetExplorerApp", return_value=app),
         ):
-            KyoukaAssetExplorerApp._start_version_detection(
-                app,
-                silent_if_cached=True,
-            )
+            launch_gui()
+        self.assertEqual(calls, ["close", "reveal", app._start_automatic_probe])
+        root.after.assert_not_called()
+        root.mainloop.assert_called_once()
 
-        self.assertTrue(app._startup_ready)
-        self.assertEqual(app._startup_truth_version, 10071810)
-        self.assertEqual(app.version_var.get(), "10071810")
-        self.assertEqual(app.stage_var.get(), "Ready (TruthVersion 10071810).")
-        self.assertIn("Ready", app._startup_status)
+    def test_widget_failure_closes_splash_and_root(self) -> None:
+        with (
+            patch("src.gui.tk.Tk") as tk,
+            patch("src.gui.apply_window_icon"),
+            patch("src.gui.KyoukaSplashScreen") as splash,
+            patch("src.gui.KyoukaAssetExplorerApp", side_effect=RuntimeError("widgets")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "widgets"):
+                launch_gui()
+        splash.return_value.close.assert_called_once()
+        tk.return_value.destroy.assert_called_once()
 
     def test_pinned_application_version_is_displayed_by_splash_caller(self) -> None:
         self.assertRegex(__version__, r"^1\.0\.\d+$")

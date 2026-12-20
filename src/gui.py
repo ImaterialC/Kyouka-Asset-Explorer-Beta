@@ -22,7 +22,7 @@ import tkinter as tk
 import weakref
 import webbrowser
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -766,6 +766,31 @@ def _delta_review_page_indices(
     return matches[start:start + size], current_page, page_count, match_count
 
 
+@dataclass
+class _StartupProbe:
+    generation: int
+    host: version_finder.PricoHost
+    sequence: int
+    cancel: threading.Event = field(default_factory=threading.Event)
+    result: version_finder._VersionResult | None = None
+    error: str = ""
+
+    def run(self, control: queue.SimpleQueue) -> None:
+        # No Tk widgets or references to the application on this daemon.
+        try:
+            with version_finder._automatic_probe_context():
+                self.result = version_finder._discover_version(
+                    self.host, automatic=True, sequence=self.sequence, cancel_event=self.cancel
+                )
+        except version_finder.VersionDetectionCancelled:
+            pass
+        except Exception as exc:
+            self.error = f"{type(exc).__name__}: {exc}"[:300]
+        finally:
+            version_finder._AUTOMATIC_SLOT.release()
+            control.put(("startup_probe", self))
+
+
 class KyoukaAssetExplorerApp:
     """Main Tkinter desktop application for Kyouka Asset Explorer Beta."""
 
@@ -799,6 +824,7 @@ class KyoukaAssetExplorerApp:
         self._download_state = DownloadTabState()
         self._last_queue_preview_sig = None
         self._loaded_manifests: list[Any] = []
+        self._loaded_manifests_version: int | None = None
         self._explorer_tab_widgets: ExplorerTabWidgets | None = None
         self._explorer_load_token: int = 0
         self._explorer_alias_catalog_cache: AliasCatalog | None = None
@@ -821,13 +847,16 @@ class KyoukaAssetExplorerApp:
         self._explicit_widget_tooltips: MutableMapping[tk.Misc, Any] = weakref.WeakKeyDictionary()
         self._settings_tab_widgets: list[tk.Misc] = []
         self._auto_detected_codec_paths: dict[str, str] = {}
-        self._startup_ready = self.settings.version is not None
-        self._startup_truth_version: int | None = self.settings.version
-        self._startup_status = (
-            f"Using pinned TruthVersion {self.settings.version}."
-            if self.settings.version is not None
-            else "Detecting the latest TruthVersion..."
-        )
+        self._startup_truth_version = self.settings.version
+        self._version_generation = 0
+        self._automatic_probe: _StartupProbe | None = None
+        self._automatic_thread: threading.Thread | None = None
+        self._refresh_requested = False
+        self._pending_probe: _StartupProbe | None = None
+        self._version_guard_depth = 0
+        self._delta_review = None
+        self._adoption_scheduled = False
+        self._closing = False
 
         self._build_menubar()
         self._setup_style()
@@ -844,22 +873,7 @@ class KyoukaAssetExplorerApp:
         self.root.bind("<Unmap>", self._on_root_unmapped, add="+")
         self.root.after(60, self._drain_queue)
 
-        # Show cached version immediately & detect latest in background without freezing UI
-        cached = self.settings.version or version_finder.get_cached_version(Config.host)
-        if cached:
-            self.version_var.set(str(cached))
-            self._startup_truth_version = int(cached)
-        else:
-            self.version_var.set("Detecting...")
-        if self.settings.version is None:
-            self._startup_ready = False
-            self._startup_status = (
-                f"Checking the latest TruthVersion (cached {cached})..."
-                if cached else "Checking the latest TruthVersion..."
-            )
-            self._start_version_detection(silent_if_cached=True)
-        else:
-            self._startup_ready = True
+        self._initialize_version_header()
 
         if not HAS_UNITYPY:
             self._append_log(
@@ -1797,20 +1811,24 @@ class KyoukaAssetExplorerApp:
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(1, weight=1)
         self.root.rowconfigure(2, weight=0)
-        self.version_var = tk.StringVar(value="-")
+        self.version_var = tk.StringVar(value="auto")
+        self.version_status_var = tk.StringVar(value="")
         self.master_db_status_var = tk.StringVar(value="Checking local Master DB state...")
 
         header = ttk.Frame(self.root, style="Card.TFrame", padding=(12, 5))
         header.grid(row=0, column=0, sticky="ew")
-        header.columnconfigure(1, weight=1)
+        # Let the subtitle yield space before clipping the version and badges.
+        header.columnconfigure(0, weight=1)
         title_box = ttk.Frame(header, style="Card.TFrame")
-        title_box.grid(row=0, column=0, sticky="w")
+        title_box.grid(row=0, column=0, sticky="ew")
         ttk.Label(title_box, text="Kyouka Asset Explorer Beta", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
+        subtitle = ttk.Label(
             title_box,
             text="Explore, download, extract, and convert Princess Connect! Re:Dive assets",
             style="Muted.TLabel",
-        ).pack(anchor="w")
+        )
+        subtitle.pack(anchor="w")
+        title_box.bind("<Configure>", lambda event: subtitle.configure(wraplength=max(1, event.width)))
         right_box = ttk.Frame(header, style="Card.TFrame")
         right_box.grid(row=0, column=2, sticky="e")
         badge_row = ttk.Frame(right_box, style="Card.TFrame")
@@ -1874,16 +1892,22 @@ class KyoukaAssetExplorerApp:
             style="Section.TLabel", cursor="hand2",
         )
         self.version_info_label.pack(side="left", padx=(5, 0))
+        version_status = ttk.Label(
+            version_action_row, textvariable=self.version_status_var,
+            style="Muted.TLabel", cursor="hand2",
+        )
+        version_status.pack(side="left", padx=(4, 0))
+        version_status.bind("<Double-Button-1>", lambda _event: self._start_version_detection())
         self.version_info_label.bind(
             "<Double-Button-1>",
-            lambda _event: self._start_version_detection(silent_if_cached=False),
+            lambda _event: self._start_version_detection(),
         )
         HoverTooltip(
             self.version_info_label,
             lambda _event: (
                 "TruthVersion identifies the current game data/CDN release used to resolve manifests. "
                 "It is separate from the Kyouka application version shown in the window title. "
-                "The app checks the latest TruthVersion during launch; double-click this value to check again."
+                "Auto checks run in the background. Cached versions remain usable. Double-click to check again without changing a pin."
             ),
             delay_ms=90,
         )
@@ -3857,6 +3881,14 @@ class KyoukaAssetExplorerApp:
         except_filter: str,
         cdn_path_filter: str = "*",
     ) -> tuple[Any, ...]:
+        version = self._effective_truth_version()
+        if version is None:
+            version = getattr(self, "_handoff_version", None)
+        if version is None:
+            # A cold preview may resolve a version without confirming it for the header.
+            preview = getattr(self, "_last_preview", None)
+            if preview is not None and preview.request_key:
+                version = preview.request_key[-1]
         return (
             manifest_filter,
             bundle_filter,
@@ -3869,7 +3901,7 @@ class KyoukaAssetExplorerApp:
             self._exact_target_requires_all_content,
             str(getattr(self.settings, "typetree_path", "") or "").strip(),
             str(self.settings.resolve_output_dir()),
-            self.settings.version,
+            version,
         )
 
     def _on_asset_content_profile_changed(self, _event: Any = None) -> None:
@@ -5618,7 +5650,10 @@ class KyoukaAssetExplorerApp:
                     "UnityPy is unavailable; this application cannot inspect selected Unity bundles."
                 )
 
+        @self._guard_version()
         def _inspect_selected_bundle() -> None:
+            if not self._review_is_current(version):
+                return
             link = _selected_evidence_link()
             if link is None:
                 messagebox.showinfo(
@@ -6014,6 +6049,8 @@ class KyoukaAssetExplorerApp:
         tree.bind("<<TreeviewSelect>>", _on_candidate_select)
 
         def _use_target_index(index: int) -> None:
+            if not self._review_is_current(source_truth_version):
+                return
             if not 0 <= index < len(matches):
                 return
             match = matches[index]
@@ -6034,7 +6071,10 @@ class KyoukaAssetExplorerApp:
                 )
                 return
             if self._apply_exact_download_target(
-                match.manifest_name, match.asset_name, source="Master DB Metadata"
+                match.manifest_name,
+                match.asset_name,
+                source="Master DB Metadata",
+                source_version=source_truth_version,
             ):
                 win.destroy()
 
@@ -6079,7 +6119,10 @@ class KyoukaAssetExplorerApp:
             )
             win.destroy()
 
+        @self._guard_version()
         def _download_selected() -> None:
+            if not self._review_is_current(source_truth_version):
+                return
             selected_ids = tree.selection()
             if not selected_ids:
                 messagebox.showinfo(
@@ -6099,7 +6142,7 @@ class KyoukaAssetExplorerApp:
             run_settings = replace(self.settings)
 
             def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-                dm = self._get_dataminer(cb, cancel)
+                dm = self._get_dataminer(cb, cancel, reviewed_version=source_truth_version)
                 return dm.download_cdn_assets(
                     chosen, settings=run_settings, callbacks=cb, cancel_event=cancel,
                 )
@@ -6306,13 +6349,7 @@ class KyoukaAssetExplorerApp:
         return version if version is not None else getattr(self, "_startup_truth_version", None)
 
     def _resolve_active_truth_version_int(self) -> int | None:
-        version = self._effective_truth_version()
-        if version is None and hasattr(self, "version_var"):
-            version = self.version_var.get()
-        try:
-            return int(version)
-        except (ValueError, TypeError):
-            return None
+        return self._effective_truth_version()
 
     def _sync_truth_version_label(self) -> None:
         version = self._effective_truth_version()
@@ -6327,6 +6364,16 @@ class KyoukaAssetExplorerApp:
         if previous != self._startup_truth_version:
             self._invalidate_download_preview()
             self._render_download_workspace()
+            self._clear_manifest_views()
+
+    def _clear_manifest_views(self) -> None:
+        self._loaded_manifests_version = None
+        if getattr(self, "_loaded_manifests", None):
+            self._loaded_manifests = []
+            self._filter_manifest_tree()
+        explorer = getattr(self, "_explorer_tab_widgets", None)
+        if explorer is not None:
+            explorer.reset_tree("TruthVersion or output folder changed — click Load Manifests")
 
     def _queue_summary(self) -> DownloadQueueSummary:
         return summarize_download_queue(
@@ -6377,6 +6424,10 @@ class KyoukaAssetExplorerApp:
         self._append_log("info", "Cleared the exact Download Queue.")
 
     def _download_metadata_queue(self) -> None:
+        with self._guard_version():
+            self._download_metadata_queue_guarded()
+
+    def _download_metadata_queue_guarded(self) -> None:
         if self._busy or not self._queue_active():
             return
         batch = tuple(self._queued_download_items)
@@ -6851,8 +6902,12 @@ class KyoukaAssetExplorerApp:
         self._auto_detected_codec_paths = {}
         Config.image_format = updated.image_format
         if previous.version != updated.version:
-            self._startup_truth_version = updated.version
-        self._sync_truth_version_label()
+            self._supersede_probe()
+            self._initialize_version_header()
+            if updated.version is None and hasattr(self, "root"):
+                self.root.after_idle(self._start_automatic_probe)
+        else:
+            self._sync_truth_version_label()
         explorer_targets_changed = (
             previous.version != updated.version
             or previous.resolve_output_dir() != updated.resolve_output_dir()
@@ -6865,11 +6920,8 @@ class KyoukaAssetExplorerApp:
             self._invalidate_download_preview()
             self._render_download_workspace()
         Dataminer.reset_database_cache()
-        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
-        if explorer_widgets is not None and explorer_targets_changed:
-            explorer_widgets.reset_tree(
-                "Settings changed (TruthVersion / output folder) — click Load Manifests"
-            )
+        if explorer_targets_changed:
+            self._clear_manifest_views()
         self._invalidate_explorer_alias_cache()
         with self._dm_lock:
             self._dm = None
@@ -7146,7 +7198,18 @@ class KyoukaAssetExplorerApp:
         if hasattr(self, "preview_summary_var"):
             self.preview_summary_var.set("Preview the current targets to see their paths and sizes.")
 
-    def _dispatch_download_event(self, event: DownloadTabEvent) -> None:
+    def _dispatch_download_event(
+        self,
+        event: DownloadTabEvent,
+        *,
+        source_version: int | None = None,
+    ) -> None:
+        if event.kind in {"exact_target_applied", "manifest_sent"}:
+            self._handoff_version = (
+                source_version if source_version is not None else self._effective_truth_version()
+            )
+        elif event.kind in {"manual_filter_edit", "preset_applied", "preset_all_cdn_cleared"}:
+            self._handoff_version = None
         previous = getattr(self, "_download_state", DownloadTabState())
         self._download_state = reduce_download_tab_state(
             previous, event, queue_count=len(getattr(self, "_queued_download_items", ())),
@@ -8432,6 +8495,7 @@ class KyoukaAssetExplorerApp:
         )
         download_button.pack(side="left")
 
+        @self._guard_version()
         def confirm_selected() -> None:
             selected_targets = [
                 target for index, target in enumerate(targets)
@@ -8476,6 +8540,16 @@ class KyoukaAssetExplorerApp:
         win.geometry(f"+{x}+{y}")
         win.grab_set()
         win.focus_set()
+        self._track_delta_review(win)
+
+    def _track_delta_review(self, win: tk.Toplevel) -> None:
+        def _release(event: Any) -> None:
+            if event.widget is win and self._delta_review is win:
+                self._delta_review = None
+                self._schedule_adoption()
+
+        win.bind("<Destroy>", _release, add="+")
+        self._delta_review = win
 
     def _download_delta_selection(
         self,
@@ -8533,7 +8607,7 @@ class KyoukaAssetExplorerApp:
             )
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=plan.current_truth_version)
             aggregate = DatamineSummary()
             if other and not cancel.is_set():
                 other_settings = replace(
@@ -8987,6 +9061,8 @@ class KyoukaAssetExplorerApp:
         pipeline_mode: bool = False,
         initial_plan: tuple[list[tuple[str, int]], list[str]] | None = None,
     ) -> None:
+        if getattr(self, "_closing", False):
+            return
         if self._busy:
             messagebox.showinfo("Task in Progress", "Wait for the current task to finish or click Cancel.")
             return
@@ -9083,7 +9159,7 @@ class KyoukaAssetExplorerApp:
     def _queue_ui_event(self, kind: str, payload: Any) -> None:
         """Queue UI activity with bounded loss, while preserving control signals."""
         event = (kind, payload)
-        if kind in {"done", "error", "version", TRAY_ACTION_RESTORE, TRAY_ACTION_QUIT}:
+        if kind in {"done", "error", "foreground_version", TRAY_ACTION_RESTORE, TRAY_ACTION_QUIT}:
             self._ui_control_queue.put(event)
             return
 
@@ -9232,8 +9308,16 @@ class KyoukaAssetExplorerApp:
                 f"FAIL DL: {summ.failed_downloads}  |  CONV: {summ.converted}  |  "
                 f"FAIL CONV: {summ.failed_converts}"
             )
-        elif kind == "version":
-            self._set_detected_truth_version(payload)
+        elif kind == "startup_probe":
+            self._finish_automatic_probe(payload)
+        elif kind == "foreground_version":
+            generation, run, result = payload
+            if (not self._closing and generation == self._version_generation
+                    and run == self._run_token and self.settings.version is None):
+                if self._cancel_event.is_set():
+                    self._version_failed("Cancelled")
+                else:
+                    self._accept_version(result, self._cancel_event)
         elif kind == TRAY_ACTION_RESTORE:
             self._restore_from_tray()
         elif kind == TRAY_ACTION_QUIT:
@@ -9278,9 +9362,10 @@ class KyoukaAssetExplorerApp:
                         )
                 footer.set_activity(active_http_count=0, indeterminate=False)
                 footer.set_subbars_visible(False)
-            self._set_busy(False)
-            if cb is not None:
-                cb(res)
+            with self._guard_version():
+                self._set_busy(False)
+                if cb is not None:
+                    cb(res)
         elif kind == "error":
             self._pipeline_download_progress = None
             tel_state = getattr(self, "_pipeline_telemetry", None)
@@ -9304,14 +9389,15 @@ class KyoukaAssetExplorerApp:
                         )
                 footer.set_activity(active_http_count=0, indeterminate=False)
                 footer.set_subbars_visible(False)
-            self._set_busy(False)
-            cb, exc = payload
-            self._append_log("error", f"[ERROR] {exc}")
-            self.stage_var.set("An error occurred.")
-            if cb is not None:
-                cb(exc)
-            else:
-                messagebox.showerror("Error", str(exc))
+            with self._guard_version():
+                self._set_busy(False)
+                cb, exc = payload
+                self._append_log("error", f"[ERROR] {exc}")
+                self.stage_var.set("An error occurred.")
+                if cb is not None:
+                    cb(exc)
+                else:
+                    messagebox.showerror("Error", str(exc))
 
     def _drain_queue(self) -> None:
         try:
@@ -9381,17 +9467,34 @@ class KyoukaAssetExplorerApp:
         self,
         callbacks: DatamineCallbacks | None = None,
         cancel_event: threading.Event | None = None,
+        *,
+        reviewed_version: int | None = None,
     ) -> Dataminer:
+        version = reviewed_version if reviewed_version is not None else self._effective_truth_version()
+        if version is None:
+            # A cold foreground run never waits on the daemon or holds the
+            # miner lock during discovery. Claim a completed result once.
+            generation, run = self._version_generation, self._run_token
+            probe = self._automatic_probe or self._pending_probe
+            result = None
+            if probe is not None and self._probe_current(probe):
+                probe.cancel.set()
+                if probe.result is not None and probe.result.confirmed:
+                    result = probe.result
+            try:
+                if result is None:
+                    result = version_finder._discover_version(Config.host, cancel_event=cancel_event)
+                version = result.version
+            finally:
+                self._queue_ui_event("foreground_version", (generation, run, result))
         with self._dm_lock:
-            version = self._effective_truth_version()
-            if self._dm is None or (version is not None and self._dm.version != version):
+            if self._dm is None or self._dm.version != version:
                 self._dm = Dataminer(
                     version=version,
                     settings=self.settings,
                     on_log=callbacks.on_log if callbacks else None,
                     cancel_event=cancel_event,
                 )
-                self._queue_ui_event("version", self._dm.version)
             else:
                 self._dm.settings = self.settings
             return self._dm
@@ -9407,65 +9510,157 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     # Actions: Version, Preview, Download
     # ------------------------------------------------------------------
-    def _start_version_detection(self, *, silent_if_cached: bool) -> None:
-        if self._busy:
+    def _initialize_version_header(self) -> None:
+        pinned = self.settings.version
+        self._startup_truth_version = pinned if pinned is not None else version_finder.get_cached_version(Config.host)
+        self._sync_truth_version_label()
+        if hasattr(self, "version_status_var"):
+            self.version_status_var.set("(Pinned)" if pinned is not None else "(Checking...)")
+
+    def _supersede_probe(self) -> None:
+        self._version_generation = getattr(self, "_version_generation", 0) + 1
+        for probe in (getattr(self, "_automatic_probe", None), getattr(self, "_pending_probe", None)):
+            if probe is not None:
+                probe.cancel.set()
+        self._pending_probe = None
+        self._refresh_requested = False
+
+    def _start_automatic_probe(self) -> None:
+        if self._closing or self.settings.version is not None:
             return
-
-        def _detect(cb: DatamineCallbacks, cancel: threading.Event) -> int:
-            cb.on_stage("Detecting the latest TruthVersion...")
-            return version_finder.get_latest_version(
-                Config.host, on_log=cb.on_log, cancel_event=cancel
+        if self._automatic_probe is not None:
+            self._refresh_requested = self._automatic_probe.cancel.is_set()
+            return
+        if self._busy:
+            self._refresh_requested = True
+            return
+        self._supersede_probe()
+        self.version_status_var.set("(Checking...)")
+        probe = _StartupProbe(self._version_generation, Config.host, version_finder._issue_sequence(Config.host))
+        if not version_finder._AUTOMATIC_SLOT.acquire(blocking=False):
+            self._version_failed("Another check is running")
+            return
+        self._automatic_probe = probe
+        try:
+            self._automatic_thread = threading.Thread(
+                target=probe.run, args=(self._ui_control_queue,), daemon=True, name="TruthVersion"
             )
+            self._automatic_thread.start()
+        except Exception as exc:
+            self._automatic_thread = self._automatic_probe = None
+            version_finder._AUTOMATIC_SLOT.release()
+            self._version_failed(str(exc))
 
-        def _done(ver: int) -> None:
-            cancel_event = getattr(self, "_cancel_event", None)
-            if cancel_event is not None and cancel_event.is_set():
-                _err(
-                    version_finder.VersionDetectionCancelled(
-                        "TruthVersion detection cancelled by user."
-                    )
-                )
+    def _finish_automatic_probe(self, probe: _StartupProbe) -> None:
+        if self._closing or probe is not self._automatic_probe:
+            return
+        if self._automatic_thread is not None and self._automatic_thread.is_alive():
+            self.root.after(10, self._finish_automatic_probe, probe)
+            return
+        # Keep the result accessible to a cold worker across the handoff.
+        if self._probe_current(probe):
+            self._pending_probe = probe
+        self._automatic_probe = self._automatic_thread = None
+        self._try_adopt_probe()
+
+    def _probe_current(self, probe: _StartupProbe) -> bool:
+        return (not self._closing and not probe.cancel.is_set()
+                and probe.generation == self._version_generation
+                and self.settings.version is None and probe.host == Config.host)
+
+    @contextmanager
+    def _guard_version(self):
+        """Protect nested Tk dialogs and completion-to-continuation handoffs."""
+        self._version_guard_depth = getattr(self, "_version_guard_depth", 0) + 1
+        try:
+            yield
+        finally:
+            self._version_guard_depth -= 1
+            self._schedule_adoption()
+
+    def _schedule_adoption(self) -> None:
+        if (not getattr(self, "_closing", False) and not getattr(self, "_busy", False)
+                and not self._version_guard_depth and not getattr(self, "_adoption_scheduled", False)
+                and (getattr(self, "_pending_probe", None) or getattr(self, "_refresh_requested", False))):
+            self._adoption_scheduled = True
+            self.root.after_idle(self._try_adopt_probe)
+
+    def _try_adopt_probe(self) -> None:
+        self._adoption_scheduled = False
+        if self._closing:
+            return
+        probe = self._pending_probe
+        if self._busy or self._version_guard_depth or self._delta_review is not None:
+            if (probe and self._probe_current(probe) and probe.result and probe.result.confirmed
+                    and probe.result.version != self._effective_truth_version()):
+                self.version_status_var.set("(Update pending)")
+            return
+        self._pending_probe = None
+        if probe and self._probe_current(probe):
+            if probe.result is None:
+                self._version_failed(probe.error)
+            else:
+                self._accept_version(probe.result, probe.cancel)
+        if self._refresh_requested:
+            self._start_automatic_probe()
+
+    def _version_failed(self, reason: str) -> None:
+        suffix = "Cancelled" if reason == "Cancelled" else "Check failed"
+        if self.settings.version is not None:
+            status = f"Pinned · {suffix}"
+        elif self._effective_truth_version() is not None:
+            status = f"Cached · {suffix}"
+        else:
+            status = f"{suffix} · Retry"
+        self.version_status_var.set(f"({status})")
+        self._append_log("warn", f"TruthVersion: {reason or suffix}")
+
+    def _accept_version(self, result: version_finder._VersionResult | None, cancel: threading.Event) -> None:
+        # GUI publication and generation invalidation are serialized on Tk.
+        if self._closing or cancel.is_set() or (result and result.host != Config.host):
+            return
+        if result is None:
+            self._version_failed("Discovery failed")
+            return
+        if self.settings.version is not None:
+            if result.confirmed:
+                self.version_status_var.set(f"(Pinned · Latest {result.version})")
+            else:
+                self._version_failed(result.diagnostic)
+            return
+        result = version_finder._publish_version(result, cancel)
+        if result.source != "builtin":
+            self._set_detected_truth_version(result.version)
+        if result.confirmed:
+            self.version_status_var.set("")
+            self._append_log("success", f"TruthVersion {result.version} confirmed by {result.source}.")
+            if result.diagnostic:
+                self._append_log("warn", result.diagnostic)
+        else:
+            self._version_failed(result.diagnostic)
+
+    def _start_version_detection(self) -> None:
+        """An explicit double-click uses the normal cancellable foreground task."""
+        if self._busy or self._closing or self._version_guard_depth or self._delta_review is not None:
+            return
+        self._supersede_probe()
+        generation = self._version_generation
+        self.version_status_var.set("(Pinned · Checking...)" if self.settings.version else "(Checking...)")
+
+        def _detect(cb: DatamineCallbacks, cancel: threading.Event) -> version_finder._VersionResult:
+            cb.on_stage("Detecting the latest TruthVersion...")
+            return version_finder._discover_version(Config.host, cancel_event=cancel)
+
+        def _done(result: version_finder._VersionResult | None) -> None:
+            if self._closing or self._version_generation != generation:
                 return
-            self._startup_ready = True
-            self._set_detected_truth_version(ver)
-            self._startup_status = f"Ready · TruthVersion {self._startup_truth_version}"
-            self.stage_var.set(f"Ready (TruthVersion {self._startup_truth_version}).")
-            self.progress_pct_var.set("100%")
-            self.progress_bar.configure(maximum=100, value=100)
+            if self._cancel_event.is_set():
+                self._version_failed("Cancelled")
+            else:
+                self._accept_version(result, self._cancel_event)
+            self.stage_var.set(f"TruthVersion: {self.version_var.get()} {self.version_status_var.get()}".strip())
 
-        def _err(exc: Exception) -> None:
-            if isinstance(exc, version_finder.VersionDetectionCancelled):
-                if self._startup_truth_version is not None:
-                    self._startup_ready = True
-                    source = "configured" if self.settings.version is not None else "cached"
-                    self._sync_truth_version_label()
-                    self._startup_status = (
-                        f"Keeping {source} TruthVersion {self._startup_truth_version}; "
-                        "detection cancelled"
-                    )
-                else:
-                    self._startup_ready = False
-                    self._startup_status = "TruthVersion detection cancelled"
-                self.stage_var.set(self._startup_status + ".")
-                if not silent_if_cached and self._startup_truth_version is None:
-                    messagebox.showinfo(
-                        "Version Detection Cancelled", self._startup_status + "."
-                    )
-                return
-
-            self._startup_status = f"TruthVersion detection failed: {exc}"
-            # A cached value is usable when the CDN is unavailable. Without a
-            # cached value, the splash timeout will reveal the GUI honestly.
-            if self._startup_truth_version is not None:
-                self._startup_ready = True
-                self._startup_status = (
-                    f"Continuing with cached TruthVersion {self._startup_truth_version}"
-                )
-                self.stage_var.set(self._startup_status + ".")
-            elif not silent_if_cached:
-                messagebox.showwarning("Version Detection Failed", str(exc))
-
-        self._run_in_background(_detect, on_done=_done, on_error=_err)
+        self._run_in_background(_detect, on_done=_done, on_error=lambda exc: _done(None))
 
     def _populate_preview_tree(
         self,
@@ -9526,6 +9721,10 @@ class KyoukaAssetExplorerApp:
                 parent=self.root,
             )
             return
+        if (getattr(self, "_handoff_version", None) is not None
+                and self._active_capability_profile().kind != PresetCapabilityKind.CDB
+                and not self._review_is_current(self._handoff_version)):
+            return
         if not self._validate_filters_live():
             self._dispatch_download_event(DownloadTabEvent("validation_error_on_action"))
             messagebox.showwarning("Invalid Filter", self.filter_status_label.cget("text"))
@@ -9547,8 +9746,14 @@ class KyoukaAssetExplorerApp:
             self.preview_tree.delete(*existing_rows)
         self.preview_summary_var.set("Resolving every matching target for the current filters...")
 
+        handoff_version = (
+            getattr(self, "_handoff_version", None)
+            if self._active_capability_profile().kind != PresetCapabilityKind.CDB
+            else None
+        )
+
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DataminePreview:
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=handoff_version)
             return dm.preview_targets(
                 manifest_filter=mf,
                 assetbundle_filter=bf,
@@ -9563,7 +9768,9 @@ class KyoukaAssetExplorerApp:
 
         def _done(preview: DataminePreview) -> None:
             self._last_preview = preview
-            self._last_preview_key = preview_ui_key
+            # Cold discovery can resolve after the UI key was captured.
+            resolved = preview.request_key[-1] if preview.request_key else preview_ui_key[-1]
+            self._last_preview_key = (*preview_ui_key[:-1], resolved)
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("Complete")
             self.stage_var.set(
@@ -9602,7 +9809,7 @@ class KyoukaAssetExplorerApp:
                     "Start downloading these verified targets now?",
                     parent=self.root,
                 ):
-                    self._start_download()
+                    self._start_download(reviewed_version=resolved)
                 else:
                     self.stage_var.set("Quick download cancelled. Preview remains available.")
 
@@ -10000,7 +10207,11 @@ class KyoukaAssetExplorerApp:
 
         self._run_in_background(_task, on_done=_done, on_error=_error, show_log=True)
 
-    def _start_download(self) -> None:
+    def _start_download(self, *, reviewed_version: int | None = None) -> None:
+        with self._guard_version():
+            self._start_download_guarded(reviewed_version)
+
+    def _start_download_guarded(self, reviewed_version: int | None) -> None:
         if getattr(self, "_busy", False):
             return
         choice = getattr(self, "quick_delete_raw_var", None)
@@ -10016,6 +10227,9 @@ class KyoukaAssetExplorerApp:
                 "Delta Update compares live CDN and Master DB snapshots. Click Run Delta Update.",
                 parent=self.root,
             )
+            return
+        if (active_profile.kind != PresetCapabilityKind.CDB
+                and not self._review_is_current(getattr(self, "_handoff_version", None))):
             return
         if not self._validate_filters_live():
             self._dispatch_download_event(DownloadTabEvent("validation_error_on_action"))
@@ -10034,9 +10248,22 @@ class KyoukaAssetExplorerApp:
 
         mf, bf, ff, literal, cdn_path = self._effective_filters()
         except_filter = self._effective_except_filter()
+        handoff_version = (
+            getattr(self, "_handoff_version", None)
+            if active_profile.kind != PresetCapabilityKind.CDB
+            else None
+        )
+        target_version = reviewed_version if reviewed_version is not None else handoff_version
         preview_ui_key = self._current_preview_key(
             mf, bf, ff, literal, except_filter, cdn_path
         )
+        if reviewed_version is not None:
+            preview_ui_key = (*preview_ui_key[:-1], reviewed_version)
+            if self._last_preview is None or self._last_preview_key != preview_ui_key:
+                self.stage_var.set("Targets changed. Preview again before downloading.")
+                return
+        elif target_version is not None and self._last_preview is not None:
+            preview_ui_key = (*preview_ui_key[:-1], target_version)
         if not mf and not bf and not ff and cdn_path == "*" and not except_filter:
             if not messagebox.askyesno(
                 "Confirm Download All",
@@ -10059,7 +10286,7 @@ class KyoukaAssetExplorerApp:
         )
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=target_version)
             summary = dm.datamine(
                 manifest_filter=mf,
                 assetbundle_filter=bf,
@@ -10321,24 +10548,57 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     # Actions: Manifest Browser
     # ------------------------------------------------------------------
+    def _manifest_source_version(self, manifests: Sequence[Any]) -> int | None:
+        versions = {
+            int(v)
+            for m in manifests
+            for v in (getattr(m, "version", None),)
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0
+        }
+        if len(versions) == 1:
+            return next(iter(versions))
+        loaded_version = getattr(self, "_loaded_manifests_version", None)
+        if (
+            isinstance(loaded_version, int)
+            and not isinstance(loaded_version, bool)
+            and loaded_version > 0
+        ):
+            return loaded_version
+        return self._effective_truth_version()
+
     def _start_load_manifests(self, *, force_refresh: bool) -> None:
-        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[Any]:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[int, list[Any]]:
             dm = self._get_dataminer(cb, cancel)
             cb.on_stage("Fetching manifest list from the CDN...")
-            return dm.list_available_manifests(
+            manifests = dm.list_available_manifests(
                 settings=self.settings,
                 force_refresh=force_refresh,
                 callbacks=cb,
                 cancel_event=cancel,
             )
+            return dm.version, manifests
 
-        def _done(manifests: list[Any]) -> None:
+        def _done(result: tuple[int, list[Any]]) -> None:
+            resolved_version, manifests = result
             self._loaded_manifests = manifests
+            self._loaded_manifests_version = resolved_version
             self._filter_manifest_tree()
-            self.stage_var.set(f"Loaded {len(manifests)} manifest.")
+            effective = self._effective_truth_version()
+            if effective is not None and resolved_version != effective:
+                self.stage_var.set(
+                    f"Loaded {len(manifests)} manifests for TruthVersion {resolved_version} "
+                    f"(active TruthVersion is {effective}; refresh recommended)."
+                )
+                self._append_log(
+                    "warn",
+                    f"Loaded {len(manifests)} manifests for TruthVersion {resolved_version}, "
+                    f"but active TruthVersion is {effective}. Refresh manifests before selecting targets.",
+                )
+            else:
+                self.stage_var.set(f"Loaded {len(manifests)} manifest.")
+                self._append_log("success", f"Loaded {len(manifests)} manifests from the CDN.")
             self.progress_bar.configure(maximum=100, value=100)
             self.progress_pct_var.set("100%")
-            self._append_log("success", f"Loaded {len(manifests)} manifests from the CDN.")
 
         self._run_in_background(_task, on_done=_done)
 
@@ -10360,25 +10620,40 @@ class KyoukaAssetExplorerApp:
         sels = self.manifest_tree.selection()
         return [self._loaded_manifests[int(i)] for i in sels if int(i) < len(self._loaded_manifests)]
 
+    def _review_is_current(self, source_version: int | None) -> bool:
+        effective = self._effective_truth_version()
+        if source_version is None or effective is None or source_version == effective:
+            return True
+        messagebox.showwarning(
+            "TruthVersion Changed",
+            f"These results are from TruthVersion {source_version}. Refresh them before selecting targets.",
+        )
+        return False
+
     def _inspect_selected_manifest(self) -> None:
         selected = self._get_selected_manifests()
         if not selected:
             messagebox.showinfo("Select a Manifest", "Select a manifest from the table first.")
             return
         manifest = selected[0]
+        source_version = self._manifest_source_version([manifest])
+        if not self._review_is_current(source_version):
+            return
 
-        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> list[Any]:
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[int, list[Any]]:
             cb.on_stage(f"Reading {manifest.name}...")
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=source_version)
             ms = dm.get_manifests(
                 f"^{re.escape(manifest.name)}$",
                 base_dir=self.settings.resolve_output_dir(),
             )
             if not ms:
-                return []
-            return ms[0].get_files("")
+                return dm.version, []
+            return dm.version, ms[0].get_files("")
 
-        def _done(files: list[Any]) -> None:
+        def _done(result: tuple[int, list[Any]]) -> None:
+            resolved_version, files = result
+            inspect_version = source_version if source_version is not None else resolved_version
             self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
             win = tk.Toplevel(self.root)
             win.after_idle(lambda window=win: self._install_control_tooltips(window))
@@ -10522,11 +10797,14 @@ class KyoukaAssetExplorerApp:
                     return "break"
                 as_posix = getattr(raw_path, "as_posix", None)
                 raw_path_text = str(as_posix() if callable(as_posix) else raw_path)
+                if not self._review_is_current(inspect_version):
+                    return "break"
                 if self._apply_exact_download_target(
                     manifest.name,
                     file_entry.name,
                     raw_cdn_path=raw_path_text,
                     source="Inspect Manifest",
+                    source_version=inspect_version,
                 ):
                     win.destroy()
                 return "break"
@@ -10560,6 +10838,7 @@ class KyoukaAssetExplorerApp:
         *,
         raw_cdn_path: str | None = None,
         source: str = "manifest inspection",
+        source_version: int | None = None,
     ) -> bool:
         """Prepare one concrete CDN entry as exact filters without starting a download."""
         if getattr(self, "_busy", False):
@@ -10609,9 +10888,14 @@ class KyoukaAssetExplorerApp:
             f"CDN {filters.cdn_path_filter}. {detail}"
         )
         self._show_download_targets_tab()
-        self._dispatch_download_event(DownloadTabEvent(
-            "exact_target_applied", label=target_name, detail=self.preset_desc_var.get(),
-        ))
+        self._dispatch_download_event(
+            DownloadTabEvent(
+                "exact_target_applied",
+                label=target_name,
+                detail=self.preset_desc_var.get(),
+            ),
+            source_version=source_version,
+        )
         self.stage_var.set(
             f"Exact target prepared: {target_name} ({filters.cdn_path_filter}). Run Preview Targets before downloading."
         )
@@ -10628,6 +10912,9 @@ class KyoukaAssetExplorerApp:
         selected = self._get_selected_manifests()
         if not selected:
             messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
+            return
+        source_version = self._manifest_source_version(selected)
+        if not self._review_is_current(source_version):
             return
         try:
             cdn_path_filter = manifest_cdn_path_filter(selected)
@@ -10654,18 +10941,30 @@ class KyoukaAssetExplorerApp:
             "Review the actual targets in Preview."
         )
         self._show_download_targets_tab()
-        self._dispatch_download_event(DownloadTabEvent(
-            "manifest_sent", label=f"{len(selected)} selected manifest(s)", detail=self.preset_desc_var.get(),
-        ))
+        self._dispatch_download_event(
+            DownloadTabEvent(
+                "manifest_sent",
+                label=f"{len(selected)} selected manifest(s)",
+                detail=self.preset_desc_var.get(),
+            ),
+            source_version=source_version,
+        )
         self._append_log(
             "info",
             f"Manifest filter sent to Download tab: {pattern}; CDN roots: {cdn_path_filter}",
         )
 
     def _download_selected_manifests(self) -> None:
+        with self._guard_version():
+            self._download_selected_manifests_guarded()
+
+    def _download_selected_manifests_guarded(self) -> None:
         selected = self._get_selected_manifests()
         if not selected:
             messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
+            return
+        source_version = self._manifest_source_version(selected)
+        if not self._review_is_current(source_version):
             return
         pattern = "|".join(f"^{m.name}$" for m in selected)
         names = ", ".join(m.name for m in selected[:5])
@@ -10679,7 +10978,7 @@ class KyoukaAssetExplorerApp:
         run_settings = replace(self.settings)
 
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-            dm = self._get_dataminer(cb, cancel)
+            dm = self._get_dataminer(cb, cancel, reviewed_version=source_version)
             return dm.datamine(
                 manifest_filter=pattern,
                 assetbundle_filter="",
@@ -11125,6 +11424,8 @@ class KyoukaAssetExplorerApp:
                 return
             action = CLOSE_ACTION_CANCEL_AND_EXIT
 
+        self._closing = True
+        self._supersede_probe()
         tray = getattr(self, "_tray_controller", None)
         if tray is not None:
             tray.stop()
@@ -11170,21 +11471,8 @@ class KyoukaAssetExplorerApp:
             return
 
 
-SPLASH_STARTUP_TIMEOUT_SECONDS = 12.0
-
-
-def _should_dismiss_startup_splash(
-    startup_ready: bool,
-    elapsed_seconds: float,
-    *,
-    timeout_seconds: float = SPLASH_STARTUP_TIMEOUT_SECONDS,
-) -> bool:
-    """Dismiss only when TruthVersion is ready or the bounded wait has expired."""
-    return bool(startup_ready) or float(elapsed_seconds) >= max(0.0, float(timeout_seconds))
-
-
 def launch_gui() -> None:
-    """Keep the splash visible until TruthVersion is ready or its timeout expires."""
+    """Show the workspace immediately after local initialization."""
     root = tk.Tk()
     root.withdraw()
     apply_window_icon(root)
@@ -11194,56 +11482,10 @@ def launch_gui() -> None:
     try:
         app = KyoukaAssetExplorerApp(root)
         root.update_idletasks()
-        started_at = time.monotonic()
-        deadline = started_at + SPLASH_STARTUP_TIMEOUT_SECONDS
-
-        def _show_main_window() -> None:
-            splash.close()
-            try:
-                root.deiconify()
-                root.lift()
-            except tk.TclError:
-                pass
-
-        def _poll_startup() -> None:
-            try:
-                if not root.winfo_exists():
-                    splash.close()
-                    return
-            except tk.TclError:
-                splash.close()
-                return
-
-            if app._startup_ready:
-                version = app._startup_truth_version
-                status = (
-                    f"Ready · TruthVersion {version}"
-                    if version is not None
-                    else "Ready · using configured version"
-                )
-                splash.set_status(status, 1.0)
-                root.after(220, _show_main_window)
-                return
-
-            now = time.monotonic()
-            elapsed = max(0.0, now - started_at)
-            if _should_dismiss_startup_splash(
-                False,
-                elapsed,
-                timeout_seconds=SPLASH_STARTUP_TIMEOUT_SECONDS,
-            ):
-                splash.set_status(
-                    "Startup timeout · TruthVersion check continues in background",
-                    0.96,
-                )
-                root.after(220, _show_main_window)
-                return
-
-            progress = min(0.9, 0.12 + elapsed / SPLASH_STARTUP_TIMEOUT_SECONDS * 0.72)
-            splash.set_status(app._startup_status, progress)
-            root.after(75, _poll_startup)
-
-        root.after(0, _poll_startup)
+        splash.close()
+        root.deiconify()
+        root.lift()
+        root.after_idle(app._start_automatic_probe)
         root.mainloop()
     except Exception:
         splash.close()
