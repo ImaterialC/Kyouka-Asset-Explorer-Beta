@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.123
+**Ledger revision:** 1.0.124
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -25,7 +25,9 @@ Do not add wishlists, speculative ideas, current bug backlogs, or narratives of 
 
 ## Current revision
 
-**1.0.123 — M-SKILL-01 Slice 0.** The derived Master DB includes additional skill anchors and per-copy census provenance. See [Master DB](docs/ledger/MASTER_DB.md).
+**1.0.124 — M-SKILL-01 Slice 0.** The derived Master DB includes additional skill anchors and per-copy census provenance. See [Master DB](docs/ledger/MASTER_DB.md).
+
+**1.0.123 - M-09.1.** Shared GUI palette and hover tooltip components are extracted into `src/ui/`.
 
 **1.0.122 — UX-04.** The GUI opens as soon as the workspace is ready. See [TruthVersion startup and discovery](docs/ledger/DELTA_AND_GUI.md#truthversion-startup-and-discovery) for background checks, foreground discovery and cache publication.
 
