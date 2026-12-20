@@ -83,7 +83,9 @@ Modules: `src/preset_capabilities.py`, `src/ui/download_right_panel.py`, `src/ui
 - `HoverTooltip` recognizes ⚠ with or without its variation selector. Warnings use #991B1B on #FFF5F5 (7.77:1) with a red border. Providers distinguish clearing selections, replacing files, bypassing verification and removing source files. CDB Skip Any still verifies size and MD5.
 
 
-Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/progress_telemetry.py`, `src/ui/completion_dialog.py`, `src/ui/tray_controller.py`.
+Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/local_converter_tab.py`, `src/ui/progress_telemetry.py`, `src/ui/completion_dialog.py`, `src/ui/tray_controller.py`.
+
+- **Offline Converter tab (`src/ui/local_converter_tab.py`, `1.0.125`):** `LocalConverterTab` owns the Converter tab widgets, path queue, 8 Tk variables, and danger tooltip strings, emitting an immutable `LocalConvertRequest` snapshot via callback (`src/gui.py` retains `RuntimeSettings` copying, `DownloadMode` mapping, `literal=False`, and `_run_in_background()` dispatch).
 
 - **Workspace layout:** TruthVersion and tool/Master DB status indicators live in the header; `Open Output Folder...` and `Exit Kyouka` live in the top `Options` menu. The primary notebook hosts Download, Explorer, Preview, Manifests, Converter, Glossary, Failed, Spine, Settings, Metadata, and Log. The right-side filter column uses an adaptive vertical scrollbar that appears only when controls exceed available height. A fixed 2-row (+ collapsible sub-bar row) footer outside the notebook holds the animated `ConnectionSignalCanvas`, task stage, statistics, Little Lyrical 3-color `GradientProgressBar` (`#6C5CE7` -> `#FF6FAE` -> `#FFB347`) for Total, collapsible `DL` and `Conv` sub-bars (`grid_remove()` when idle or single-bar), percentage, `Minimize to Tray` (enabled while busy), and `Cancel`.
 - **Lossless 3-bar telemetry & connection signal (`src/downloader.py`, `src/db_updater.py`, `src/progress_telemetry.py`, `src/ui/progress_telemetry.py`):**
