@@ -197,6 +197,9 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
 
         code = (
             "import sys; "
+            "import src.ui.palette; "
+            "import src.ui.tooltips; "
+            "assert 'PIL' not in sys.modules; "
             "import src.ui.tray_controller; "
             "import src.ui.completion_dialog; "
             "assert 'pystray' not in sys.modules; "
