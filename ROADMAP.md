@@ -16,6 +16,10 @@ Downstream boundaries remain fixed:
 - **PriconneRe-TL:** translation/runtime and downstream asset-swap application.
 - **Kyouka:** discovery, raw acquisition, inspection, indexing, supported parsing/conversion, and provenance only. No CAT, Story editing, generic asset editing/repacking, Apply/Replace, or game deployment.
 
+## M-SKILL-01 prerequisite
+
+Slice 0 adds 46 skill-column anchors to the derived Master DB adapter. Sparse fields can be unavailable with provenance warnings. Changes to the 13 unused unit slots require mapping review. Mimi compilation remains a separate milestone.
+
 ## Ordered active work
 
 ### 1. M-09 — Incremental Monolith Decomposition & Hygiene Refactor

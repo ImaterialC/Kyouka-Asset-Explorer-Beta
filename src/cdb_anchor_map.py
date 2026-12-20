@@ -46,6 +46,11 @@ from .cdb_full_extract import (
     normalize_export_scope,
     stage_cdb_jp_texts,
 )
+from .cdb_skill_anchors import (
+    SKILL_ACTION_ANCHORS,
+    SKILL_DATA_ANCHORS,
+    UNIT_SKILL_DATA_ANCHORS,
+)
 from .coneshell_v3 import (
     SQLITE_MAGIC,
     CdbError,
@@ -181,6 +186,9 @@ class TableAnchorSpec:
     value_column_anchors: Mapping[tuple[str, str], tuple[AnchorDigestPair, ...]] = field(
         default_factory=dict
     )
+    optional_value_columns: tuple[str, ...] = ()
+    require_twins: bool = False
+    expected_unmapped_zero_columns: int | None = None
 
 
 def _normalize_anchor_scalar(value: Any) -> str:
@@ -1251,6 +1259,15 @@ def _validate_unique_anchor_specs(
     seen: set[str] = set()
     duplicates: list[str] = []
     for spec in specs:
+        optional = set(spec.optional_value_columns)
+        if optional:
+            secondary = {target for _, target in spec.value_column_anchors}
+            required = {
+                spec.key_column, spec.primary_anchor_key, spec.primary_anchor_text, *spec.pk_columns
+            }
+            required.update(key for key, _ in spec.value_column_anchors)
+            if not optional <= secondary or optional & required:
+                raise CdbError(stage, f"Invalid optional value columns for {spec.logical_name}.")
         if spec.logical_name in seen and spec.logical_name not in duplicates:
             duplicates.append(spec.logical_name)
         seen.add(spec.logical_name)
@@ -1721,14 +1738,20 @@ def _match_table_candidate(
 
     # Resolve any additional typed/scalar (logical_key_col, logical_col) pairs.
     all_schema_cols = schema.all_cols or tuple(dict.fromkeys((*schema.int_cols, *schema.text_cols)))
+    optional_claims: dict[str, list[str]] = {}
     for (logical_key, logical_target), pairs in spec.value_column_anchors.items():
         if (logical_key, logical_target) == primary_pair:
             continue
         if logical_key not in col_map or logical_target in col_map:
             continue
         physical_key = col_map[logical_key]
-        already_mapped = set(col_map.values())
-        candidate_cols = tuple(c for c in all_schema_cols if c not in already_mapped)
+        # Compare sparse anchors independently. Consuming a column on the first
+        # hit could turn a later ambiguous match into a false unique winner.
+        optional = logical_target in spec.optional_value_columns
+        candidate_cols = all_schema_cols
+        if not optional:
+            already_mapped = set(col_map.values())
+            candidate_cols = tuple(c for c in all_schema_cols if c not in already_mapped)
         if not candidate_cols:
             return None, "secondary_miss", (
                 f"No unmapped columns left in {schema.table_name} for "
@@ -1759,6 +1782,10 @@ def _match_table_candidate(
         winners = [
             c for c, hits in matched_keys_by_col.items() if len(hits) >= required_hits
         ]
+        if optional:
+            if len(winners) == 1:
+                optional_claims.setdefault(winners[0], []).append(logical_target)
+            continue
         if len(winners) > 1:
             return None, "ambiguous", (
                 f"Ambiguous value column match in {schema.table_name} for "
@@ -1771,6 +1798,10 @@ def _match_table_candidate(
             )
         col_map[logical_target] = winners[0]
 
+    for physical, targets in optional_claims.items():
+        if len(targets) == 1 and physical not in col_map.values():
+            col_map[targets[0]] = physical
+
     # Every logical column must resolve to a distinct physical column.
     if len(set(col_map.values())) != len(col_map):
         return None, "ambiguous", (
@@ -1778,6 +1809,20 @@ def _match_table_candidate(
         )
 
     return col_map, None, None
+
+
+def _unmapped_column_census(
+    cursor: sqlite3.Cursor, schema: _TableSchema, columns: Mapping[str, str]
+) -> dict[str, list[str]]:
+    """Scan the unmapped columns once per twin. NULL and text are not numeric zero."""
+    remaining = sorted(set(schema.all_cols) - set(columns.values()))
+    zeros: list[str] = []
+    if remaining:
+        # Unary + removes SQLite column affinity without converting stored values.
+        checks = ", ".join(f"MAX(+{_quote_ident(col)} IS NOT 0)" for col in remaining)
+        flags = cursor.execute(f"SELECT {checks} FROM {_quote_ident(schema.table_name)}").fetchone()
+        zeros = [col for col, flag in zip(remaining, flags) if flag == 0]
+    return {"all_zero": zeros, "other": sorted(set(remaining) - set(zeros))}
 
 
 def _hash_mapped_table_content(
@@ -1882,6 +1927,7 @@ def resolve_cdb_anchor_map(
     try:
         cursor = connection.cursor()
         schemas = _load_v1_schemas(cursor)
+        schemas_by_name = {schema.table_name: schema for schema in schemas}
 
         resolved_tables: dict[str, dict[str, Any]] = {}
         unresolved_tables: dict[str, dict[str, Any]] = {}
@@ -1940,7 +1986,8 @@ def resolve_cdb_anchor_map(
                     (schema.table_name, row_count, col_map, schema.pk_cols, logical_types)
                 )
 
-            # Ambiguous twin/column matches ALWAYS fail closed, even on optional tables.
+            # Ambiguous tables or required columns fail closed even on optional
+            # tables. Optional value columns with no unique match were omitted.
             if ambiguity_errors or len(matched_entries) > 2:
                 reason_parts = list(ambiguity_errors)
                 if len(matched_entries) > 2:
@@ -2007,10 +2054,15 @@ def resolve_cdb_anchor_map(
             row_counts_consistent = len(set(row_counts_by_table.values())) == 1
 
             if len(matched_entries) != 2:
-                warnings.append(
+                message = (
                     f"{spec.logical_name}: expected 2 twin copies, matched {len(matched_entries)} "
                     f"({', '.join(twin_tables)})."
                 )
+                if spec.require_twins:
+                    unresolved_tables[spec.logical_name] = {"reason": "missing_twin", "message": message}
+                    table_statuses[spec.logical_name] = "failed"
+                    continue
+                warnings.append(message)
 
             if len(matched_entries) > 1:
                 if not row_counts_consistent:
@@ -2050,8 +2102,40 @@ def resolve_cdb_anchor_map(
                     table_statuses[spec.logical_name] = "failed"
                     continue
 
+            # The twin digest includes logical column names. A one-sided anchor
+            # miss is divergent data, not a consistent balance change.
+            diagnostics: dict[str, Any] = {}
+            expected = spec.expected_unmapped_zero_columns
+            if spec.optional_value_columns or expected is not None:
+                missing = sorted(set(spec.optional_value_columns) - set(canonical_cols))
+                if missing:
+                    warnings.append(
+                        f"{spec.logical_name}: optional columns unavailable (no unique anchor mapping): "
+                        + ", ".join(missing)
+                    )
+                census = {
+                    table: _unmapped_column_census(cursor, schemas_by_name[table], columns)
+                    for table, columns in columns_by_table.items()
+                }
+                diagnostics["unavailable_columns"] = missing
+                diagnostics["unmapped_column_census"] = census
+                if expected is not None and any(
+                    len(entry["all_zero"]) != expected or entry["other"] for entry in census.values()
+                ):
+                    unresolved_tables[spec.logical_name] = {
+                        "reason": "mapping_review_required",
+                        "message": (
+                            f"{spec.logical_name}: mapping review required, expected exactly "
+                            f"{expected} unmapped all-zero columns per twin."
+                        ),
+                        **diagnostics,
+                    }
+                    table_statuses[spec.logical_name] = "failed"
+                    continue
+
             table_statuses[spec.logical_name] = "resolved"
             resolved_tables[spec.logical_name] = {
+                **diagnostics,
                 "category": spec.category,
                 "canonical_table": canonical_name,
                 "twin_tables": twin_tables,
@@ -3439,10 +3523,27 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
         },
     }
 
+    sparse_skills = {
+        "skill_data": SKILL_DATA_ANCHORS,
+        "skill_action": SKILL_ACTION_ANCHORS,
+    }
     enriched: list[TableAnchorSpec] = []
     for spec in _PHASE_C2_C3_ANCHOR_SPECS:
         extras = extra_value_anchors.get(spec.logical_name)
-        if spec.logical_name == "unit_data":
+        if spec.logical_name in sparse_skills:
+            sparse = sparse_skills[spec.logical_name]
+            enriched.append(
+                replace(
+                    spec,
+                    value_column_anchors={
+                        **extra_value_anchors[spec.logical_name],
+                        **{(spec.key_column, name): _pairs(rows) for name, rows in sparse.items()},
+                    },
+                    optional_value_columns=tuple(sparse),
+                    require_twins=True,
+                )
+            )
+        elif spec.logical_name == "unit_data":
             enriched.append(
                 replace(spec, optional=False, value_column_anchors=extras or {})
             )
@@ -3455,6 +3556,8 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
         TableAnchorSpec(
             logical_name="unit_skill_data",
             category="skill",
+            require_twins=True,
+            expected_unmapped_zero_columns=13,
             min_cols=37,
             min_int_cols=37,
             min_text_cols=0,
@@ -3536,6 +3639,7 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
                     (100201, "a241a999970ed3b763609cb1e6fc96f73f7ba801f36dcccd5153f43389016dfa"),
                     (100401, "eae2717e5d591aed4673e3d5e4bec9c266b2d69ec21cc24b0d277811c270cf45"),
                 ]),
+                **{("unit_id", name): _pairs(rows) for name, rows in UNIT_SKILL_DATA_ANCHORS.items()},
             },
         ),
         TableAnchorSpec(
