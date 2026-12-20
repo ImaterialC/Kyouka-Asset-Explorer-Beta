@@ -622,7 +622,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
     def test_tooltip_modules_stay_light_and_localized(self) -> None:
         ui_dir = Path(__file__).resolve().parents[1] / "src" / "ui"
-        for name in ("palette.py", "tooltips.py"):
+        for name in ("palette.py", "tooltips.py", "quick_guide_dialog.py"):
             with self.subTest(module=name):
                 source = (ui_dir / name).read_text(encoding="utf-8")
                 self.assertNotRegex(
