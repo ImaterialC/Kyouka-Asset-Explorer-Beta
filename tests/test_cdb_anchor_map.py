@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import src.cdb_anchor_map as cam
 import src.cdb_anchor_specs as anchor_specs
 import src.cdb_base_anchors as base_anchors
+import src.cdb_export_anchors as export_anchors
 from src.cli import main as cli_main
 from tests.test_coneshell_v3 import (
     REAL_0003_CDB,
@@ -389,6 +390,13 @@ class CdbAnchorMapTests(unittest.TestCase):
         self.assertIs(cam.TableAnchorSpec, anchor_specs.TableAnchorSpec)
         self.assertIs(cam._validate_unique_anchor_specs, anchor_specs._validate_unique_anchor_specs)
         self.assertIs(cam._PHASE_C2_C3_ANCHOR_SPECS, base_anchors._PHASE_C2_C3_ANCHOR_SPECS)
+        self.assertIs(cam.OPTION_A_ANCHOR_SPECS, export_anchors.OPTION_A_ANCHOR_SPECS)
+        self.assertIs(cam.DEFAULT_ANCHOR_SPECS, export_anchors.DEFAULT_ANCHOR_SPECS)
+        self.assertIs(cam.EXPORT_CATEGORIES, export_anchors.EXPORT_CATEGORIES)
+        self.assertEqual(
+            cam.DEFAULT_ANCHOR_SPECS,
+            base_anchors._PHASE_C2_C3_ANCHOR_SPECS + export_anchors.OPTION_A_ANCHOR_SPECS,
+        )
         spec = cam.DEFAULT_ANCHOR_SPECS[0]
         invalid = replace(spec, optional_value_columns=("missing_column",))
         for specs in ((spec, spec), (invalid,)):
@@ -407,6 +415,8 @@ class CdbAnchorMapTests(unittest.TestCase):
             anchor_map,
             anchor_map.with_name("cdb_anchor_specs.py"),
             anchor_map.with_name("cdb_base_anchors.py"),
+            anchor_map.with_name("cdb_skill_anchors.py"),
+            anchor_map.with_name("cdb_export_anchors.py"),
         ):
             with self.subTest(source=path.name):
                 self.assertIsNone(japanese_re.search(path.read_text(encoding="utf-8")))

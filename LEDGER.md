@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.127
+**Ledger revision:** 1.0.128
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -24,6 +24,8 @@ The ledger records **current implementation contracts**: architecture, module bo
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
 
 ## Current revision
+
+**1.0.128 — M-09 CDB Split 2.** The CDB export anchor registry moves to `src/cdb_export_anchors.py`. See [Master DB](docs/ledger/MASTER_DB.md).
 
 **1.0.127 — M-09.3.** The F1 Quick Guide dialog and sections move to `src/ui/quick_guide_dialog.py`. See [GUI](docs/ledger/DELTA_AND_GUI.md).
 
