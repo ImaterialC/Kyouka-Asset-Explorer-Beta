@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.125
+**Ledger revision:** 1.0.126
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -24,6 +24,8 @@ The ledger records **current implementation contracts**: architecture, module bo
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
 
 ## Current revision
+
+**1.0.126 - M-09 CDB Split 1.** Shared anchor declarations and the base registry move to flat modules. See [Master DB](docs/ledger/MASTER_DB.md).
 
 **1.0.124 — M-SKILL-01 Slice 0.** The derived Master DB includes additional skill anchors and per-copy census provenance. See [Master DB](docs/ledger/MASTER_DB.md).
 

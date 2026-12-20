@@ -137,6 +137,10 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 
 ---
 
+### Shared anchor declarations
+
+`src/cdb_anchor_specs.py` owns the frozen anchor types and uniqueness and optional-column validation. `src/cdb_base_anchors.py` owns the shared Phase C2/C3 tuple. `src/cdb_anchor_map.py` re-exports the types and retains independent default and Master adapter assembly, resolution and export. The adapter patch seam remains in `src/cdb_master_adapter.py`.
+
 ## Standalone CDB Non-Story Text Extraction (`src/cdb_anchor_map.py`)
 
 **src/cdb_anchor_map.py** locates and exports 38 verified non-Story text tables across 12 categories, plus `unit_data` for optional `unit_name` enrichment, inside obfuscated `v1_<hash>` SQLite databases decoded from Coneshell V3 `0003.cdb` — without Robo Ninon and resilient to `v1_<hash>` salt rotations.
