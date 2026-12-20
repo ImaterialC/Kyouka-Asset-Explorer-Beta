@@ -83,7 +83,7 @@ Modules: `src/preset_capabilities.py`, `src/ui/download_right_panel.py`, `src/ui
 - `HoverTooltip` recognizes ⚠ with or without its variation selector. Warnings use #991B1B on #FFF5F5 (7.77:1) with a red border. Providers distinguish clearing selections, replacing files, bypassing verification and removing source files. CDB Skip Any still verifies size and MD5.
 
 
-Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/local_converter_tab.py`, `src/ui/progress_telemetry.py`, `src/ui/completion_dialog.py`, `src/ui/tray_controller.py`.
+Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/local_converter_tab.py`, `src/ui/quick_guide_dialog.py`, `src/ui/progress_telemetry.py`, `src/ui/completion_dialog.py`, `src/ui/tray_controller.py`.
 
 - **Offline Converter tab (`src/ui/local_converter_tab.py`, `1.0.125`):** `LocalConverterTab` owns the Converter tab widgets, path queue, 8 Tk variables, and danger tooltip strings, emitting an immutable `LocalConvertRequest` snapshot via callback (`src/gui.py` retains `RuntimeSettings` copying, `DownloadMode` mapping, `literal=False`, and `_run_in_background()` dispatch).
 
@@ -108,7 +108,7 @@ Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/local_converter_tab.
 - Common high-impact controls have specific explanations; other controls receive a contextual fallback based on their widget type and containing LabelFrame.
 - Notebook tab tooltips explain each workspace and nested Download section.
 - Delta, saved Delta recipes, saved download recipes, and built-in quick presets have distinct preset-row explanations.
-- **F1** / **Help → Quick Guide** (`QUICK_GUIDE_SECTIONS`, Stage 3 `1.0.115`) is Task-First (8 English-only sections leading with targeted Character/Event hunts via Explorer chips & aliases, followed by Delta Update, Master Data CDB/Metadata, overhauled bulk Download presets, Custom Filters/Saved Recipes & Glossary Search Aliases, and Other Workspaces/Settings), referencing `DELTA_PRESET["label"]` and every built-in `PRESETS` entry with strict 1:1 backtick coverage (`count == 1` each), and binds `<MouseWheel>`, `<Button-4>`, and `<Button-5>` through a dialog-scoped bindtag (`kyouka_quick_guide_<id>`) attached to the dialog, canvas, and all descendants and cleanly unbound on `<Destroy>`.
+- **F1** / **Help → Quick Guide** (`src/ui/quick_guide_dialog.py` owns the sections and `show_quick_guide`; `src/gui.py` retains the entry point, compatibility export, and tooltip registration callback). The guide (`QUICK_GUIDE_SECTIONS`, Stage 3 `1.0.115`) is Task-First (8 English-only sections leading with targeted Character/Event hunts via Explorer chips & aliases, followed by Delta Update, Master Data CDB/Metadata, overhauled bulk Download presets, Custom Filters/Saved Recipes & Glossary Search Aliases, and Other Workspaces/Settings), referencing `DELTA_PRESET["label"]` and every built-in `PRESETS` entry with strict 1:1 backtick coverage (`count == 1` each), and binds `<MouseWheel>`, `<Button-4>`, and `<Button-5>` through a dialog-scoped bindtag (`kyouka_quick_guide_<id>`) attached to the dialog, canvas, and all descendants and cleanly unbound on `<Destroy>`.
 - Tk Menu command rows are not child widgets and were not covered by the initial recursive installer. Help-menu command rows have explicit hover guidance through their menu-index binding.
 
 ---

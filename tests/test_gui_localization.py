@@ -7,13 +7,13 @@ from pathlib import Path
 
 class GuiLocalizationContractTests(unittest.TestCase):
     def test_settings_labels_are_english(self) -> None:
-        gui_path = Path(__file__).resolve().parents[1] / "src" / "gui.py"
-        source = gui_path.read_text(encoding="utf-8")
+        src_dir = Path(__file__).resolve().parents[1] / "src"
+        source = (src_dir / "gui.py").read_text(encoding="utf-8")
+        guide = (src_dir / "ui" / "quick_guide_dialog.py").read_text(encoding="utf-8")
 
         expected_labels = (
             "Browse in Explorer",
             "Download Queue",
-            "Advanced Filters",
             "Audio Codec:",
             "Video Codec:",
             "Auto-Detect",
@@ -27,6 +27,7 @@ class GuiLocalizationContractTests(unittest.TestCase):
         for label in expected_labels:
             with self.subTest(label=label):
                 self.assertIn(label, source)
+        self.assertIn("Advanced Filters", guide)
 
         legacy_labels = (
             "Thread Download Paralel",
@@ -43,6 +44,7 @@ class GuiLocalizationContractTests(unittest.TestCase):
         for label in legacy_labels:
             with self.subTest(label=label):
                 self.assertNotIn(label, source)
+                self.assertNotIn(label, guide)
 
     def test_quick_guide_and_presets_are_english_and_non_empty(self) -> None:
         import re
