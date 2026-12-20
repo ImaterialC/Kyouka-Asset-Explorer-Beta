@@ -213,3 +213,7 @@ Tier 1, residual/all-JP data files, and coverage are prepared in a unified stagi
 - Enforces shared ceilings (`MAX_ALIAS_EXPANSIONS = 4`, `MAX_ALIAS_TABLE_PROBES = 64`, shared `limit` cap up to `max_results=250`) with bound `?` parameters and `LIKE ? ESCAPE '!'` escaping.
 - Preserves the `list[MetadataSearchResult]` contract via `MetadataSearchResults` carrying `.alias_resolution` (also stored on `MetadataCatalog.last_alias_resolution`), including on zero-hit searches.
 - Read-only CLI inspection helper `--resolve-alias QUERY` (with optional `--alias-db PATH`) runs independently of `RuntimeSettings` and never touches `UnityPy`. Regression coverage: `tests/test_alias_catalog.py`, `tests/test_metadata_catalog.py`.
+
+## M-SKILL-01 Slice 0
+
+The derived adapter maps additional skill actions, dependencies, action values and unit skill links. Sparse action and value fields may be omitted with provenance warnings when no unique match exists. Required unit links and consistent twin content are mandatory. The unused unit columns are recorded per copy and changes to the expected zero census require mapping review. The adapter contract fingerprint invalidates older caches while schema version 2 remains unchanged.

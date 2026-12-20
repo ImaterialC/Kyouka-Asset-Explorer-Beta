@@ -176,6 +176,9 @@ def compute_adapter_contract_sha256(
                 "unit_id_column": spec.unit_id_column,
                 "min_anchor_hits": spec.min_anchor_hits,
                 "optional": spec.optional,
+                "optional_value_columns": sorted(spec.optional_value_columns),
+                "require_twins": spec.require_twins,
+                "expected_unmapped_zero_columns": spec.expected_unmapped_zero_columns,
                 "pk_columns": list(spec.pk_columns),
                 "column_anchors": [
                     [k1, k2, [[p.key_value, p.sha256] for p in pairs]]
@@ -751,6 +754,11 @@ def build_derived_master_db(
                 "twin_tables": list(info["twin_tables"]),
                 "row_count": int(info["row_count"]),
                 "columns": sorted(info["columns"].keys()),
+                **{
+                    key: info[key]
+                    for key in ("unavailable_columns", "unmapped_column_census")
+                    if key in info
+                },
                 "pk_columns": list(
                     _canonical_pk_columns(
                         specs_by_name[name], info["columns"], info["pk_cols"]

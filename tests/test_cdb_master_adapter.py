@@ -12,7 +12,8 @@ import tempfile
 import threading
 import unittest
 from argparse import Namespace
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -23,9 +24,9 @@ import src.cli as cli_module
 import src.config as config_module
 from src.alias_catalog import AliasCatalog, load_units_from_sqlite
 from src.cdb_anchor_map import (
+    MASTER_ADAPTER_ANCHOR_SPECS,
     AnchorDigestPair,
     CompositeAnchorDigestPair,
-    MASTER_ADAPTER_ANCHOR_SPECS,
     TableAnchorSpec,
     anchor_digest,
     anchor_digest_composite,
@@ -35,17 +36,17 @@ from src.config import (
     MASTER_DB_SOURCE_CUSTOM,
     MASTER_DB_SOURCE_OFFICIAL_CDB,
     MASTER_DB_SOURCE_ROBO_NINON,
-    RuntimeSettings,
     VALID_MASTER_DB_SOURCES,
+    RuntimeSettings,
     get_master_db_path,
 )
 from src.cysp2skel import Cysp2Skel
 from src.dataminer import Dataminer
 from src.db_updater import (
-    DatabaseUpdateError,
-    DatabaseUpdater,
     OFFICIAL_CDB_SOURCE_URL,
     ROBONINON_DATABASE_URL,
+    DatabaseUpdateError,
+    DatabaseUpdater,
 )
 from src.delta_update import (
     build_master_record_snapshot,
@@ -55,12 +56,22 @@ from src.files import CdbFile
 from src.gui import KyoukaAssetExplorerApp
 from src.mdb import MDB
 from src.metadata_catalog import MetadataCatalog
-
-
 from tests.test_coneshell_v3 import (
     REAL_0003_CDB,
     _resolve_cdb_sample_path,
 )
+
+SKILL_EXTENSIONS = {
+    "skill_data": {
+        *(f"action_{n}" for n in range(6, 21)),
+        *(f"depend_action_{n}" for n in range(3, 21)),
+    },
+    "skill_action": {f"action_value_{n}" for n in range(4, 8)},
+    "unit_skill_data": {
+        *(f"main_skill_{n}" for n in range(5, 11)),
+        "main_skill_evolution_2", "sp_skill_3", "sp_skill_revolution_1",
+    },
+}
 
 
 def _sha256_file(path: Path) -> str:
@@ -550,6 +561,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
         wave4b_paths = (
             repo_root / "src" / "cdb_master_adapter.py",
             repo_root / "src" / "cdb_anchor_map.py",
+            repo_root / "src" / "cdb_skill_anchors.py",
             repo_root / "src" / "cdb_full_extract.py",
             repo_root / "src" / "db_updater.py",
             repo_root / "src" / "delta_update.py",
@@ -671,6 +683,126 @@ class CdbMasterAdapterTests(unittest.TestCase):
             )
             self.assertTrue(reused.reused)
             self.assertEqual(reused.derived_db_sha256, result.derived_db_sha256)
+
+    def test_skill_extension_contract(self) -> None:
+        specs = {s.logical_name: s for s in MASTER_ADAPTER_ANCHOR_SPECS}
+        for name, extra in SKILL_EXTENSIONS.items():
+            spec = specs[name]
+            self.assertTrue(spec.require_twins)
+            self.assertFalse(spec.optional)
+            self.assertTrue(extra <= {col for _, col in spec.value_column_anchors})
+            optional = set() if name == "unit_skill_data" else extra
+            self.assertEqual(set(spec.optional_value_columns), optional)
+        self.assertEqual(specs["unit_skill_data"].expected_unmapped_zero_columns, 13)
+
+    def test_skill_cache_upgrade_sparse_drift_and_required_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            source, target = Path(td) / "decoded.sqlite", Path(td) / "derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(source)
+            skill = next(s for s in specs if s.logical_name == "skill_data")
+            report = cam.resolve_cdb_anchor_map(source, anchor_specs=(skill,))
+            twins = report["resolved_tables"]["skill_data"]["columns_by_table"]
+            with closing(sqlite3.connect(source)) as db, db:
+                for table, columns in twins.items():
+                    for slot in range(2, 8):
+                        db.execute(f'ALTER TABLE "{table}" ADD COLUMN x{slot} INTEGER')
+                        db.execute(f'UPDATE "{table}" SET x{slot} = "{columns["skill_id"]}" + {slot}')
+
+            def build(extended: bool = True) -> cma.DerivedMasterDbResult:
+                anchors = dict(skill.value_column_anchors)
+                for slot in range(2, 8 if extended else 6):
+                    anchors["skill_id", f"action_{slot}"] = _make_pairs(
+                        [(key, key + slot) for key in (1001001, 1002001)]
+                    )
+                updated = replace(
+                    skill, value_column_anchors=anchors, require_twins=extended,
+                    optional_value_columns=("action_6", "action_7") if extended else (),
+                )
+                return cma.build_derived_master_db(
+                    source, target, truth_version="10071800",
+                    anchor_specs=tuple(updated if s is skill else s for s in specs),
+                )
+
+            old = build(extended=False)
+            fresh = build()
+            self.assertFalse(fresh.reused)
+            self.assertNotEqual(
+                old.provenance["adapter_contract_sha256"], fresh.provenance["adapter_contract_sha256"]
+            )
+            self.assertTrue(build().reused)
+            with closing(sqlite3.connect(target)) as db:
+                self.assertEqual(
+                    db.execute(
+                        "SELECT action_6, action_7 FROM skill_data WHERE skill_id=1036001"
+                    ).fetchone(),
+                    (1036007, 1036008),
+                )
+
+            def drift(table: str, slot: int) -> None:
+                key = twins[table]["skill_id"]
+                with closing(sqlite3.connect(source)) as db, db:
+                    db.execute(f'UPDATE "{table}" SET x{slot}=0 WHERE "{key}"=1001001')
+
+            left, right = twins
+            drift(left, 6)
+            with self.assertRaisesRegex(cma.CdbMasterAdapterError, "diverge"):
+                build()
+            drift(right, 6)
+            degraded = build()
+            info = degraded.provenance["resolved_tables"]["skill_data"]
+            self.assertEqual(info["unavailable_columns"], ["action_6"])
+            self.assertNotIn("action_6", info["columns"])
+            self.assertIn("action_7", info["columns"])
+            self.assertTrue(any("action_6" in w for w in degraded.warnings))
+            cached = build()
+            self.assertTrue(cached.reused)
+            self.assertEqual(cached.warnings, degraded.warnings)
+            self.assertTrue(DatabaseUpdater.validate_database_file(target).valid)
+
+            # Two physical winners must never be resolved by column order.
+            with closing(sqlite3.connect(source)) as db, db:
+                for table in twins:
+                    db.execute(f'ALTER TABLE "{table}" ADD COLUMN duplicate INTEGER')
+                    db.execute(f'UPDATE "{table}" SET duplicate=x7')
+            ambiguous = build()
+            self.assertEqual(
+                ambiguous.provenance["resolved_tables"]["skill_data"]["unavailable_columns"],
+                ["action_6", "action_7"],
+            )
+            before = target.read_bytes(), ambiguous.provenance_path.read_bytes()
+            drift(left, 5)
+            with self.assertRaisesRegex(cma.CdbMasterAdapterError, "skill_data"):
+                build()
+            self.assertEqual((target.read_bytes(), ambiguous.provenance_path.read_bytes()), before)
+
+    def test_unit_skill_unmapped_zero_census_requires_review_on_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            source, target = Path(td) / "decoded.sqlite", Path(td) / "derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(source)
+            unit = next(s for s in specs if s.logical_name == "unit_skill_data")
+            report = cam.resolve_cdb_anchor_map(source, anchor_specs=(unit,))
+            twins = report["resolved_tables"]["unit_skill_data"]["columns_by_table"]
+            with closing(sqlite3.connect(source)) as db, db:
+                for table in twins:
+                    for slot in range(13):
+                        db.execute(f'ALTER TABLE "{table}" ADD COLUMN z{slot} INTEGER DEFAULT 0')
+            guarded = replace(unit, require_twins=True, expected_unmapped_zero_columns=13)
+            specs = tuple(guarded if s is unit else s for s in specs)
+            healthy = cma.build_derived_master_db(source, target, anchor_specs=specs)
+            info = healthy.provenance["resolved_tables"]["unit_skill_data"]
+            self.assertEqual(set(info["unmapped_column_census"]), set(twins))
+            for census in info["unmapped_column_census"].values():
+                self.assertEqual(len(census["all_zero"]), 13)
+                self.assertEqual(census["other"], [])
+            table, columns = next(iter(twins.items()))
+            with closing(sqlite3.connect(source)) as db, db:
+                db.execute(f'UPDATE "{table}" SET z12=42 WHERE "{columns["unit_id"]}"=103601')
+            report = cam.resolve_cdb_anchor_map(source, anchor_specs=(guarded,))
+            failure = report["unresolved_tables"]["unit_skill_data"]
+            self.assertEqual(failure["reason"], "mapping_review_required")
+            self.assertEqual(failure["unmapped_column_census"][table]["other"], ["z12"])
+            with self.assertRaisesRegex(cma.CdbMasterAdapterError, "mapping review required"):
+                cma.build_derived_master_db(source, target, anchor_specs=specs)
 
     def test_delta_snapshot_stability_and_failure_degradation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -987,15 +1119,25 @@ class CdbMasterAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             derived_db = root / "master_cdb_derived.db"
-            result = cma.build_derived_master_db(
-                sample_cdb,
-                derived_db,
-                truth_version="10071800",
-                skip_signature=True,
-                expected_size=REAL_0003_CDB["size"],
-                expected_md5=REAL_0003_CDB["md5"],
-                expected_sha256=REAL_0003_CDB["sha256"],
-            )
+            with patch.object(
+                cma, "_copy_resolved_tables_to_derived", wraps=cma._copy_resolved_tables_to_derived
+            ) as copy_tables:
+                result = cma.build_derived_master_db(
+                    sample_cdb,
+                    derived_db,
+                    truth_version="10071800",
+                    skip_signature=True,
+                    expected_size=REAL_0003_CDB["size"],
+                    expected_md5=REAL_0003_CDB["md5"],
+                    expected_sha256=REAL_0003_CDB["sha256"],
+                )
+            resolved = copy_tables.call_args.kwargs["anchor_report"]["resolved_tables"]
+            for name, expected in SKILL_EXTENSIONS.items():
+                twins = resolved[name]["columns_by_table"]
+                self.assertEqual(len(twins), 2, name)
+                for table, columns in twins.items():
+                    self.assertFalse(expected - columns.keys(), table)
+                    self.assertEqual(len(columns), len(set(columns.values())), table)
 
             self.assertFalse(result.reused)
             self.assertEqual(result.rsa_signature_status, "skipped_by_config")
@@ -1011,6 +1153,13 @@ class CdbMasterAdapterTests(unittest.TestCase):
 
             conn = sqlite3.connect(derived_db)
             try:
+                # Independent rows from the named 10071800 snapshot.
+                for query, expected_row in (
+                    ("SELECT action_6, action_15, depend_action_10 FROM skill_data WHERE skill_id=1400002", (140000206, 140000215, 140000204)),
+                    ("SELECT action_value_4, action_value_7 FROM skill_action WHERE action_id=100201202", (12.0, 1.0)),
+                    ("SELECT main_skill_5, main_skill_10 FROM unit_skill_data WHERE unit_id=211304", (2113045, 2113050)),
+                ):
+                    self.assertEqual(conn.execute(query).fetchone(), expected_row)
                 views = conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='view'"
                 ).fetchall()
