@@ -16,6 +16,7 @@ from src.delta_update import ManifestTarget
 from src.cli import PRESETS
 from src.gui import (
     KyoukaAssetExplorerApp,
+    COLORS,
     DANGER_TOOLTIP_COLORS,
     HoverTooltip,
     is_danger_tooltip,
@@ -24,6 +25,7 @@ from src.gui import (
     describe_filter_scope,
 )
 from src.preset_resolver import PresetResolutionError
+from src.ui import palette, tooltips
 
 
 class FakeValue:
@@ -86,11 +88,54 @@ class FakeBusyWidget:
 
 
 class GuiSettingsAndPresetTests(unittest.TestCase):
+    def test_gui_reexports_shared_tooltip_and_palette(self):
+        self.assertIs(COLORS, palette.COLORS)
+        self.assertIs(DANGER_TOOLTIP_COLORS, palette.DANGER_TOOLTIP_COLORS)
+        self.assertIs(is_danger_tooltip, palette.is_danger_tooltip)
+        self.assertIs(HoverTooltip, tooltips.HoverTooltip)
+        self.assertIs(HoverTooltip._active_tooltips, tooltips.HoverTooltip._active_tooltips)
+
+    def test_cancelled_tooltip_callback_cannot_open_popup(self):
+        for reason, factory, cancel in (
+            ("hide via gui", tooltips.HoverTooltip, HoverTooltip.hide_all),
+            ("hide via ui", HoverTooltip, tooltips.HoverTooltip.hide_all),
+            ("destroy", HoverTooltip, None),
+        ):
+            with self.subTest(reason=reason), patch("src.ui.tooltips.tk.Toplevel") as popup:
+                widget = Mock()
+                widget.after.return_value = "timer"
+                tip = factory(widget, lambda event: "Pending")
+                tip._on_motion(None)
+                stale_callback = widget.after.call_args.args[1]
+                self.assertIn(tip, HoverTooltip._active_tooltips)
+                if cancel is None:
+                    destroy = next(call.args[1] for call in widget.bind.call_args_list
+                                   if call.args[0] == "<Destroy>")
+                    destroy(None)
+                else:
+                    cancel()
+                widget.after_cancel.assert_called_once_with("timer")
+                self.assertNotIn(tip, HoverTooltip._active_tooltips)
+                stale_callback()
+                popup.assert_not_called()
+
+    def test_rebinding_provider_reuses_attached_tooltip(self):
+        app = object.__new__(KyoukaAssetExplorerApp)
+        widget = Mock(spec=["bind"])
+        tip = app._bind_tooltip_provider(widget, Mock(return_value="First"))
+        bindings = widget.bind.call_count
+        replacement = Mock(return_value="Second")
+        self.assertIs(app._bind_tooltip_provider(widget, replacement), tip)
+        self.assertIs(widget._kyouka_tooltip_instance, tip)
+        self.assertIs(tip.text_provider, replacement)
+        self.assertIs(app._explicit_widget_tooltips[widget], replacement)
+        self.assertEqual(widget.bind.call_count, bindings)
+
     def test_danger_motion_reuses_visible_popup(self):
         from unittest.mock import MagicMock
 
         for content, danger in (("⚠ Delete", False), ("Delete", True)):
-            with patch("src.gui.tk.Toplevel") as popup, patch("src.gui.tk.Label") as label:
+            with patch("src.ui.tooltips.tk.Toplevel") as popup, patch("src.ui.tooltips.tk.Label") as label:
                 widget = MagicMock()
                 tip = HoverTooltip(widget, lambda event: content, danger=danger)
                 tip._on_motion(None)

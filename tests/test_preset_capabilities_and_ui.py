@@ -620,6 +620,22 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 )
                 warn.assert_called_once()
 
+    def test_tooltip_modules_stay_light_and_localized(self) -> None:
+        ui_dir = Path(__file__).resolve().parents[1] / "src" / "ui"
+        for name in ("palette.py", "tooltips.py"):
+            with self.subTest(module=name):
+                source = (ui_dir / name).read_text(encoding="utf-8")
+                self.assertNotRegex(
+                    source,
+                    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]",
+                )
+                for node in ast.walk(ast.parse(source)):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertNotIn(alias.name.split(".")[0], {"PIL", "pystray"})
+                    elif isinstance(node, ast.ImportFrom):
+                        self.assertNotIn((node.module or "").split(".")[0], {"PIL", "pystray"})
+
     def test_ui_modules_do_not_import_gui_and_no_tuple_pady_on_tk_label(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         ui_dir = repo_root / "src" / "ui"

@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 from src.gui import HoverTooltip, KyoukaAssetExplorerApp
 from src.preset_capabilities import resolve_preset_capability
+from src.ui import tooltips
 from src.ui.scroll_helper import (
     DEFAULT_SCROLL_STEP_PX,
     SubtreeScrollController,
@@ -344,7 +345,7 @@ class ScrollHelperTests(unittest.TestCase):
             # Active HoverTooltip hides on scroll
             tip_widget = ttk.Label(content, text="Hover target")
             tip_widget.pack(anchor="w")
-            tip = HoverTooltip(tip_widget, lambda _e: "Tooltip text", delay_ms=40)
+            tip = tooltips.HoverTooltip(tip_widget, lambda _e: "Tooltip text", delay_ms=40)
             tip._pending_text = "Tooltip text"
             tip._show("Tooltip text")
             self.assertIsNotNone(tip._window)
