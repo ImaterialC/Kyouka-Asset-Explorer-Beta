@@ -565,7 +565,6 @@ class CdbMasterAdapterTests(unittest.TestCase):
             repo_root / "src" / "cdb_base_anchors.py",
             repo_root / "src" / "cdb_skill_anchors.py",
             repo_root / "src" / "cdb_export_anchors.py",
-            repo_root / "src" / "cdb_skill_anchors.py",
             repo_root / "src" / "cdb_full_extract.py",
             repo_root / "src" / "db_updater.py",
             repo_root / "src" / "delta_update.py",
