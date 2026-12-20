@@ -9,12 +9,15 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 import src.cdb_anchor_map as cam
+import src.cdb_anchor_specs as anchor_specs
+import src.cdb_base_anchors as base_anchors
 from src.cli import main as cli_main
 from tests.test_coneshell_v3 import (
     REAL_0003_CDB,
@@ -380,12 +383,33 @@ def _build_synthetic_obfuscated_sqlite(
 
 
 class CdbAnchorMapTests(unittest.TestCase):
+    def test_anchor_declaration_compatibility_and_validation(self) -> None:
+        self.assertIs(cam.AnchorDigestPair, anchor_specs.AnchorDigestPair)
+        self.assertIs(cam.CompositeAnchorDigestPair, anchor_specs.CompositeAnchorDigestPair)
+        self.assertIs(cam.TableAnchorSpec, anchor_specs.TableAnchorSpec)
+        self.assertIs(cam._validate_unique_anchor_specs, anchor_specs._validate_unique_anchor_specs)
+        self.assertIs(cam._PHASE_C2_C3_ANCHOR_SPECS, base_anchors._PHASE_C2_C3_ANCHOR_SPECS)
+        spec = cam.DEFAULT_ANCHOR_SPECS[0]
+        invalid = replace(spec, optional_value_columns=("missing_column",))
+        for specs in ((spec, spec), (invalid,)):
+            with self.subTest(specs=specs):
+                with self.assertRaises(cam.CdbError) as ctx:
+                    cam._validate_unique_anchor_specs(specs, stage="custom_stage")
+                self.assertEqual(ctx.exception.stage, "custom_stage")
+                self.assertEqual(ctx.exception.code, "failed")
+
     def test_default_anchor_specs_contain_zero_japanese_dialogue(self) -> None:
         japanese_re = re.compile(
             r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]"
         )
-        source_text = Path(cam.__file__).read_text(encoding="utf-8")
-        self.assertIsNone(japanese_re.search(source_text))
+        anchor_map = Path(cam.__file__)
+        for path in (
+            anchor_map,
+            anchor_map.with_name("cdb_anchor_specs.py"),
+            anchor_map.with_name("cdb_base_anchors.py"),
+        ):
+            with self.subTest(source=path.name):
+                self.assertIsNone(japanese_re.search(path.read_text(encoding="utf-8")))
         self.assertEqual(
             cam.EXPORT_CATEGORIES,
             (

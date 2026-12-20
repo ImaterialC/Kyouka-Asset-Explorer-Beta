@@ -561,6 +561,8 @@ class CdbMasterAdapterTests(unittest.TestCase):
         wave4b_paths = (
             repo_root / "src" / "cdb_master_adapter.py",
             repo_root / "src" / "cdb_anchor_map.py",
+            repo_root / "src" / "cdb_anchor_specs.py",
+            repo_root / "src" / "cdb_base_anchors.py",
             repo_root / "src" / "cdb_skill_anchors.py",
             repo_root / "src" / "cdb_full_extract.py",
             repo_root / "src" / "db_updater.py",
