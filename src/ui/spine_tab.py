@@ -96,4 +96,3 @@ class SpineTab:
             )
             return None
         return int(uid)
-

@@ -72,6 +72,21 @@ class FailedTests(unittest.TestCase):
         clear.assert_called_once()
         self.assertIn("cleared", app.log_text.get("1.0", "end"))
 
+    @patch.object(gui.Dataminer, "load_failed_records")
+    def test_dependency_completion_refreshes_unresolved_rows(self, load):
+        app = self.app
+        app.stats_var = Mock()
+        app.stage_var = Mock()
+        app._close_when_idle = True  # suppress completion popup
+        load.return_value = [{"name": "resolved"}, {"name": "unrelated"}]
+        app._refresh_failed_table()
+        self.click("Step 1")
+        load.return_value = [{"name": "unrelated"}, {"name": "failed"}]
+        done = app._run_in_background.call_args.kwargs["on_done"]
+        done(gui.DatamineSummary(failed_downloads=1))
+        tree = next(w for w in self.widgets if isinstance(w, ttk.Treeview))
+        self.assertEqual([tree.set(i, "name") for i in tree.get_children()], ["unrelated", "failed"])
+
     def test_view(self):
         from src.ui.failed_tab import FailedTab
 
