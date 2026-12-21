@@ -23,7 +23,6 @@ import weakref
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any, Callable, Mapping, MutableMapping
@@ -113,6 +112,7 @@ from .progress_telemetry import (
     compute_proc_eligible,
 )
 from .ui.failed_tab import FailedTab
+from .ui.log_tab import LogTab
 from .ui.spine_tab import SpineTab
 from .ui.local_converter_tab import LocalConvertRequest, LocalConverterTab
 from .ui.palette import COLORS, DANGER_TOOLTIP_COLORS, is_danger_tooltip
@@ -1537,62 +1537,17 @@ class KyoukaAssetExplorerApp:
 
     def _build_tab_log(self) -> None:
         """Create a dedicated activity workspace without reducing other tabs."""
-        self.log_tab = ttk.Frame(self.notebook, padding=8)
-        self.notebook.add(self.log_tab, text="Log")
-        self.log_tab.columnconfigure(0, weight=1)
-        self.log_tab.rowconfigure(1, weight=1)
-
-        toolbar = ttk.Frame(self.log_tab, style="Card.TFrame", padding=(6, 4))
-        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Label(toolbar, text="Session activity", style="Section.TLabel").pack(side="left")
-        tools = ttk.Frame(toolbar, style="Card.TFrame")
-        tools.pack(side="right")
-        self.btn_clear_log = ttk.Button(tools, text="⌫", width=3, command=self._clear_log)
-        self.btn_clear_log.pack(side="left", padx=(0, 4))
-        self.btn_save_log = ttk.Button(tools, text="⇩", width=3, command=self._save_log)
-        self.btn_save_log.pack(side="left")
-        HoverTooltip(
-            self.btn_clear_log,
-            lambda _event: (
-                "⚠️ Clear the visible activity history. This does not delete downloaded files "
-                "or failure records. Clearing is disabled while a task is running so its live output cannot be lost."
-            ),
-            delay_ms=90,
+        self._log_tab_ui = LogTab(
+            self.notebook,
+            colors=COLORS,
+            on_clear=self._clear_log,
+            on_save=self._save_log,
         )
-        HoverTooltip(
-            self.btn_save_log,
-            lambda _event: (
-                "Save the session activity history to a UTF-8 text file. This remains available "
-                "while downloads, parsing, or conversion are running."
-            ),
-            delay_ms=90,
-        )
-
-        log_frame = ttk.Frame(self.log_tab, style="Card.TFrame")
-        log_frame.grid(row=1, column=0, sticky="nsew")
-        log_frame.columnconfigure(0, weight=1)
-        log_frame.rowconfigure(0, weight=1)
-        mono_font = ("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9)
-        self.log_text = tk.Text(
-            log_frame,
-            height=8,
-            bg=COLORS["input_bg"],
-            fg=COLORS["text"],
-            insertbackground=COLORS["text"],
-            relief="flat",
-            wrap="word",
-            font=mono_font,
-            state="disabled",
-        )
-        log_scroll = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=log_scroll.set)
-        self.log_text.grid(row=0, column=0, sticky="nsew")
-        log_scroll.grid(row=0, column=1, sticky="ns")
-        self.log_text.tag_configure("info", foreground=COLORS["text"])
-        self.log_text.tag_configure("success", foreground=COLORS["success"])
-        self.log_text.tag_configure("skip", foreground=COLORS["muted"])
-        self.log_text.tag_configure("warn", foreground=COLORS["gold"])
-        self.log_text.tag_configure("error", foreground=COLORS["danger"])
+        self.notebook.add(self._log_tab_ui.frame, text="Log")
+        self.log_tab = self._log_tab_ui.frame
+        self.btn_clear_log = self._log_tab_ui.btn_clear
+        self.btn_save_log = self._log_tab_ui.btn_save
+        self.log_text = self._log_tab_ui.text
 
     # ------------------------------------------------------------------
     # Tab 1: Quick Download & Presets
@@ -10707,24 +10662,12 @@ class KyoukaAssetExplorerApp:
         self.preview_text.configure(state="disabled")
 
     def _append_log(self, level: str, message: str) -> None:
-        ts = datetime.now().strftime("%H:%M:%S")
-        tag = level if level in ("info", "success", "skip", "warn", "error") else "info"
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", f"[{ts}] {message}\n", tag)
-        # Keep the long-running GUI responsive and memory use predictable.
-        line_count = int(self.log_text.index("end-1c").split(".")[0])
-        excess = line_count - 5000
-        if excess > 0:
-            self.log_text.delete("1.0", f"{excess + 1}.0")
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
+        self._log_tab_ui.append(level, message)
 
     def _clear_log(self) -> None:
         if getattr(self, "_busy", False):
             return
-        self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        self.log_text.configure(state="disabled")
+        self._log_tab_ui.clear()
 
     def _save_log(self) -> None:
         dest = filedialog.asksaveasfilename(
@@ -10734,7 +10677,7 @@ class KyoukaAssetExplorerApp:
             filetypes=[("Text File", "*.txt"), ("All Files", "*.*")],
         )
         if dest:
-            Path(dest).write_text(self.log_text.get("1.0", "end"), encoding="utf-8")
+            Path(dest).write_text(self._log_tab_ui.get_text(), encoding="utf-8")
             self._append_log("success", f"Log saved to {dest}")
 
     def _on_close(self, *, force_quit: bool = False) -> None:
