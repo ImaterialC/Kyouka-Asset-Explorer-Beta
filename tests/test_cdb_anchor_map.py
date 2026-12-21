@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+import src.cdb_adapter_anchors as adapter_anchors
 import src.cdb_anchor_map as cam
 import src.cdb_anchor_specs as anchor_specs
 import src.cdb_base_anchors as base_anchors
@@ -406,6 +407,24 @@ class CdbAnchorMapTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.stage, "custom_stage")
                 self.assertEqual(ctx.exception.code, "failed")
 
+    def test_adapter_registry_ownership_and_overlap(self) -> None:
+        import src.cdb_master_adapter as adapter
+
+        registry = adapter_anchors.MASTER_ADAPTER_ANCHOR_SPECS
+        self.assertIs(cam.MASTER_ADAPTER_ANCHOR_SPECS, registry)
+        self.assertIs(adapter.MASTER_ADAPTER_ANCHOR_SPECS, registry)
+        self.assertIs(cam._build_master_adapter_anchor_specs, adapter_anchors._build_master_adapter_anchor_specs)
+        self.assertEqual(len(registry), 34)
+        exports = {spec.logical_name: spec for spec in cam.DEFAULT_ANCHOR_SPECS}
+        self.assertEqual(len(exports), 39)
+        shared = [spec for spec in registry if spec.logical_name in exports]
+        self.assertEqual(len(shared), 22)
+        self.assertEqual(
+            {spec.logical_name for spec in shared if spec is not exports[spec.logical_name]},
+            {"unit_comments", "room_unit_comments", "skill_data", "skill_action",
+             "unit_enemy_data", "unit_data", "caravan_navi_comment"},
+        )
+
     def test_default_anchor_specs_contain_zero_japanese_dialogue(self) -> None:
         japanese_re = re.compile(
             r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]"
@@ -417,6 +436,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             anchor_map.with_name("cdb_base_anchors.py"),
             anchor_map.with_name("cdb_skill_anchors.py"),
             anchor_map.with_name("cdb_export_anchors.py"),
+            anchor_map.with_name("cdb_adapter_anchors.py"),
         ):
             with self.subTest(source=path.name):
                 self.assertIsNone(japanese_re.search(path.read_text(encoding="utf-8")))
