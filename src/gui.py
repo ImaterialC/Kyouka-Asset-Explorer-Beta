@@ -112,6 +112,7 @@ from .progress_telemetry import (
     canonical_telemetry_target_id,
     compute_proc_eligible,
 )
+from .ui.failed_tab import FailedTab
 from .ui.spine_tab import SpineTab
 from .ui.local_converter_tab import LocalConvertRequest, LocalConverterTab
 from .ui.palette import COLORS, DANGER_TOOLTIP_COLORS, is_danger_tooltip
@@ -2550,58 +2551,16 @@ class KyoukaAssetExplorerApp:
     # Tab 5: Retry Failed Downloads
     # ------------------------------------------------------------------
     def _build_tab_retry(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="Failed")
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(1, weight=1)
-
-        top = ttk.Frame(tab, style="Card.TFrame", padding=8)
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-
-        self.btn_retry_all = ttk.Button(
-            top,
-            text="Retry All Failed Files",
-            style="Primary.TButton",
-            command=self._start_retry_failed,
+        self._failed_tab_ui = FailedTab(
+            self.notebook,
+            on_retry_all=self._start_retry_failed,
+            on_reload=self._refresh_failed_table,
+            on_clear=self._clear_failed_list,
+            register_tooltip=lambda widget: self._register_widget_tooltip(
+                widget, self._tooltip_widget_text(widget)
+            ),
         )
-        top.columnconfigure(3, weight=1)
-        self.btn_retry_all.grid(row=0, column=0, padx=(0, 8))
-        ttk.Button(top, text="Reload List", command=self._refresh_failed_table).grid(
-            row=0, column=1, padx=(0, 8)
-        )
-        clear_button = ttk.Button(top, text="Clear Failed List", command=self._clear_failed_list)
-        clear_button.grid(row=0, column=2)
-        self._register_widget_tooltip(clear_button, self._tooltip_widget_text(clear_button))
-        self.failed_count_var = tk.StringVar(value="0 failed files")
-        ttk.Label(top, textvariable=self.failed_count_var, style="Muted.TLabel").grid(row=0, column=3, sticky="e")
-
-        t_frame = ttk.Frame(tab)
-        t_frame.grid(row=1, column=0, sticky="nsew")
-        t_frame.columnconfigure(0, weight=1)
-        t_frame.rowconfigure(0, weight=1)
-
-        self.failed_tree = ttk.Treeview(
-            t_frame,
-            columns=("name", "source", "kind", "stage", "size", "error"),
-            show="headings",
-        )
-        self.failed_tree.heading("name", text="File Name")
-        self.failed_tree.heading("source", text="Source")
-        self.failed_tree.heading("kind", text="Type")
-        self.failed_tree.heading("stage", text="Failed Stage")
-        self.failed_tree.heading("size", text="Size")
-        self.failed_tree.heading("error", text="Last Error")
-        self.failed_tree.column("name", width=220, anchor="w")
-        self.failed_tree.column("source", width=75, anchor="center", stretch=False)
-        self.failed_tree.column("kind", width=105, anchor="center", stretch=False)
-        self.failed_tree.column("stage", width=105, anchor="center", stretch=False)
-        self.failed_tree.column("size", width=85, anchor="e", stretch=False)
-        self.failed_tree.column("error", width=390, anchor="w")
-
-        f_scroll = ttk.Scrollbar(t_frame, orient="vertical", command=self.failed_tree.yview)
-        self.failed_tree.configure(yscrollcommand=f_scroll.set)
-        self.failed_tree.grid(row=0, column=0, sticky="nsew")
-        f_scroll.grid(row=0, column=1, sticky="ns")
+        self.notebook.add(self._failed_tab_ui.frame, text="Failed")
 
     # ------------------------------------------------------------------
     # Tab 6: Spine .skel Builder
@@ -10502,28 +10461,14 @@ class KyoukaAssetExplorerApp:
     # Actions: Retry Failed
     # ------------------------------------------------------------------
     def _refresh_failed_table(self) -> None:
-        for child in self.failed_tree.get_children():
-            self.failed_tree.delete(child)
+        self._failed_tab_ui.clear_rows()
         try:
             records = Dataminer.load_failed_records()
         except RuntimeError as exc:
-            self.failed_count_var.set("Failed-task queue needs recovery")
+            self._failed_tab_ui.show_recovery_error()
             self._append_log("error", f"Unable to read failed-task queue: {exc}")
             return
-        for rec in records:
-            self.failed_tree.insert(
-                "",
-                "end",
-                values=(
-                    rec.get("name", ""),
-                    rec.get("source", "cdn"),
-                    rec.get("kind", ""),
-                    rec.get("failure_stage", "download"),
-                    _format_bytes(int(rec.get("size", 0))),
-                    rec.get("error", ""),
-                ),
-            )
-        self.failed_count_var.set(f"{len(records)} failed tasks")
+        self._failed_tab_ui.show_records(records, _format_bytes)
 
     def _clear_failed_list(self) -> None:
         Dataminer.clear_failed_records()

@@ -33,6 +33,10 @@ class GuiLocalizationContractTests(unittest.TestCase):
             tab_source = (src_dir / "ui" / "spine_tab.py").read_text(encoding="utf-8")
             self.assertIn("6-Digit Unit ID:", tab_source)
 
+        with self.subTest(module="failed_tab"):
+            tab_source = (src_dir / "ui" / "failed_tab.py").read_text(encoding="utf-8")
+            self.assertIn("Clear Failed List", tab_source)
+
         legacy_labels = (
             "Thread Download Paralel",
             "Connect Timeout (detik)",

@@ -71,3 +71,49 @@ class FailedTests(unittest.TestCase):
         self.click("Clear Failed List")
         clear.assert_called_once()
         self.assertIn("cleared", app.log_text.get("1.0", "end"))
+
+    def test_view(self):
+        from src.ui.failed_tab import FailedTab
+
+        retry, reload_list, clear = Mock(), Mock(), Mock()
+        view = FailedTab(self.app.notebook, on_retry_all=retry, on_reload=reload_list,
+                         on_clear=clear, register_tooltip=Mock())
+        self.assertEqual(view.count_var.get(), "0 failed files")
+        for widget in descendants(view.frame):
+            if isinstance(widget, ttk.Button):
+                widget.invoke()
+        for callback in (retry, reload_list, clear):
+            callback.assert_called_once_with()
+        view.show_records([{"name": "a"}, {"name": "b"}], str)
+        self.assertEqual(view.count_var.get(), "2 failed tasks")
+        self.assertEqual([view.tree.set(i, "name") for i in view.tree.get_children()], ["a", "b"])
+        view.clear_rows()
+        self.assertFalse(view.tree.get_children())
+
+
+class RetryScopeTests(unittest.TestCase):
+    def test_worker_reads_current_scopes(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = gui.RuntimeSettings(output_dir=tmp, enable_convert=True)
+            dm = gui.Dataminer(version=10071800, settings=settings)
+            scopes = [("a[1]", True, "story"), ("b.*", False, "images")]
+            records = []
+            for idx, (pattern, literal, profile) in enumerate(scopes):
+                path = Path(tmp) / f"{idx}.unity3d"
+                path.write_bytes(b"UnityFS")
+                records.append(dict(source="local", failure_stage="conversion", kind="asset_bundle",
+                                    name=path.name, raw_path=str(path), local_path=str(path),
+                                    file_filter=pattern, literal=literal, asset_content_profile=profile))
+            with (
+                patch.object(gui.Dataminer, "load_failed_records", return_value=records),
+                patch.object(gui.Dataminer, "_save_failed_records"),
+                patch.object(gui.Dataminer, "convert_local_files", return_value=gui.DatamineSummary()) as convert,
+            ):
+                dm.retry_failed(settings=settings)
+            self.assertCountEqual([
+                (c.kwargs["file_filter"], c.kwargs["literal"], c.kwargs["settings"].asset_content_profile)
+                for c in convert.call_args_list
+            ], scopes)
