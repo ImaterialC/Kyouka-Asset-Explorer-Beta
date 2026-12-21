@@ -414,11 +414,15 @@ class CdbAnchorMapTests(unittest.TestCase):
         self.assertIs(cam.MASTER_ADAPTER_ANCHOR_SPECS, registry)
         self.assertIs(adapter.MASTER_ADAPTER_ANCHOR_SPECS, registry)
         self.assertIs(cam._build_master_adapter_anchor_specs, adapter_anchors._build_master_adapter_anchor_specs)
-        self.assertEqual(len(registry), 34)
+        self.assertEqual(len(registry), 51)
         exports = {spec.logical_name: spec for spec in cam.DEFAULT_ANCHOR_SPECS}
         self.assertEqual(len(exports), 39)
         shared = [spec for spec in registry if spec.logical_name in exports]
-        self.assertEqual(len(shared), 22)
+        self.assertEqual(len(shared), 39)
+        self.assertEqual(
+            [spec.logical_name for spec in registry[34:]],
+            [s.logical_name for s in cam.OPTION_A_ANCHOR_SPECS if s.logical_name != "caravan_navi_comment"],
+        )
         self.assertEqual(
             {spec.logical_name for spec in shared if spec is not exports[spec.logical_name]},
             {"unit_comments", "room_unit_comments", "skill_data", "skill_action",
@@ -516,9 +520,9 @@ class CdbAnchorMapTests(unittest.TestCase):
                 self.assertEqual(opt_spec.pk_columns, ("slot_level", "mastery_id"))
             else:
                 self.assertEqual(opt_spec.pk_columns, (), msg=opt_spec.logical_name)
-        # Decoupled MASTER_ADAPTER_ANCHOR_SPECS stays lean at 34 unique tables and preserves caravan_navi_comment
-        self.assertEqual(len(cam.MASTER_ADAPTER_ANCHOR_SPECS), 34)
-        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 34)
+        # MASTER_ADAPTER_ANCHOR_SPECS has 51 unique tables and keeps its own caravan_navi_comment
+        self.assertEqual(len(cam.MASTER_ADAPTER_ANCHOR_SPECS), 51)
+        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 51)
         adapter_by_name = {s.logical_name: s for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}
         default_by_name = {s.logical_name: s for s in cam.DEFAULT_ANCHOR_SPECS}
         self.assertFalse(adapter_by_name["caravan_navi_comment"].optional)

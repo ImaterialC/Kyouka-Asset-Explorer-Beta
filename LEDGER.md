@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.132
+**Ledger revision:** 1.0.133
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -25,7 +25,7 @@ Do not add wishlists, speculative ideas, current bug backlogs, or narratives of 
 
 ## Current revision
 
-**1.0.132 — LipSyncOthers.** `Elements.LipSyncOthersData` extraction (`.lipsync.json` Schema v1), structured `unity_lipsyncothers` corpus export, `Bond Dialogue (lipsync_love_)` preset, and Explorer `lipsyncothers` grouping. See [Unity pipeline](docs/ledger/UNITY_PIPELINE.md).
+**1.0.133 — Master DB 51 tables.** `MASTER_ADAPTER_ANCHOR_SPECS` reuses the 17 optional talent_knight/abyss_deep/caravan `OPTION_A_ANCHOR_SPECS` (adapter keeps its own `caravan_navi_comment`), so `master_cdb_derived.db` covers all 12 CDB non-story categories; the changed `adapter_contract_sha256` invalidates 34-table caches. See [Master DB](docs/ledger/MASTER_DB.md).
 
 **1.0.131 — M-09.5.** The Log tab moves to `src/ui/log_tab.py`. See [GUI](docs/ledger/DELTA_AND_GUI.md).
 
