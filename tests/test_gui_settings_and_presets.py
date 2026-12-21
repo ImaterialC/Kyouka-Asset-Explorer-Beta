@@ -1520,18 +1520,21 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
 
     def test_failed_queue_refresh_reports_recovery_error_without_crashing(self) -> None:
         app = object.__new__(KyoukaAssetExplorerApp)
-        app.failed_tree = Mock()
-        app.failed_tree.get_children.return_value = ("old-row",)
-        app.failed_count_var = FakeValue("")
+        from src.ui.failed_tab import FailedTab
+
+        app._failed_tab_ui = object.__new__(FailedTab)
+        app._failed_tab_ui.tree = Mock()
+        app._failed_tab_ui.tree.get_children.return_value = ("old-row",)
+        app._failed_tab_ui.count_var = FakeValue("")
         app._append_log = Mock()
         error = RuntimeError("Failed-task queue is unreadable; refusing to overwrite")
 
         with patch("src.gui.Dataminer.load_failed_records", side_effect=error):
             KyoukaAssetExplorerApp._refresh_failed_table(app)
 
-        app.failed_tree.delete.assert_called_once_with("old-row")
-        app.failed_tree.insert.assert_not_called()
-        self.assertIn("recovery", app.failed_count_var.get().casefold())
+        app._failed_tab_ui.tree.delete.assert_called_once_with("old-row")
+        app._failed_tab_ui.tree.insert.assert_not_called()
+        self.assertIn("recovery", app._failed_tab_ui.count_var.get().casefold())
         app._append_log.assert_called_once()
         self.assertEqual(app._append_log.call_args.args[0], "error")
 
