@@ -95,8 +95,9 @@ _QUICK_CONV_TOOLTIPS: dict[str, str] = {
         "while preserving the canonical raw .unity3d bundle."
     ),
     "convert_text": (
-        "Extract plain TextAsset entries from downloaded .unity3d bundles into .txt files "
-        "while keeping the raw .unity3d bundle untouched."
+        "Extract plain TextAsset entries and structured text MonoBehaviours (.consttext.json, "
+        ".lipsync.json, .uitext.json) from downloaded .unity3d bundles while keeping the raw "
+        ".unity3d bundle untouched."
     ),
     "convert_spine": (
         "Extract Spine CYSP / atlas / skeleton assets (.cysp / .skel) from downloaded "

@@ -83,6 +83,18 @@ PRESETS: list[dict[str, str]] = [
         ),
     },
     {
+        "label": "Bond Dialogue (lipsync_love_)",
+        "manifest_filter": r"^lipsyncothers2_assetmanifest$",
+        "assetbundle_filter": r"^lipsyncothers_lipsync_love_\d+\.unity3d$",
+        "file_filter": "",
+        "cdn": "a/",
+        "desc": (
+            "Character bond dialogue bundles from lipsyncothers2_assetmanifest (~356 targets / ~1.5 MiB). "
+            "Narrow AssetBundle Filter to a unit ID (e.g. 1413) or swap 'love' for 'gacha' (~356 targets). "
+            "Enable TextAssets (.txt) conversion to export structured .lipsync.json files."
+        ),
+    },
+    {
         "label": "NGUI UI Texture Atlases (atlasngui)",
         "manifest_filter": r"^atlasngui2_assetmanifest$",
         "assetbundle_filter": r"^atlasngui_",

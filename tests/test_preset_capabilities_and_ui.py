@@ -2310,7 +2310,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
         }
 
         by_label = {preset["label"]: preset for preset in PRESETS}
-        self.assertEqual(len(PRESETS), 14)
+        self.assertEqual(len(PRESETS), 15)
         self.assertEqual(PRESETS[0].get("target_family"), "cdb")
         self.assertEqual(PRESETS[-1].get("manifest_filter"), "__CUSTOM__")
         for removed in ("card2_assetmanifest", "hatsune", "shiori", "mypage", "icon2_assetmanifest", "unit2_assetmanifest"):

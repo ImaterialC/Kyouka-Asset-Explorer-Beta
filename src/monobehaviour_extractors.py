@@ -45,6 +45,7 @@ UIATLAS_SCHEMA_VERSION = 1
 SUBTITLE_SCHEMA_VERSION = 1
 CONSTTEXT_SCHEMA_VERSION = 1
 UITEXT_SCHEMA_VERSION = 1
+LIPSYNCOTHERS_SCHEMA_VERSION = 1
 
 MAX_ATLAS_SPRITES = 8192
 MAX_SUBTITLE_RECORDS = 10000
@@ -57,6 +58,10 @@ MAX_ATLAS_STRING_LENGTH = 512
 MAX_SUBTITLE_TEXT_LENGTH = 20000
 MAX_CONSTTEXT_TEXT_LENGTH = 65_536
 MAX_UITEXT_TEXT_LENGTH = 65_536
+MAX_LIPSYNCOTHERS_RECORDS = 10_000
+MAX_LIPSYNCOTHERS_TEXT_LENGTH = 65_536
+MAX_LIPSYNCOTHERS_TOTAL_TEXT_BYTES = 16 * 1024 * 1024
+MAX_LIPSYNCOTHERS_FACE_ITEMS = 256
 MAX_WARNING_LENGTH = 300
 
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -86,6 +91,7 @@ _CONSTTEXT_PROFILES = frozenset(
     }
 )
 _UITEXT_PROFILES = _CONSTTEXT_PROFILES
+_LIPSYNCOTHERS_PROFILES = _CONSTTEXT_PROFILES
 
 _UI_TEXT_NGUI_NAMES = frozenset({"UILabel", "CustomUILabel", "UIInput"})
 _UI_TEXT_TMPRO_NAMES = frozenset({"TextMeshPro", "TextMeshProUGUI", "TMP_Text", "TMP_InputField"})
@@ -177,6 +183,22 @@ class SubtitleExtractionResult:
     skipped_bounds: bool
     truncated: bool
     status: str
+
+
+@dataclass(frozen=True)
+class LipSyncOthersExtractionResult:
+    """Pure read-only extraction result for Elements.LipSyncOthersData."""
+
+    records: tuple[dict[str, Any], ...]
+    record_count: int
+    japanese_record_count: int
+    disabled_record_count: int
+    empty_lines_count: int
+    invalid_row_count: int
+    oversized_text_count: int
+    truncated: bool
+    truncation_reasons: tuple[str, ...]
+    valid_shape: bool
 
 
 @dataclass(frozen=True)
@@ -426,7 +448,13 @@ def _read_linked_gameobject_meta(
 
 def _split_compound_ext(filename: str) -> tuple[str, str]:
     lower = filename.casefold()
-    for compound in (".atlas.json", ".subtitle.json", ".consttext.json", ".uitext.json"):
+    for compound in (
+        ".atlas.json",
+        ".subtitle.json",
+        ".consttext.json",
+        ".uitext.json",
+        ".lipsync.json",
+    ):
         if lower.endswith(compound):
             return filename[: -len(compound)], filename[len(filename) - len(compound) :]
     idx = filename.rfind(".")
@@ -569,6 +597,17 @@ def _is_uitext_enabled(
     content_profile: str,
 ) -> bool:
     if content_profile not in _UITEXT_PROFILES:
+        return False
+    if settings is None:
+        return True
+    return bool(settings.enable_convert and settings.convert_text)
+
+
+def _is_lipsyncothers_enabled(
+    settings: RuntimeSettings | None,
+    content_profile: str,
+) -> bool:
+    if content_profile not in _LIPSYNCOTHERS_PROFILES:
         return False
     if settings is None:
         return True
@@ -990,6 +1029,179 @@ def extract_consttext_records(
         invalid_row_count=invalid_row_count,
         missing_field_row_count=missing_field_row_count,
         duplicate_text_id_count=duplicate_text_id_count,
+        oversized_text_count=oversized_text_count,
+        truncated=bool(reasons),
+        truncation_reasons=tuple(sorted(reasons)),
+        valid_shape=saw_valid_mapping,
+    )
+
+
+def extract_lipsyncothers_records(
+    tree: Mapping[str, Any],
+    *,
+    max_records: int = MAX_LIPSYNCOTHERS_RECORDS,
+    max_text_length: int = MAX_LIPSYNCOTHERS_TEXT_LENGTH,
+    max_total_text_bytes: int = MAX_LIPSYNCOTHERS_TOTAL_TEXT_BYTES,
+    max_face_items: int = MAX_LIPSYNCOTHERS_FACE_ITEMS,
+) -> LipSyncOthersExtractionResult:
+    """Pure read-only extraction of Elements.LipSyncOthersData.recordList.
+
+    Performs no file I/O, logging, or cleanup-veto side effects. Preserves exact
+    serialized order, verbatim ``lines`` text (including literal ``\\n``, CR/LF,
+    empty strings, duplicates, and disabled records), and observed sibling types.
+    """
+    record_list = tree.get("recordList")
+    if not isinstance(record_list, Sequence) or isinstance(
+        record_list, (str, bytes, bytearray, memoryview)
+    ):
+        return LipSyncOthersExtractionResult(
+            records=(),
+            record_count=0,
+            japanese_record_count=0,
+            disabled_record_count=0,
+            empty_lines_count=0,
+            invalid_row_count=0,
+            oversized_text_count=0,
+            truncated=False,
+            truncation_reasons=(),
+            valid_shape=False,
+        )
+
+    record_limit = max(1, int(max_records))
+    text_limit = max(1, int(max_text_length))
+    total_bytes_limit = max(1, int(max_total_text_bytes))
+    face_limit = max(1, int(max_face_items))
+
+    records: list[dict[str, Any]] = []
+    japanese_count = 0
+    disabled_count = 0
+    empty_lines_count = 0
+    invalid_row_count = 0
+    oversized_text_count = 0
+    total_text_bytes = 0
+    reasons: set[str] = set()
+    saw_valid_mapping = len(record_list) == 0
+
+    for idx, item in enumerate(record_list):
+        if len(records) >= record_limit:
+            reasons.add("max_records")
+            break
+        if not isinstance(item, Mapping) or "lines" not in item:
+            invalid_row_count += 1
+            continue
+        raw_lines = item.get("lines")
+        if not isinstance(raw_lines, str):
+            invalid_row_count += 1
+            continue
+
+        saw_valid_mapping = True
+        if len(raw_lines) > text_limit:
+            oversized_text_count += 1
+            reasons.add("max_text_length")
+            continue
+
+        line_bytes = len(raw_lines.encode("utf-8", errors="replace"))
+        if total_text_bytes + line_bytes > total_bytes_limit:
+            oversized_text_count += 1
+            reasons.add("max_total_text_bytes")
+            break
+        total_text_bytes += line_bytes
+
+        if contains_japanese_text(raw_lines):
+            japanese_count += 1
+        if raw_lines == "":
+            empty_lines_count += 1
+
+        raw_vid = item.get("voice_id") if "voice_id" in item else None
+        if raw_vid is None:
+            voice_id: str | int | None = None
+        elif isinstance(raw_vid, str):
+            voice_id = raw_vid
+        elif isinstance(raw_vid, int) and not isinstance(raw_vid, bool):
+            voice_id = raw_vid
+        else:
+            voice_id = _bounded_str(raw_vid, MAX_ATLAS_STRING_LENGTH)
+
+        raw_time = item.get("time") if "time" in item else None
+        if raw_time is None:
+            time_val: str | int | float | None = None
+        elif isinstance(raw_time, str):
+            time_val = raw_time
+        elif (
+            isinstance(raw_time, (int, float))
+            and not isinstance(raw_time, bool)
+            and math.isfinite(float(raw_time))
+        ):
+            time_val = raw_time
+        else:
+            time_val = _bounded_str(raw_time, MAX_ATLAS_STRING_LENGTH)
+
+        raw_enable = item.get("is_enable") if "is_enable" in item else None
+        if raw_enable is None:
+            is_enable_val: int | bool | None = None
+        elif isinstance(raw_enable, bool):
+            is_enable_val = raw_enable
+        elif isinstance(raw_enable, int):
+            is_enable_val = raw_enable
+        else:
+            is_enable_val = None
+
+        if is_enable_val is False or is_enable_val == 0:
+            disabled_count += 1
+
+        raw_face = item.get("face") if "face" in item else None
+        if raw_face is None:
+            face_val: list[dict[str, Any]] | None = None
+        elif isinstance(raw_face, Sequence) and not isinstance(
+            raw_face, (str, bytes, bytearray, memoryview)
+        ):
+            if len(raw_face) > face_limit:
+                reasons.add("max_face_items")
+            face_entries: list[dict[str, Any]] = []
+            for face_item in raw_face[:face_limit]:
+                if not isinstance(face_item, Mapping):
+                    continue
+                entry: dict[str, Any] = {}
+                if "Time" in face_item:
+                    raw_t = face_item.get("Time")
+                    if (
+                        isinstance(raw_t, (int, float))
+                        and not isinstance(raw_t, bool)
+                        and math.isfinite(float(raw_t))
+                    ):
+                        entry["Time"] = float(raw_t)
+                    else:
+                        entry["Time"] = None
+                if "Skin" in face_item:
+                    raw_s = face_item.get("Skin")
+                    entry["Skin"] = (
+                        None
+                        if raw_s is None
+                        else _bounded_str(raw_s, MAX_ATLAS_STRING_LENGTH)
+                    )
+                face_entries.append(entry)
+            face_val = face_entries
+        else:
+            face_val = None
+
+        records.append(
+            {
+                "index": idx,
+                "voice_id": voice_id,
+                "lines": raw_lines,
+                "time": time_val,
+                "is_enable": is_enable_val,
+                "face": face_val,
+            }
+        )
+
+    return LipSyncOthersExtractionResult(
+        records=tuple(records),
+        record_count=len(records),
+        japanese_record_count=japanese_count,
+        disabled_record_count=disabled_count,
+        empty_lines_count=empty_lines_count,
+        invalid_row_count=invalid_row_count,
         oversized_text_count=oversized_text_count,
         truncated=bool(reasons),
         truncation_reasons=tuple(sorted(reasons)),
@@ -1449,6 +1661,68 @@ def _build_consttext_payload(
     return name, payload
 
 
+def _build_lipsyncothers_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    bundle_name: str,
+    sf_name: str,
+    path_id: int,
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    result = extract_lipsyncothers_records(tree)
+    if not result.valid_shape:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): LipSyncOthersData missing valid recordList; skipping.",
+        )
+        return None
+    if result.truncated:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): LipSyncOthersData extraction truncated "
+            f"({','.join(result.truncation_reasons)}).",
+        )
+    elif result.invalid_row_count > 0:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): LipSyncOthersData had "
+            f"{result.invalid_row_count} malformed/missing row(s).",
+        )
+
+    name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+    if not name:
+        name = sanitize_bundle_stem(bundle_name)
+
+    payload: dict[str, Any] = {
+        "schema_version": LIPSYNCOTHERS_SCHEMA_VERSION,
+        "source_type": "Elements.LipSyncOthersData",
+        "name": name,
+        "source_bundle": bundle_name,
+        "serialized_file": sf_name,
+        "path_id": str(path_id),
+        "record_count": result.record_count,
+        "japanese_record_count": result.japanese_record_count,
+        "disabled_record_count": result.disabled_record_count,
+        "empty_lines_count": result.empty_lines_count,
+        "invalid_row_count": result.invalid_row_count,
+        "oversized_text_count": result.oversized_text_count,
+        "truncated": result.truncated,
+        "truncation_reasons": list(result.truncation_reasons),
+        "records": list(result.records),
+    }
+    return name, payload
+
+
 def _build_subtitle_payload(
     *,
     tree: Mapping[str, Any],
@@ -1632,11 +1906,16 @@ def extract_monobehaviour_structures(
             script_namespace == "Elements"
             and script_name == "ConstTextScriptableObject"
         )
+        is_lipsyncothers = (
+            script_namespace == "Elements"
+            and script_name == "LipSyncOthersData"
+        )
         uitext_component_type = classify_ui_text_component(script_name, script_namespace)
         if (
             not is_uiatlas
             and not is_subtitle
             and not is_consttext
+            and not is_lipsyncothers
             and uitext_component_type is None
         ):
             continue
@@ -1676,6 +1955,9 @@ def extract_monobehaviour_structures(
                 skipped += 1
                 continue
             if is_consttext and not _is_consttext_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_lipsyncothers and not _is_lipsyncothers_enabled(settings, content_profile):
                 skipped += 1
                 continue
 
@@ -1876,6 +2158,33 @@ def extract_monobehaviour_structures(
                     out_filename=out_filename,
                     container_for_path=mb_container,
                     source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|ConstTextScriptableObject",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
+            continue
+
+        if is_lipsyncothers:
+            built_ls = _build_lipsyncothers_payload(
+                tree=tree,
+                data=data,
+                bundle_name=bundle_name,
+                sf_name=sf_name,
+                path_id=path_id,
+                on_log=on_log,
+            )
+            if built_ls is None:
+                continue
+            ls_name, payload = built_ls
+            out_filename = f"{_sanitize_filename(ls_name)}.lipsync.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|LipSyncOthersData",
                     sf_or_idx=sf_or_idx,
                     payload=payload,
                 )
@@ -2172,10 +2481,16 @@ __all__ = [
     "CONSTTEXT_SCHEMA_VERSION",
     "ConstTextExtractionResult",
     "HierarchyResolution",
+    "LIPSYNCOTHERS_SCHEMA_VERSION",
+    "LipSyncOthersExtractionResult",
     "MAX_ATLAS_SPRITES",
     "MAX_ATLAS_STRING_LENGTH",
     "MAX_CONSTTEXT_RECORDS",
     "MAX_CONSTTEXT_TEXT_LENGTH",
+    "MAX_LIPSYNCOTHERS_FACE_ITEMS",
+    "MAX_LIPSYNCOTHERS_RECORDS",
+    "MAX_LIPSYNCOTHERS_TEXT_LENGTH",
+    "MAX_LIPSYNCOTHERS_TOTAL_TEXT_BYTES",
     "MAX_SUBTITLE_RECORDS",
     "MAX_SUBTITLE_TEXT_LENGTH",
     "MAX_UITEXT_BUNDLE_RECORDS",
@@ -2191,6 +2506,7 @@ __all__ = [
     "UnityHierarchyResolver",
     "classify_ui_text_component",
     "extract_consttext_records",
+    "extract_lipsyncothers_records",
     "extract_monobehaviour_structures",
     "extract_subtitle_records",
     "extract_ui_component_texts",

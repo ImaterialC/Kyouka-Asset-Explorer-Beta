@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.131
+**Ledger revision:** 1.0.132
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -24,6 +24,8 @@ The ledger records **current implementation contracts**: architecture, module bo
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
 
 ## Current revision
+
+**1.0.132 — LipSyncOthers.** `Elements.LipSyncOthersData` extraction (`.lipsync.json` Schema v1), structured `unity_lipsyncothers` corpus export, `Bond Dialogue (lipsync_love_)` preset, and Explorer `lipsyncothers` grouping. See [Unity pipeline](docs/ledger/UNITY_PIPELINE.md).
 
 **1.0.131 — M-09.5.** The Log tab moves to `src/ui/log_tab.py`. See [GUI](docs/ledger/DELTA_AND_GUI.md).
 

@@ -2776,7 +2776,7 @@ class KyoukaAssetExplorerApp:
             (
                 "Extract TextAssets (.txt)",
                 self.set_conv_text,
-                "Export readable Unity TextAsset payloads (including consttext, .atlas, and .subtitle.json exports) without replacing raw bundles.",
+                "Export readable Unity TextAsset payloads (including consttext, .lipsync.json, .atlas, and .subtitle.json exports) without replacing raw bundles.",
             ),
             (
                 "Extract Spine (.cysp/.skel)",

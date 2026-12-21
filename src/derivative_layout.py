@@ -185,7 +185,14 @@ def sanitize_bundle_stem(raw_name: str) -> str:
 
 def _split_derivative_name(filename: str) -> tuple[str, str]:
     lower = filename.casefold()
-    for compound_ext in (".atlas.txt", ".atlas.json", ".subtitle.json"):
+    for compound_ext in (
+        ".atlas.txt",
+        ".atlas.json",
+        ".subtitle.json",
+        ".consttext.json",
+        ".uitext.json",
+        ".lipsync.json",
+    ):
         if lower.endswith(compound_ext):
             return filename[: -len(compound_ext)], filename[len(filename) - len(compound_ext) :]
     idx = filename.rfind(".")
