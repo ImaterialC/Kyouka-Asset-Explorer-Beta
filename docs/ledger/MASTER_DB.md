@@ -139,7 +139,7 @@ Regression coverage: `tests/test_translation_export_formats.py` checks CSV/TSV r
 
 ### Shared anchor declarations
 
-`src/cdb_anchor_specs.py` owns the frozen anchor types and uniqueness and optional-column validation. `src/cdb_base_anchors.py` owns the shared Phase C2/C3 tuple. `src/cdb_export_anchors.py` owns Option A, the default registry assembly and export category order. `src/cdb_anchor_map.py` re-exports these declarations and retains Master adapter assembly, resolution and export. The adapter patch seam remains in `src/cdb_master_adapter.py`.
+`src/cdb_anchor_specs.py` owns the frozen anchor types and uniqueness and optional-column validation. `src/cdb_base_anchors.py` owns the shared Phase C2/C3 tuple. `src/cdb_export_anchors.py` owns Option A, the default registry assembly and export category order. `src/cdb_adapter_anchors.py` builds the 34 Master adapter specs independently from the base, skill anchors and adapter additions. It shares 15 objects with the 39 export specs and supplies distinct definitions for seven more shared names. `src/cdb_anchor_map.py` re-exports the declarations and retains resolution and export. The adapter patch seam remains in `src/cdb_master_adapter.py`.
 
 ## Standalone CDB Non-Story Text Extraction (`src/cdb_anchor_map.py`)
 
