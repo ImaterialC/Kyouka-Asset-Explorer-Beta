@@ -37,6 +37,12 @@ class GuiLocalizationContractTests(unittest.TestCase):
             tab_source = (src_dir / "ui" / "failed_tab.py").read_text(encoding="utf-8")
             self.assertIn("Clear Failed List", tab_source)
 
+        with self.subTest(module="log_tab"):
+            tab_source = (src_dir / "ui" / "log_tab.py").read_text(encoding="utf-8")
+            self.assertIn("Session activity", tab_source)
+            self.assertIn("⌫", tab_source)
+            self.assertIn("⇩", tab_source)
+
         legacy_labels = (
             "Thread Download Paralel",
             "Connect Timeout (detik)",
