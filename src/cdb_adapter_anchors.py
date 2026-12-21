@@ -11,6 +11,7 @@ from .cdb_anchor_specs import (
     _validate_unique_anchor_specs,
 )
 from .cdb_base_anchors import _PHASE_C2_C3_ANCHOR_SPECS
+from .cdb_export_anchors import OPTION_A_ANCHOR_SPECS
 from .cdb_skill_anchors import (
     SKILL_ACTION_ANCHORS,
     SKILL_DATA_ANCHORS,
@@ -25,12 +26,13 @@ def _pairs(items: Sequence[tuple[int, str]]) -> tuple[AnchorDigestPair, ...]:
 def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
     """Return extended zero-JP anchor specs required by Master DB consumers.
 
-    Builds upon the 21-table ``_PHASE_C2_C3_ANCHOR_SPECS`` registry (decoupled
-    from ``OPTION_A_ANCHOR_SPECS`` so ``master_cdb_derived.db`` stays lean at 34
-    tables and avoids duplicating ``caravan_navi_comment``), adding integer/real
-    column anchors (``prefab_id``, ``motion_type``, ``action_1``, PK columns of
-    ``room_unit_comments``, etc.) plus the remaining required/optional
-    ``METADATA_GROUPS`` tables.
+    Builds upon the 21-table ``_PHASE_C2_C3_ANCHOR_SPECS`` registry, adding
+    integer/real column anchors (``prefab_id``, ``motion_type``, ``action_1``,
+    PK columns of ``room_unit_comments``, etc.) plus the remaining
+    required/optional ``METADATA_GROUPS`` tables (34 tables), then reuses the
+    17 version-gated optional ``OPTION_A_ANCHOR_SPECS`` tables (talent_knight,
+    abyss_deep, caravan) verbatim for 51 tables. ``caravan_navi_comment`` keeps
+    the adapter's own required spec with ``character_id``/``voice_id`` anchors.
     """
     extra_value_anchors: dict[str, dict[tuple[str, str], tuple[AnchorDigestPair, ...]]] = {
         "unit_data": {
@@ -838,7 +840,13 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
             },
         ),
     )
-    return _validate_unique_anchor_specs(tuple(enriched) + additional, stage="anchor_resolution")
+    adapter_names = {spec.logical_name for spec in (*enriched, *additional)}
+    option_a = tuple(
+        spec for spec in OPTION_A_ANCHOR_SPECS if spec.logical_name not in adapter_names
+    )
+    return _validate_unique_anchor_specs(
+        tuple(enriched) + additional + option_a, stage="anchor_resolution"
+    )
 
 
 MASTER_ADAPTER_ANCHOR_SPECS: tuple[TableAnchorSpec, ...] = _build_master_adapter_anchor_specs()

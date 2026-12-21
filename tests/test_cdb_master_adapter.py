@@ -1151,8 +1151,8 @@ class CdbMasterAdapterTests(unittest.TestCase):
 
             validation = DatabaseUpdater.validate_database_file(derived_db)
             self.assertTrue(validation.valid, validation.message)
-            self.assertEqual(len(MASTER_ADAPTER_ANCHOR_SPECS), 34)
-            self.assertEqual(validation.table_count, 34)
+            self.assertEqual(len(MASTER_ADAPTER_ANCHOR_SPECS), 51)
+            self.assertEqual(validation.table_count, 51)
             self.assertEqual(validation.table_count, len(MASTER_ADAPTER_ANCHOR_SPECS))
 
             conn = sqlite3.connect(derived_db)
