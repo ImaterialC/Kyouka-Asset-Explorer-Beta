@@ -313,7 +313,7 @@ class PresetResolverTests(unittest.TestCase):
     def test_builtin_presets_catalog_pins_boundaries_and_enforces_filter_box_discipline(self) -> None:
         from src.cli import PRESETS
 
-        self.assertEqual(len(PRESETS), 14)
+        self.assertEqual(len(PRESETS), 15)
         self.assertEqual(PRESETS[0].get("target_family"), "cdb")
         self.assertEqual(PRESETS[0]["manifest_filter"], "assetmanifest")
         self.assertEqual(PRESETS[-1]["manifest_filter"], "__CUSTOM__")

@@ -165,6 +165,13 @@ _ASSET_PREFIX_GROUPS: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
         "Static constant text and configuration bundles.",
     ),
     (
+        "lipsyncothers",
+        ("lipsyncothers",),
+        "LipSync Dialogue (lipsyncothers)",
+        "a/lipsyncothers_*",
+        "Character bond, gacha, and UI lip-sync dialogue bundles.",
+    ),
+    (
         "prefab",
         ("prefab",),
         "UI Prefabs (prefab)",

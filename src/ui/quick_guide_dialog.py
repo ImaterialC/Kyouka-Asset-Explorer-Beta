@@ -37,6 +37,7 @@ QUICK_GUIDE_SECTIONS: tuple[tuple[str, str], ...] = (
         "• Story dialogue scripts: `Story Dialogue Scripts (storydata -> .json)` (~76.9 MiB scripts only; enable Storydata (.json)).\n"
         "• Anime & cutscene subtitles: `Movie Subtitles (storydata_movie_)` (~1.17 MiB; enable Storydata (.json) or TextAssets (.txt) to export .subtitle.json).\n"
         "• UI & system constant text: `UI & System Text (consttext)` (~0.19 MiB; pair with Text only content profile and TextAssets (.txt)).\n"
+        "• Bond & gacha dialogue: `Bond Dialogue (lipsync_love_)` (~1.5 MiB; swap love for gacha in AssetBundle Filter for gacha lines; enable TextAssets (.txt) to export .lipsync.json).\n"
         "• NGUI UI texture atlases: `NGUI UI Texture Atlases (atlasngui)` (~138.4 MiB; enable Images to export sprites + .atlas.json)."),
     ),
     (

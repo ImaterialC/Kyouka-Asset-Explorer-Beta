@@ -56,6 +56,7 @@ from .monobehaviour_extractors import (
     UnityHierarchyResolver,
     classify_ui_text_component,
     extract_consttext_records,
+    extract_lipsyncothers_records,
     extract_subtitle_records,
     extract_ui_component_texts,
 )
@@ -684,6 +685,7 @@ def export_unity_bundle_texts(
                     "story": 0,
                     "consttext": 0,
                     "subtitle": 0,
+                    "lipsyncothers": 0,
                     "uitext": 0,
                     "text_asset": 0,
                     "monobehaviour": 0,
@@ -817,6 +819,7 @@ def export_unity_bundle_texts(
         "story": 0,
         "consttext": 0,
         "subtitle": 0,
+        "lipsyncothers": 0,
         "uitext": 0,
         "text_asset": 0,
         "monobehaviour": 0,
@@ -1364,6 +1367,59 @@ def export_unity_bundle_texts(
                                         "record_index": rec["index"],
                                         "startTime": rec["startTime"],
                                         "endTime": rec["endTime"],
+                                    },
+                                )
+                                if not emitted:
+                                    bundle_status = "partial"
+                                    break
+                                bundle_entries += 1
+                            continue
+
+                    # Structured Elements.LipSyncOthersData
+                    if (
+                        script_namespace == "Elements"
+                        and script_name == "LipSyncOthersData"
+                        and isinstance(tree, Mapping)
+                    ):
+                        ls_res = extract_lipsyncothers_records(
+                            tree,
+                            max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                        )
+                        if ls_res.valid_shape:
+                            if ls_res.truncated or ls_res.invalid_row_count > 0:
+                                bundle_status = "partial"
+                                if ls_res.truncated:
+                                    truncated_objects += 1
+                                    truncation_reasons_set.update(ls_res.truncation_reasons)
+                            for rec in ls_res.records:
+                                lines_val = str(rec["lines"])
+                                if not include_non_japanese and not contains_japanese_text(lines_val):
+                                    continue
+                                if include_non_japanese and not lines_val:
+                                    continue
+                                fpath = f"recordList[{rec['index']}].lines"
+                                occ = _next_occurrence(sf_key, path_id, fpath)
+                                emitted = _emit_row(
+                                    bundle_rel_path=bundle_rel_path,
+                                    serialized_file_key=sf_key,
+                                    path_id=path_id,
+                                    source_table="unity_lipsyncothers",
+                                    category_key="lipsyncothers",
+                                    record_key=f"{bundle_rel_path}::{object_name or path_id}[{rec['index']}]",
+                                    record_title=object_name or bundle_path.name,
+                                    full_field_path=fpath,
+                                    occurrence_index=occ,
+                                    source_text=lines_val,
+                                    context={
+                                        "bundle_rel_path": bundle_rel_path,
+                                        "serialized_file": sf_key,
+                                        "path_id": path_id,
+                                        "object_name": object_name,
+                                        "record_index": rec["index"],
+                                        "voice_id": rec["voice_id"],
+                                        "time": rec["time"],
+                                        "is_enable": rec["is_enable"],
+                                        "face": rec["face"],
                                     },
                                 )
                                 if not emitted:
