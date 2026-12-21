@@ -199,6 +199,7 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             "import sys; "
             "import src.ui.palette; "
             "import src.ui.tooltips; "
+            "import src.ui.spine_tab; "
             "import src.ui.local_converter_tab; "
             "import src.ui.quick_guide_dialog; "
             "assert 'PIL' not in sys.modules; "

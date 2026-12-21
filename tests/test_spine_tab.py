@@ -75,3 +75,19 @@ class SpineTests(unittest.TestCase):
             options["on_done"](None)
             info.assert_called_once()
             warn.assert_called_once()
+
+    def test_view_callbacks(self):
+        from src.ui.spine_tab import SpineTab
+
+        deps, build, warning = Mock(), Mock(), Mock()
+        view = SpineTab(self.app.notebook, on_download_dependencies=deps,
+                        on_build_skeleton=build, warn_invalid=warning)
+        self.assertTrue(view.hint_var.get().startswith("Unit Info:"))
+        view.unit_var.set("")
+        self.assertIn("6-digit", view.hint_var.get())
+        view.btn_build_skeleton.invoke()
+        warning.assert_called_once()
+        build.assert_not_called()
+        view.unit_var.set(" 000000 ")
+        view.btn_download_dependencies.invoke()
+        deps.assert_called_once_with(0)

@@ -29,6 +29,10 @@ class GuiLocalizationContractTests(unittest.TestCase):
                 self.assertIn(label, source)
         self.assertIn("Advanced Filters", guide)
 
+        with self.subTest(module="spine_tab"):
+            tab_source = (src_dir / "ui" / "spine_tab.py").read_text(encoding="utf-8")
+            self.assertIn("6-Digit Unit ID:", tab_source)
+
         legacy_labels = (
             "Thread Download Paralel",
             "Connect Timeout (detik)",
