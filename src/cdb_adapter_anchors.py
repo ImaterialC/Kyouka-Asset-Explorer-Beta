@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
-from .cdb_anchor_specs import AnchorDigestPair, TableAnchorSpec, _validate_unique_anchor_specs
+from .cdb_anchor_specs import (
+    AnchorDigestPair,
+    TableAnchorSpec,
+    _validate_unique_anchor_specs,
+)
 from .cdb_base_anchors import _PHASE_C2_C3_ANCHOR_SPECS
 from .cdb_skill_anchors import (
     SKILL_ACTION_ANCHORS,
