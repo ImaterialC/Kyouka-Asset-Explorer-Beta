@@ -744,6 +744,25 @@ class UnityTextExporterAndParserLabTests(unittest.TestCase):
                 typetree={"m_Name": "MovieSub", "recordList": [{"startTime": 0.0, "endTime": 1.0, "text": JP_SUB}]},
                 has_custom_node=True,
             )
+            lipsync_obj = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=6,
+                data={"m_Name": "lipsync_love_1413", "m_Script": _make_script_ref("LipSyncOthersData", "Elements")},
+                typetree={
+                    "m_Name": "lipsync_love_1413",
+                    "recordList": [
+                        {
+                            "voice_id": "141300101",
+                            "lines": JP_HELLO,
+                            "time": "0.5",
+                            "is_enable": 1,
+                            "face": [{"Time": 0.25, "Skin": "smile"}],
+                        },
+                        {"voice_id": "141300102", "lines": "English line", "time": "1.0", "is_enable": 0, "face": []},
+                    ],
+                },
+                has_custom_node=True,
+            )
             unparsed_mb = _make_fake_object(
                 obj_type="MonoBehaviour",
                 path_id=5,
@@ -751,7 +770,7 @@ class UnityTextExporterAndParserLabTests(unittest.TestCase):
                 generic_header_only=True,
             )
             fake_env = SimpleNamespace(
-                objects=[story_obj, json_obj, ct_obj, sub_obj, unparsed_mb],
+                objects=[story_obj, json_obj, ct_obj, sub_obj, lipsync_obj, unparsed_mb],
                 files={"CAB-test": object()},
                 version="2021.3.0f1",
             )
@@ -779,6 +798,15 @@ class UnityTextExporterAndParserLabTests(unittest.TestCase):
             self.assertEqual(len(csv_rows), len(json_rows))
             csv_texts = {r["source_text"] for r in csv_rows}
             json_texts = {r["source_text"] for r in json_rows}
+            lipsync_rows = [r for r in json_rows if r["source_table"] == "unity_lipsyncothers"]
+            self.assertEqual(len(lipsync_rows), 1)
+            self.assertEqual(lipsync_rows[0]["field_path"], "recordList[0].lines")
+            self.assertEqual(lipsync_rows[0]["source_text"], JP_HELLO)
+            self.assertEqual(lipsync_rows[0]["context"]["voice_id"], "141300101")
+            self.assertEqual(lipsync_rows[0]["context"]["time"], "0.5")
+            self.assertEqual(lipsync_rows[0]["context"]["is_enable"], 1)
+            self.assertEqual(lipsync_rows[0]["context"]["face"], [{"Time": 0.25, "Skin": "smile"}])
+            self.assertEqual(report["category_counts"]["lipsyncothers"], 1)
             self.assertIn(f"'={JP_HELLO}", csv_texts)
             self.assertIn(f"={JP_HELLO}", json_texts)
             self.assertIn(f"'+{JP_WORLD}", csv_texts)

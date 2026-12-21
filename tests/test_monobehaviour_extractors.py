@@ -19,6 +19,7 @@ from src.asset_bundle import AssetBundle
 from src.bundle_content_index import BundleContentProfile
 from src.config import DownloadMode, RuntimeSettings
 from src.derivative_layout import DERIVATIVE_LAYOUT_FILENAME
+from src.monobehaviour_extractors import extract_lipsyncothers_records
 
 
 def _make_monoscript(
@@ -156,6 +157,37 @@ def _mp_preclaim_worker(
 
 
 class MonoBehaviourExtractorTests(unittest.TestCase):
+    def test_lipsyncothers_records_preserve_verbatim_lines_and_sibling_fields(self) -> None:
+        tree = {
+            "recordList": [
+                {
+                    "voice_id": "141300101",
+                    "lines": "First line\\nSecond line",
+                    "time": "0.5",
+                    "is_enable": 1,
+                    "face": [{"Time": 0.25, "Skin": "smile"}],
+                },
+                {"voice_id": "141300102", "lines": "", "time": "1.0", "is_enable": 0, "face": []},
+                {"voice_id": "141300103", "lines": "\u3053\u3093\u306b\u3061\u306f", "is_enable": False},
+            ]
+        }
+
+        result = extract_lipsyncothers_records(tree)
+
+        self.assertTrue(result.valid_shape)
+        self.assertEqual([record["index"] for record in result.records], [0, 1, 2])
+        self.assertEqual(result.records[0]["lines"], "First line\\nSecond line")
+        self.assertEqual(result.records[0]["voice_id"], "141300101")
+        self.assertEqual(result.records[0]["face"], [{"Time": 0.25, "Skin": "smile"}])
+        self.assertEqual(result.records[1]["lines"], "")
+        self.assertEqual(result.disabled_record_count, 2)
+        self.assertEqual(result.japanese_record_count, 1)
+        self.assertFalse(result.records[2]["is_enable"])
+
+    def test_lipsyncothers_invalid_shape_is_reported(self) -> None:
+        self.assertFalse(extract_lipsyncothers_records({"recordList": "bad"}).valid_shape)
+        self.assertFalse(extract_lipsyncothers_records({}).valid_shape)
+
     def test_uiatlas_schema_v1_uv_math_dedup_flatten_prefix_and_skip_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
