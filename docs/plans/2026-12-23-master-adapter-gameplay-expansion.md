@@ -1,76 +1,80 @@
-# Master DB Adapter Expansion Plan — Resilient Optional Isolation & Verified Gameplay/Glossary/Tower Tables
+# Master DB Adapter Expansion Plan — Option A (Data-Driven Bulk Exact-Shape Expansion)
 
-**Date:** 2026-12-23  
-**Status:** Approved for Phased Execution (durable plan in main repository; consolidates verified research in `ImaterialC/A` `0d413257` & `3ec0dddf`)  
-**Baseline:** `main` @ `5f1eed060a1473734bfa3652dc39a438e97ff158` (`v1.0.133`, 51 tables in `MASTER_ADAPTER_ANCHOR_SPECS`)  
-**Read-only evidence inputs:**
+**Date:** 2026-12-24 (supersedes 2026-12-23 17-table staged plan)  
+**Status:** Owner-Approved for Direct Execution (Option A — no multi-PR trickle)  
+**Baseline:** `main` @ `8ee2aefb21350aca816ed9db1234cc963f15add6` (`v1.0.133`, 51 tables in `MASTER_ADAPTER_ANCHOR_SPECS`)  
+**Read-only evidence inputs (local only — never bundled or required at runtime/CI):**
 - `masterdata_master_0003.cdb` SHA-256: `cbdde085fc62128fa3e12192463e33b26be936ce9125a7c93d7149131d3ef019`
 - Decoded SQLite SHA-256: `71031e77480cc43342b89dd097f58e397a88ec46d71eb2bcce6be35500228edf` (2,024 `v1_*` tables)
-- Local reference `master.db` SHA-256: `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e` (998 tables; offline research reference only — never bundled or required at runtime/CI)
+- Reference `master.db` SHA-256: `63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e` (998 tables)
+- Local audited mapping reports: `full_jp_mapping.json` / `full_jp_mapping_report.md` and `reaudit_verified.json` / `reaudit_verified_report.md`
+- Prior research references in `ImaterialC/A`: `Kyouka-Asset-Explorer-Beta/Plans/2026-12-23-master-adapter-gameplay-expansion.md` (`0d413257`) & `2026-12-23-master-adapter-verified-expansion.md` (`3ec0dddf`)
 
 ---
 
-## 1. Objectives & Guardrails
+## 1. Strategic Shift (Why Option A)
 
-1. **Isolate optional-table failures in the Master DB adapter (`ADAPTER_SCHEMA_VERSION = 3`):**
-   - Keep existing strict defaults intact for required tables, standalone `cdb_anchor_map` / `cdb_full_extract` callers, and strict snapshot acceptance.
-   - Add an explicit adapter-only policy for newly added optional domain specs: resolve in a single schema scan, record structured per-spec outcomes (`optional_table_issues` alongside `optional_missing_tables` in `cdb_master_provenance.json`), and wrap each optional projection (including DDL) in a SQLite savepoint so local absence, ambiguity, divergent twins, or field mismatch omits only that affected projection with a sanitized reason code instead of aborting the entire `master_cdb_derived.db` build.
-   - Abort and preserve the last healthy DB + sidecars on shared corruption, cancellation, required-table failure, unexpected exceptions, or publication errors.
-   - Bump `ADAPTER_SCHEMA_VERSION` to `3` and include effective per-spec policy in `compute_adapter_contract_sha256` so 51-table caches invalidate and rebuild cleanly.
-2. **Modular flat anchor layout:**
-   - Keep `src/cdb_adapter_anchors.py` as deterministic composition over domain anchor modules (e.g., `src/cdb_enemy_anchors.py`, `src/cdb_labyrinth_anchors.py`, `src/cdb_travel_anchors.py`, `src/cdb_mission_anchors.py`, `src/cdb_battle_anchors.py`, `src/cdb_lore_tower_anchors.py`), importing only from `src/cdb_anchor_specs.py`.
-   - Keep `DEFAULT_ANCHOR_SPECS`, `src/cdb_export_anchors.py`, and `src/cdb_full_extract.py` unchanged.
-   - Enforce strict zero-JP source/test/report hygiene across all new modules, tests, warnings, and provenance files.
-3. **Quarantined / deferred items (do NOT register without independent evidence):**
-   - `labyrinth_relic_mark_series` (4 physical tables match identically with `invasion_relic_mark_series`; retain as negative ambiguity test fixture only).
-   - `skip_monster_data` (7,424 rows; distinct from `abyss_quest_data` 90 rows).
-   - `srt_action` (non-integer string PK; requires separate typed-key design).
-   - Alternate-shape tables such as `gacha_data` (reference `40/23/17` vs physical `42/25/17`) require per-field verification in a later phase.
+Expanding `MASTER_ADAPTER_ANCHOR_SPECS` 15–20 hand-coded tables at a time across 15+ PRs creates unnecessary boilerplate and review overhead once optional-table isolation is in place. Under **Option A**, expansion is consolidated into **two clean waves**:
+
+- **Wave 1 (`v1.0.134`, Immediate PR):** Ship the resilience/performance foundation + **all verified exact-shape `READY` tables (~280–304 tables beyond the 51 baseline)** in one data-driven zero-JP registry.
+- **Wave 2 (`v1.0.135`, Follow-up PR):** Handle the small quarantined/special-case cohort (~12–30 tables: `enemy_parameter` `READY_DRIFT`, `gacha_data` and other alt-shape tables, `srt_action` non-integer PK, and any table auto-deferred by Wave 1's strict parity verifier).
 
 ---
 
-## 2. Phased Delivery Sequence
+## 2. Wave 1 Scope (`v1.0.134`) — Foundation + Full Exact-Shape Bulk Registry
 
-### PR 1 (`v1.0.134`) — Optional-Table Isolation Policy + First Priority Batch (51 -> 68 Tables)
-Combine the adapter-only optional-isolation foundation with the first 17 verified text tables so PR 1 delivers immediate value to Kyouka and downstream Mimi:
-- **Foundation:** Adapter-only optional isolation (`src/cdb_anchor_map.py`, `src/cdb_master_adapter.py`), `ADAPTER_SCHEMA_VERSION = 3`, `optional_table_issues` provenance, savepoint-per-projection, and legacy `master_db_translation.py` alias for `enemy_parameter.name_jp` when `name` is absent.
-- **Enemy / Boss (2):**
-  - `enemy_parameter` (`enemy_id`, `name_jp`; 25,576 rows)
-  - `enemy_m_parts` (`enemy_id`, `name`; 1,267 rows)
-- **Dawn Labyrinth (12):**
-  - `labyrinth_enemy_parameter` (`enemy_id`, `name`)
-  - `labyrinth_quest_data_display` (`quest_id`, `quest_name`)
-  - `labyrinth_ex_quest_data_display` (`quest_id`, `quest_name`)
-  - `labyrinth_mission` (`mission_id`, `description`)
-  - `labyrinth_relic` (`relic_id`, `name, description, effect_description`)
-  - `labyrinth_relic_mark_effect` (`relic_mark_id, trigger_count`, `description`)
-  - `labyrinth_difficulty_effect` (`id`, `effect_name, description`)
-  - `labyrinth_enhance_information` (`information_id`, `title, description`)
-  - `labyrinth_event` (`event_id`, `event_text`)
-  - `labyrinth_event_choice` (`choice_id`, `description, unit_comment`)
-  - `labyrinth_summon_unit` (`item_id`, `name, description`)
-  - `labyrinth_skill_action_replace` (`action_id`, `description`)
-- **In-Game Glossary & Luna Tower (3):**
-  - `glossary_detail` (`glossary_id`, `title, description`; 81 rows)
-  - `tower_enemy_parameter` (`enemy_id`, `name`; 4,717 rows)
-  - `tower_story_data` (`story_group_id`, `title`; 30 rows)
-- **Catalog & Docs:** Expose new text groups in `src/metadata_catalog.py` (only when tables exist), update `docs/ledger/MASTER_DB.md`, and sync `src/__init__.py`, `README.md`, `LEDGER.md` to `1.0.134`.
+### A. Adapter-Only Optional-Table Isolation (`ADAPTER_SCHEMA_VERSION = 3`)
+- Preserve existing strict defaults for required tables, the existing 51-table contracts, standalone `cdb_anchor_map` callers, and `cdb_full_extract.py` (do **not** alter `DEFAULT_ANCHOR_SPECS` or `src/cdb_export_anchors.py`).
+- Add an explicit adapter-only isolation policy for newly added optional specs:
+  - Record structured per-spec outcomes (`optional_table_issues` alongside `optional_missing_tables`) in `cdb_master_provenance.json` with sanitized, zero-JP reason codes.
+  - Wrap each optional projection (including DDL) in a SQLite `SAVEPOINT` so local absence, ambiguity, divergent twins, or column mismatch discards only that affected optional projection instead of aborting the entire `master_cdb_derived.db` rebuild.
+  - Abort and preserve the last healthy DB + sidecars on shared corruption, cancellation, required-table failure, unexpected exceptions, or publication errors.
+  - Bump `ADAPTER_SCHEMA_VERSION` from `2` to `3` and include effective per-spec policy in `compute_adapter_contract_sha256` so 51-table caches invalidate and rebuild cleanly.
 
-### PR 2 (`v1.0.135`) — Dungeon, Travel, Missions/BattlePass, Battle Stadium V2 & Clan Battle (68 -> 86 Tables)
-- **Dungeon (1):** `dungeon_area` (`dungeon_area_id`, `dungeon_name, description`; include `dungeon_area_data` decoy rejection test).
-- **Adventure / Travel (4):** `travel_area_data`, `travel_quest_data`, `travel_ex_event_data`, `travel_top_event_drama` (`command_id`, `param_01, param_02`).
-- **Missions / BattlePass (9):** `bsm_mission`, `battlepass_mission`, `battlepass_limited_mission`, `limited_mission_detail`, `limited_mission_group` (both `notification` keys required), `limited_mission_category` (omit `unknown_14`), `limited_mission_step`, `limited_mission_label_setting`, `limited_mission_move_view`.
-- **Battle Stadium V2 / Dome (3):** `dome_battle_effect`, `dome_mission_data`, `dome_quest_challenge_data`.
-- **Clan Battle (1):** `clan_battle_period` (`period, clan_battle_id`, `period_detail, period_detail_s`).
+### B. Single-Pass Schema-Shape Indexing (Cold Rebuild Performance)
+- Because `v1.0.133` (51 tables) takes ~39.4s on a cold rebuild, index physical `v1_*` table schemas and candidate shapes **once per rebuild** in `cdb_anchor_map` / `cdb_master_adapter`, reuse bounded key lookups, and avoid repeated full-schema scans across 300+ specs.
+- Benchmark cold rebuild time and warm cache reuse on real `0003.cdb` (`51` baseline vs. Wave 1 expanded count).
 
-### PR 3+ — Remaining Verified Domains & Optional Support Projections
-- Additional verified `READY` text domains from the 322-table audit (`hatsune_*`, `shiori_*`, `gacha_data` after alt-shape field verification, `gift_message`, `login_bonus_message_data`, `character_love_rankup_text`, etc.).
-- Optional numeric/relational support projections (`dome_*`, `tdf_*`, `clan_battle_*` support tables) if needed by downstream consumers.
+### C. Data-Driven Zero-JP Exact-Shape Registry (~280–304 Verified Tables)
+- Store bulk exact-shape anchor definitions in a compact, deterministic, zero-JP data structure (e.g., packaged JSON data file or compact data module loaded by `src/cdb_adapter_anchors.py` into `TableAnchorSpec` instances) rather than thousands of lines of hand-written boilerplate.
+- **Automated strict admission gate (zero guesswork):**
+  - Start from the audited exact-shape `READY` cohort outside the existing 51 tables (`304` exact-shape candidates in `full_jp_mapping.json`).
+  - Verify against the pinned read-only `0003.cdb` (`cbdde085...`) and reference `master.db` (`63e814c8...`) that for every admitted table:
+    1. Logical resolution is globally unique across all 2,024 `v1_*` tables (no physical-table collision with the 51 baseline or any sibling spec).
+    2. All declared PK columns (including composite PK order) and **all** declared text columns match 100% across both twins and against reference `master.db`.
+  - Any candidate that fails full-row / multi-column / composite-key parity or shows ambiguity is **automatically excluded from Wave 1** and recorded in the execution report for Wave 2—never weakened or forced in.
+- **Explicitly quarantined from Wave 1 (Wave 2 cohort):**
+  - `enemy_parameter` (`READY_DRIFT` — `name_jp` vs legacy `name` alias)
+  - 11 alternate-shape tables (including `gacha_data` `42/25/17` vs `40/23/17`, `labyrinth_summon_unit`)
+  - 4 `AMBIGUOUS` tables (including `labyrinth_relic_mark_series`)
+  - 6 `NO_UNIQUE_ANCHOR_FOUND` tables
+  - 7 `ABSENT` tables
+  - 1 `NON_INTEGER_PK` table (`srt_action`)
+- **Zero-JP hygiene:** Zero raw Japanese text in any source file, data registry, test, warning, provenance file, or doc (only identifiers, column shapes, integer keys/counts, and SHA-256 digests). Extend zero-JP scans to cover every new source/data file.
+
+### D. Downstream / Catalog Compatibility & Docs
+- Keep all existing 51 tables byte/row-parity identical for Kyouka (`MetadataCatalog`, `AliasCatalog`, `Delta Update`, `Cysp2Skel`) and downstream Mimi.
+- Update `docs/ledger/MASTER_DB.md`, `IMPLEMENTATION_STATUS.md`, `src/__init__.py`, `README.md`, and `LEDGER.md` to `1.0.134`.
 
 ---
 
-## 3. Verification Gates (Per PR)
+## 3. Wave 2 Scope (`v1.0.135`) — Special-Case & Quarantined Tables
 
-1. Real-program rebuild from read-only `D:\CDN\a\masterdata_master_0003.cdb` into an isolated temp directory: confirm exact table count (`68` in PR 1), empty `optional_missing_tables` / `optional_table_issues` under strict acceptance, unchanged input SHA-256, exact parity on all original 51 tables, and `DatabaseUpdater` cache invalidation from `51 -> 68` tables.
-2. Focused regression tests (`test_cdb_anchor_map.py`, `test_cdb_master_adapter.py`, `test_db_updater.py`, `test_delta_update.py`, `test_master_db_translation.py`, `test_metadata_catalog.py`), including optional-table failure isolation (simulated ambiguity/divergent twin omits only the failing optional table while keeping the other 67 intact) and zero-JP source scan.
-3. Full hosted Windows + Ubuntu CI green on the exact PR head before merge.
+- `enemy_parameter` (`name_jp` projection + legacy `master_db_translation.py` `name` alias).
+- Per-field verified alternate-shape tables (`gacha_data`, `labyrinth_summon_unit`, etc.).
+- Typed string-key anchor support for `srt_action` (`NON_INTEGER_PK`).
+- Any multi-column or composite-key tables deferred by Wave 1's automated parity gate.
+
+---
+
+## 4. Verification Gates (Wave 1)
+
+1. **Real-program rebuild (`D:\CDN\a\masterdata_master_0003.cdb` in isolated temp dir):**
+   - Exact admitted table count materialized (`51 + N`), `optional_missing_tables == []`, `optional_table_issues == []`, unchanged input SHA-256 (`cbdde085...`).
+   - Exact parity on all 51 legacy tables vs. `v1.0.133`.
+   - `DatabaseUpdater` cache invalidation cleanly rebuilds `51 -> 51 + N` tables.
+   - Cold rebuild timing & warm reuse timing recorded.
+2. **Isolation & hygiene verification:**
+   - Simulated optional-table failure (ambiguity / divergent twin / mismatch) omits only that failing optional table while keeping all other tables intact and recording sanitized `optional_table_issues`.
+   - Zero-JP source & data registry scan passes (`0` hits).
+3. **CI / Merge gate:** `compileall`, `ruff` (0 added findings), `git diff --check`, focused + full regression suite, and exact-head hosted `Validate (windows-latest)` + `Validate (ubuntu-latest)` PASS.
