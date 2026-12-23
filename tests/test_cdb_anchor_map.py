@@ -414,13 +414,18 @@ class CdbAnchorMapTests(unittest.TestCase):
         self.assertIs(cam.MASTER_ADAPTER_ANCHOR_SPECS, registry)
         self.assertIs(adapter.MASTER_ADAPTER_ANCHOR_SPECS, registry)
         self.assertIs(cam._build_master_adapter_anchor_specs, adapter_anchors._build_master_adapter_anchor_specs)
-        self.assertEqual(len(registry), 51)
+        self.assertEqual(len(registry), 352)
+        self.assertFalse(any(s.isolate_optional for s in registry[:51]))
+        self.assertTrue(all(
+            s.optional and s.isolate_optional and s.exact_shape and s.require_twins
+            for s in registry[51:]
+        ))
         exports = {spec.logical_name: spec for spec in cam.DEFAULT_ANCHOR_SPECS}
         self.assertEqual(len(exports), 39)
         shared = [spec for spec in registry if spec.logical_name in exports]
         self.assertEqual(len(shared), 39)
         self.assertEqual(
-            [spec.logical_name for spec in registry[34:]],
+            [spec.logical_name for spec in registry[34:51]],
             [s.logical_name for s in cam.OPTION_A_ANCHOR_SPECS if s.logical_name != "caravan_navi_comment"],
         )
         self.assertEqual(
@@ -428,6 +433,17 @@ class CdbAnchorMapTests(unittest.TestCase):
             {"unit_comments", "room_unit_comments", "skill_data", "skill_action",
              "unit_enemy_data", "unit_data", "caravan_navi_comment"},
         )
+
+    def test_shape_index_exact_and_legacy_candidates(self) -> None:
+        spec = cam.MASTER_ADAPTER_ANCHOR_SPECS[51]
+        integers = ("id",) * spec.min_int_cols
+        texts = ("text",) * spec.min_text_cols
+        exact = cam._TableSchema("v1_a", spec.min_cols, integers, texts, ("id",))
+        wider = cam._TableSchema("v1_b", spec.min_cols + 1, integers, texts, ("id",))
+        index = cam._SchemaIndex([exact, wider])
+        self.assertEqual(index.candidates(spec), [exact])
+        self.assertIs(index.candidates(spec), index.candidates(spec))
+        self.assertEqual(index.candidates(replace(spec, exact_shape=False)), [exact, wider])
 
     def test_default_anchor_specs_contain_zero_japanese_dialogue(self) -> None:
         japanese_re = re.compile(
@@ -441,6 +457,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             anchor_map.with_name("cdb_skill_anchors.py"),
             anchor_map.with_name("cdb_export_anchors.py"),
             anchor_map.with_name("cdb_adapter_anchors.py"),
+            anchor_map.with_name("cdb_wave1_data.py"),
         ):
             with self.subTest(source=path.name):
                 self.assertIsNone(japanese_re.search(path.read_text(encoding="utf-8")))
@@ -520,9 +537,8 @@ class CdbAnchorMapTests(unittest.TestCase):
                 self.assertEqual(opt_spec.pk_columns, ("slot_level", "mastery_id"))
             else:
                 self.assertEqual(opt_spec.pk_columns, (), msg=opt_spec.logical_name)
-        # MASTER_ADAPTER_ANCHOR_SPECS has 51 unique tables and keeps its own caravan_navi_comment
-        self.assertEqual(len(cam.MASTER_ADAPTER_ANCHOR_SPECS), 51)
-        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 51)
+        # The expanded registry keeps its own caravan_navi_comment.
+        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 352)
         adapter_by_name = {s.logical_name: s for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}
         default_by_name = {s.logical_name: s for s in cam.DEFAULT_ANCHOR_SPECS}
         self.assertFalse(adapter_by_name["caravan_navi_comment"].optional)

@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from .cdb_anchor_specs import (
     AnchorDigestPair,
+    CompositeAnchorDigestPair,
     TableAnchorSpec,
     _validate_unique_anchor_specs,
 )
@@ -17,10 +18,47 @@ from .cdb_skill_anchors import (
     SKILL_DATA_ANCHORS,
     UNIT_SKILL_DATA_ANCHORS,
 )
+from .cdb_wave1_data import WAVE1_ROWS
 
 
 def _pairs(items: Sequence[tuple[int, str]]) -> tuple[AnchorDigestPair, ...]:
     return tuple(AnchorDigestPair(int(k), h) for k, h in items)
+
+
+def _wave1_specs() -> tuple[TableAnchorSpec, ...]:
+    specs = []
+    for name, (total, integers, texts), pk, fields in WAVE1_ROWS:
+        primary = next(iter(fields))
+        singles = {}
+        composites = {}
+        for field, anchors in fields.items():
+            if len(pk) == 1:
+                singles[pk[0], field] = tuple(AnchorDigestPair(*a) for a in anchors)
+            else:
+                composites[pk, field] = tuple(
+                    CompositeAnchorDigestPair(a[:-1], a[-1]) for a in anchors
+                )
+        specs.append(TableAnchorSpec(
+            logical_name=name,
+            category="adapter",
+            min_cols=total,
+            min_int_cols=integers,
+            min_text_cols=texts,
+            exact_shape=True,
+            pk_columns=pk,
+            pk_arity=len(pk),
+            key_column=pk[0],
+            primary_anchor_key=pk[0],
+            primary_anchor_text=primary,
+            min_anchor_hits=len(fields[primary]),
+            column_anchors=singles,
+            composite_column_anchors=composites,
+            export_fields=(),
+            optional=True,
+            require_twins=True,
+            isolate_optional=True,
+        ))
+    return tuple(specs)
 
 
 def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
@@ -33,6 +71,7 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
     17 version-gated optional ``OPTION_A_ANCHOR_SPECS`` tables (talent_knight,
     abyss_deep, caravan) verbatim for 51 tables. ``caravan_navi_comment`` keeps
     the adapter's own required spec with ``character_id``/``voice_id`` anchors.
+    Wave 1 appends exact-shape optional projections after this stable prefix.
     """
     extra_value_anchors: dict[str, dict[tuple[str, str], tuple[AnchorDigestPair, ...]]] = {
         "unit_data": {
@@ -845,7 +884,7 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
         spec for spec in OPTION_A_ANCHOR_SPECS if spec.logical_name not in adapter_names
     )
     return _validate_unique_anchor_specs(
-        tuple(enriched) + additional + option_a, stage="anchor_resolution"
+        tuple(enriched) + additional + option_a + _wave1_specs(), stage="anchor_resolution"
     )
 
 

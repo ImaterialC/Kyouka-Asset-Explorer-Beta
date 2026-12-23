@@ -566,6 +566,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
             repo_root / "src" / "cdb_skill_anchors.py",
             repo_root / "src" / "cdb_export_anchors.py",
             repo_root / "src" / "cdb_adapter_anchors.py",
+            repo_root / "src" / "cdb_wave1_data.py",
             repo_root / "src" / "cdb_full_extract.py",
             repo_root / "src" / "db_updater.py",
             repo_root / "src" / "delta_update.py",
@@ -1118,7 +1119,13 @@ class CdbMasterAdapterTests(unittest.TestCase):
         if sample_cdb is None:
             self.skipTest("Local sample masterdata_master_0003.cdb not present.")
         before_sha = _sha256_file(sample_cdb)
-        self.assertEqual(before_sha, REAL_0003_CDB["sha256"])
+        wave1 = {
+            "sha256": "cbdde085fc62128fa3e12192463e33b26be936ce9125a7c93d7149131d3ef019",
+            "size": 30_387_860,
+            "md5": "dd4239cfec24ce433780232159ff96aa",
+        }
+        sample = wave1 if before_sha == wave1["sha256"] else REAL_0003_CDB
+        self.assertEqual(before_sha, sample["sha256"])
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -1131,9 +1138,9 @@ class CdbMasterAdapterTests(unittest.TestCase):
                     derived_db,
                     truth_version="10071800",
                     skip_signature=True,
-                    expected_size=REAL_0003_CDB["size"],
-                    expected_md5=REAL_0003_CDB["md5"],
-                    expected_sha256=REAL_0003_CDB["sha256"],
+                    expected_size=sample["size"],
+                    expected_md5=sample["md5"],
+                    expected_sha256=sample["sha256"],
                 )
             resolved = copy_tables.call_args.kwargs["anchor_report"]["resolved_tables"]
             for name, expected in SKILL_EXTENSIONS.items():
@@ -1146,14 +1153,18 @@ class CdbMasterAdapterTests(unittest.TestCase):
             self.assertFalse(result.reused)
             self.assertEqual(result.rsa_signature_status, "skipped_by_config")
             self.assertEqual(result.aes_gcm_status, "authenticated")
-            self.assertEqual(result.source_cdb_sha256, REAL_0003_CDB["sha256"])
+            self.assertEqual(result.source_cdb_sha256, sample["sha256"])
             self.assertEqual(_sha256_file(sample_cdb), before_sha)
 
             validation = DatabaseUpdater.validate_database_file(derived_db)
             self.assertTrue(validation.valid, validation.message)
-            self.assertEqual(len(MASTER_ADAPTER_ANCHOR_SPECS), 51)
-            self.assertEqual(validation.table_count, 51)
-            self.assertEqual(validation.table_count, len(MASTER_ADAPTER_ANCHOR_SPECS))
+            skipped = set(result.provenance["optional_table_issues"])
+            self.assertTrue(skipped <= {s.logical_name for s in MASTER_ADAPTER_ANCHOR_SPECS[51:]})
+            self.assertEqual(set(resolved), {s.logical_name for s in MASTER_ADAPTER_ANCHOR_SPECS} - skipped)
+            self.assertEqual(validation.table_count, len(resolved))
+            if sample is wave1:
+                self.assertEqual(validation.table_count, 352)
+                self.assertFalse(skipped)
 
             conn = sqlite3.connect(derived_db)
             try:
@@ -1227,7 +1238,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
             prov = json.loads(result.provenance_path.read_text(encoding="utf-8"))
             self.assertEqual(prov["rsa_signature_status"], "skipped_by_config")
             self.assertEqual(prov["aes_gcm_status"], "authenticated")
-            self.assertEqual(prov["optional_missing_tables"], [])
+            self.assertEqual(prov["optional_missing_tables"], sorted(skipped))
             self.assertEqual(prov["adapter_schema_version"], cma.ADAPTER_SCHEMA_VERSION)
             self.assertEqual(prov["adapter_contract_sha256"], cma.current_master_adapter_contract_sha256())
 
@@ -1999,6 +2010,12 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 cma.compute_adapter_contract_sha256(specs),
             )
 
+            self.assertEqual(cma.ADAPTER_SCHEMA_VERSION, 3)
+            baseline = cma.compute_adapter_contract_sha256(MASTER_ADAPTER_ANCHOR_SPECS[:51])
+            self.assertFalse(cma.is_matching_adapter_contract({
+                "adapter_schema_version": 3, "adapter_contract_sha256": baseline,
+            }))
+
             # Exact same contract reuses cache.
             reused = cma.build_derived_master_db(
                 src_sqlite,
@@ -2175,7 +2192,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
 
                 # Mismatched / legacy / boolean adapter_schema_version rejects reuse even with matching hash.
                 orig_prov = json.loads(built.provenance_path.read_text(encoding="utf-8"))
-                for bad_ver in (1, None, True, "2"):
+                for bad_ver in (1, 2, None, True, "3"):
                     tampered = dict(orig_prov)
                     if bad_ver is None:
                         tampered.pop("adapter_schema_version", None)
@@ -2238,6 +2255,36 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 )
             self.assertIn("optional_ambig_table", str(err_ctx.exception))
             self.assertNotIn("required table(s)", str(err_ctx.exception).casefold())
+
+            isolated = replace(ambig_opt, isolate_optional=True, exact_shape=True, pk_columns=("id",))
+            self.assertNotEqual(
+                cma.compute_adapter_contract_sha256((isolated,)),
+                cma.compute_adapter_contract_sha256((replace(isolated, isolate_optional=False),)),
+            )
+            self.assertEqual(cam.resolve_cdb_anchor_map(src_sqlite, anchor_specs=(isolated,))["status"], "failed")
+            expanded = (*specs, isolated)
+            with patch.object(cam, "_load_v1_schemas", wraps=cam._load_v1_schemas) as load:
+                partial = cma.build_derived_master_db(src_sqlite, derived_db, anchor_specs=expanded)
+                load.assert_called_once()
+            name = isolated.logical_name
+            issues = partial.provenance["optional_table_issues"]
+            self.assertEqual(issues[name]["reason"], "ambiguous_mapping")
+
+            # Two matching copies, but a non-anchor BLOB fails after CREATE and the first batch.
+            with closing(sqlite3.connect(src_sqlite)) as conn:
+                conn.execute("DROP TABLE v1_opt_ambig_2")
+                for idx in range(2):
+                    conn.execute(f"INSERT INTO v1_opt_ambig_{idx} VALUES (3, X'FF')")
+                conn.commit()
+            with patch.object(cma, "_BATCH_SIZE", 2):
+                partial = cma.build_derived_master_db(src_sqlite, derived_db, anchor_specs=expanded)
+            self.assertEqual(partial.provenance["optional_table_issues"][name]["reason"], "projection_mismatch")
+            self.assertIn(name, partial.provenance["optional_missing_tables"])
+            self.assertNotIn(name, partial.provenance["resolved_tables"])
+            with closing(sqlite3.connect(derived_db)) as conn:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertNotIn(name, tables)
+            self.assertIn("unit_data", tables)
 
     def test_updater_contract_drift_local_rebuild_and_offline_contract_enforcement(self) -> None:
         from src.db_updater import DatabaseUpdateCancelledError
