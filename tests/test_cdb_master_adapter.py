@@ -567,6 +567,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
             repo_root / "src" / "cdb_export_anchors.py",
             repo_root / "src" / "cdb_adapter_anchors.py",
             repo_root / "src" / "cdb_wave1_data.py",
+            repo_root / "src" / "cdb_wave2_data.py",
             repo_root / "src" / "cdb_full_extract.py",
             repo_root / "src" / "db_updater.py",
             repo_root / "src" / "delta_update.py",
@@ -2285,6 +2286,121 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertNotIn(name, tables)
             self.assertIn("unit_data", tables)
+
+    def test_wave2_string_pk_and_value_anchored_exact_projections(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_sqlite = root / "decoded_w2.sqlite"
+            derived_db = root / "derived_w2.db"
+            specs, _ = _build_synthetic_obfuscated_db(src_sqlite)
+
+            str_spec = cam.TableAnchorSpec(
+                logical_name="synthetic_srt_action",
+                category="adapter",
+                min_cols=3,
+                min_int_cols=1,
+                min_text_cols=2,
+                exact_shape=True,
+                pk_columns=("action_name",),
+                pk_arity=1,
+                key_column="action_name",
+                primary_anchor_key="action_name",
+                primary_anchor_text="talk_text",
+                min_anchor_hits=2,
+                export_fields=(),
+                column_anchors={},
+                str_column_anchors={
+                    ("action_name", "talk_text"): (
+                        cam.StrKeyAnchorDigestPair("ACT_1", cam.anchor_digest_str_key("ACT_1", "Talk 1")),
+                        cam.StrKeyAnchorDigestPair("ACT_2", cam.anchor_digest_str_key("ACT_2", "Talk 2")),
+                    ),
+                },
+                optional=True,
+                require_twins=True,
+                isolate_optional=True,
+            )
+            val_spec = cam.TableAnchorSpec(
+                logical_name="synthetic_srt_reward",
+                category="adapter",
+                min_cols=3,
+                min_int_cols=2,
+                min_text_cols=1,
+                exact_shape=True,
+                pk_columns=("id",),
+                pk_arity=1,
+                key_column="id",
+                primary_anchor_key="id",
+                primary_anchor_text="reward_id_1",
+                min_anchor_hits=1,
+                export_fields=(),
+                column_anchors={
+                    ("id", "mission_detail"): (
+                        cam.AnchorDigestPair(15, cam.anchor_digest(15, "Shared Text")),
+                    ),
+                },
+                value_column_anchors={
+                    ("id", "reward_id_1"): (
+                        cam.AnchorDigestPair(15, cam.anchor_digest_value(15, 11001039)),
+                    ),
+                },
+                optional=True,
+                require_twins=True,
+                isolate_optional=True,
+            )
+
+            self.assertNotEqual(
+                cma.compute_adapter_contract_sha256((str_spec,)),
+                cma.compute_adapter_contract_sha256((replace(
+                    str_spec,
+                    str_column_anchors={
+                        ("action_name", "talk_text"): (
+                            cam.StrKeyAnchorDigestPair("ACT_1", cam.anchor_digest_str_key("ACT_1", "Talk X")),
+                            cam.StrKeyAnchorDigestPair("ACT_2", cam.anchor_digest_str_key("ACT_2", "Talk 2")),
+                        ),
+                    },
+                ),)),
+            )
+
+            with closing(sqlite3.connect(src_sqlite)) as conn:
+                for suffix in ("a", "b"):
+                    conn.execute(
+                        f'CREATE TABLE "v1_w2_str_{suffix}" '
+                        '("k" TEXT PRIMARY KEY, "flag" INTEGER, "txt" TEXT)'
+                    )
+                    conn.executemany(
+                        f'INSERT INTO "v1_w2_str_{suffix}" VALUES (?, ?, ?)',
+                        [("ACT_1", 1, "Talk 1"), ("ACT_2", 2, "Talk 2")],
+                    )
+                    conn.execute(
+                        f'CREATE TABLE "v1_w2_val_{suffix}" '
+                        '("k" INTEGER PRIMARY KEY, "rid" INTEGER, "txt" TEXT)'
+                    )
+                    conn.execute(
+                        f'INSERT INTO "v1_w2_val_{suffix}" VALUES (15, 11001039, "Shared Text")'
+                    )
+                    # Decoy with identical text but different reward_id_1.
+                    conn.execute(
+                        f'CREATE TABLE "v1_w2_decoy_{suffix}" '
+                        '("k" INTEGER PRIMARY KEY, "rid" INTEGER, "txt" TEXT)'
+                    )
+                    conn.execute(
+                        f'INSERT INTO "v1_w2_decoy_{suffix}" VALUES (15, 91002, "Shared Text")'
+                    )
+                conn.commit()
+
+            built = cma.build_derived_master_db(
+                src_sqlite, derived_db, anchor_specs=(*specs, str_spec, val_spec)
+            )
+            self.assertEqual(built.provenance["optional_table_issues"], {})
+            with closing(sqlite3.connect(derived_db)) as conn:
+                str_rows = conn.execute(
+                    'SELECT "action_name", "talk_text" FROM "synthetic_srt_action" ORDER BY "action_name"'
+                ).fetchall()
+                val_rows = conn.execute(
+                    'SELECT "id", "mission_detail", "reward_id_1" FROM "synthetic_srt_reward" ORDER BY "id"'
+                ).fetchall()
+            self.assertEqual(str_rows, [("ACT_1", "Talk 1"), ("ACT_2", "Talk 2")])
+            self.assertEqual(val_rows, [(15, "Shared Text", 11001039)])
 
     def test_updater_contract_drift_local_rebuild_and_offline_contract_enforcement(self) -> None:
         from src.db_updater import DatabaseUpdateCancelledError

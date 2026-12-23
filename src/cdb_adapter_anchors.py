@@ -8,6 +8,7 @@ from dataclasses import replace
 from .cdb_anchor_specs import (
     AnchorDigestPair,
     CompositeAnchorDigestPair,
+    StrKeyAnchorDigestPair,
     TableAnchorSpec,
     _validate_unique_anchor_specs,
 )
@@ -19,15 +20,16 @@ from .cdb_skill_anchors import (
     UNIT_SKILL_DATA_ANCHORS,
 )
 from .cdb_wave1_data import WAVE1_ROWS
+from .cdb_wave2_data import WAVE2_ROWS, WAVE2_STR_PK_ROWS, WAVE2_VALUE_ROWS
 
 
 def _pairs(items: Sequence[tuple[int, str]]) -> tuple[AnchorDigestPair, ...]:
     return tuple(AnchorDigestPair(int(k), h) for k, h in items)
 
 
-def _wave1_specs() -> tuple[TableAnchorSpec, ...]:
+def _exact_text_specs(rows: Sequence) -> tuple[TableAnchorSpec, ...]:
     specs = []
-    for name, (total, integers, texts), pk, fields in WAVE1_ROWS:
+    for name, (total, integers, texts), pk, fields in rows:
         primary = next(iter(fields))
         singles = {}
         composites = {}
@@ -53,6 +55,68 @@ def _wave1_specs() -> tuple[TableAnchorSpec, ...]:
             min_anchor_hits=len(fields[primary]),
             column_anchors=singles,
             composite_column_anchors=composites,
+            export_fields=(),
+            optional=True,
+            require_twins=True,
+            isolate_optional=True,
+        ))
+    return tuple(specs)
+
+
+def _wave1_specs() -> tuple[TableAnchorSpec, ...]:
+    return _exact_text_specs(WAVE1_ROWS)
+
+
+def _wave2_specs() -> tuple[TableAnchorSpec, ...]:
+    specs = list(_exact_text_specs(WAVE2_ROWS))
+    for name, (total, integers, texts), pk, value_fields, text_fields in WAVE2_VALUE_ROWS:
+        primary = next(iter(value_fields))
+        specs.append(TableAnchorSpec(
+            logical_name=name,
+            category="adapter",
+            min_cols=total,
+            min_int_cols=integers,
+            min_text_cols=texts,
+            exact_shape=True,
+            pk_columns=pk,
+            pk_arity=len(pk),
+            key_column=pk[0],
+            primary_anchor_key=pk[0],
+            primary_anchor_text=primary,
+            min_anchor_hits=len(value_fields[primary]),
+            column_anchors={
+                (pk[0], field): tuple(AnchorDigestPair(*a) for a in anchors)
+                for field, anchors in text_fields.items()
+            },
+            value_column_anchors={
+                (pk[0], field): tuple(AnchorDigestPair(*a) for a in anchors)
+                for field, anchors in value_fields.items()
+            },
+            export_fields=(),
+            optional=True,
+            require_twins=True,
+            isolate_optional=True,
+        ))
+    for name, (total, integers, texts), pk, str_fields in WAVE2_STR_PK_ROWS:
+        primary = next(iter(str_fields))
+        specs.append(TableAnchorSpec(
+            logical_name=name,
+            category="adapter",
+            min_cols=total,
+            min_int_cols=integers,
+            min_text_cols=texts,
+            exact_shape=True,
+            pk_columns=pk,
+            pk_arity=len(pk),
+            key_column=pk[0],
+            primary_anchor_key=pk[0],
+            primary_anchor_text=primary,
+            min_anchor_hits=len(str_fields[primary]),
+            column_anchors={},
+            str_column_anchors={
+                (pk[0], field): tuple(StrKeyAnchorDigestPair(*a) for a in anchors)
+                for field, anchors in str_fields.items()
+            },
             export_fields=(),
             optional=True,
             require_twins=True,
@@ -884,7 +948,8 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
         spec for spec in OPTION_A_ANCHOR_SPECS if spec.logical_name not in adapter_names
     )
     return _validate_unique_anchor_specs(
-        tuple(enriched) + additional + option_a + _wave1_specs(), stage="anchor_resolution"
+        tuple(enriched) + additional + option_a + _wave1_specs() + _wave2_specs(),
+        stage="anchor_resolution",
     )
 
 

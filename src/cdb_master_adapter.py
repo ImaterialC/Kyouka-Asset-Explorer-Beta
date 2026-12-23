@@ -194,6 +194,16 @@ def compute_adapter_contract_sha256(
                     [k1, k2, [[p.key_value, p.sha256] for p in pairs]]
                     for (k1, k2), pairs in sorted(spec.value_column_anchors.items())
                 ],
+                **(
+                    {
+                        "str_column_anchors": [
+                            [k1, k2, [[p.key_value, p.sha256] for p in pairs]]
+                            for (k1, k2), pairs in sorted(spec.str_column_anchors.items())
+                        ],
+                    }
+                    if spec.str_column_anchors
+                    else {}
+                ),
             }
             for spec in resolved_specs
         ],
@@ -498,9 +508,13 @@ def _copy_projection(
             stage="schema_build",
         )
 
+    value_fields: set[str] = set()
     if spec.exact_shape:
-        fields = {field for _, field in spec.column_anchors}
-        fields.update(field for _, field in spec.composite_column_anchors)
+        text_fields = {field for _, field in spec.column_anchors}
+        text_fields.update(field for _, field in spec.composite_column_anchors)
+        text_fields.update(field for _, field in spec.str_column_anchors)
+        value_fields = {field for _, field in spec.value_column_anchors}
+        fields = text_fields | value_fields
         if logical_pk_tuple != spec.pk_columns or set(col_map) != fields.union(spec.pk_columns):
             raise _ProjectionMismatch("Unexpected projection columns.", stage="schema_build")
 
@@ -534,6 +548,18 @@ def _copy_projection(
         f"({insert_cols_sql}) VALUES ({placeholders})"
     )
 
+    expected_pk_type = str if spec.str_column_anchors else int
+    non_pk_value_indices = tuple(
+        idx
+        for idx, col in enumerate(ordered_logical_cols[spec.pk_arity:], start=spec.pk_arity)
+        if col in value_fields
+    )
+    non_pk_text_indices = tuple(
+        idx
+        for idx, col in enumerate(ordered_logical_cols[spec.pk_arity:], start=spec.pk_arity)
+        if col not in value_fields
+    )
+
     copied = 0
     cursor = source_conn.execute(select_sql)
     try:
@@ -542,8 +568,15 @@ def _copy_projection(
             if not batch:
                 break
             if spec.exact_shape and any(
-                any(type(key) is not int for key in row[:spec.pk_arity])
-                or any(v is not None and not isinstance(v, str) for v in row[spec.pk_arity:])
+                any(type(key) is not expected_pk_type for key in row[:spec.pk_arity])
+                or any(
+                    row[idx] is not None and not isinstance(row[idx], str)
+                    for idx in non_pk_text_indices
+                )
+                or any(
+                    row[idx] is not None and type(row[idx]) not in (int, float, str)
+                    for idx in non_pk_value_indices
+                )
                 for row in batch
             ):
                 raise _ProjectionMismatch("Unexpected projection value type.", stage="schema_build")

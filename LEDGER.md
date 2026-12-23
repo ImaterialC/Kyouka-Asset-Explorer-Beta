@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.134
+**Ledger revision:** 1.0.135
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -24,6 +24,8 @@ The ledger records **current implementation contracts**: architecture, module bo
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
 
 ## Current revision
+
+**1.0.135 — Master DB Option A Wave 2.** The adapter registers 380 tables with typed string-key anchors and the enemy name fallback. See [Master DB](docs/ledger/MASTER_DB.md).
 
 **1.0.134 — Master DB Option A Wave 1.** The adapter registers 352 tables, with isolated optional projections and schema v3 cache invalidation. See [Master DB](docs/ledger/MASTER_DB.md).
 
