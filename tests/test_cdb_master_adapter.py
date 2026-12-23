@@ -701,6 +701,44 @@ class CdbMasterAdapterTests(unittest.TestCase):
             self.assertEqual(set(spec.optional_value_columns), optional)
         self.assertEqual(specs["unit_skill_data"].expected_unmapped_zero_columns, 13)
 
+    def test_baseline_content_and_secondary_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            source, target = Path(td) / "decoded.sqlite", Path(td) / "derived.db"
+            specs, _ = _build_synthetic_obfuscated_db(source)
+            name = "seven_navi_comment"
+            policy = {s.logical_name: s for s in MASTER_ADAPTER_ANCHOR_SPECS}
+            anchors = _make_pairs([(3001, 190803), (3002, 190803), (3003, 190803)])
+            specs = tuple(
+                replace(
+                    s, value_column_anchors={("comment_id", "character_id"): anchors},
+                    optional_value_columns=("character_id",),
+                    reject_ambiguous_values=policy[name].reject_ambiguous_values,
+                    require_twins=policy[name].require_twins,
+                ) if s.logical_name == name else s for s in specs
+            )
+            self.assertIn("character_id", policy[name].optional_value_columns)
+            specs += (policy["tips"],)
+            report = cam.resolve_cdb_anchor_map(source, anchor_specs=specs)
+            twins = report["resolved_tables"][name]["twin_tables"]
+            with closing(sqlite3.connect(source)) as db, db:
+                for table in twins:
+                    db.execute(f'ALTER TABLE "{table}" ADD COLUMN x INTEGER DEFAULT 190801')
+            built = cma.build_derived_master_db(source, target, anchor_specs=specs)
+            self.assertIn("tips", built.provenance["optional_missing_tables"])
+            info = built.provenance["resolved_tables"][name]
+            self.assertEqual(info["unavailable_columns"], ["character_id"])
+            self.assertIn("description", info["columns"])
+            self.assertTrue(any("character_id" in w for w in built.warnings))
+
+            with closing(sqlite3.connect(source)) as db, db:
+                db.execute(f'UPDATE "{twins[0]}" SET x=190803')
+            with self.assertRaisesRegex(cma.CdbMasterAdapterError, "diverge"):
+                cma.build_derived_master_db(source, target, anchor_specs=specs)
+            with closing(sqlite3.connect(source)) as db, db:
+                db.execute(f'ALTER TABLE "{twins[0]}" ADD COLUMN y INTEGER DEFAULT 190803')
+            with self.assertRaisesRegex(cma.CdbMasterAdapterError, "Ambiguous value"):
+                cma.build_derived_master_db(source, target, anchor_specs=specs)
+
     def test_skill_cache_upgrade_sparse_drift_and_required_failure(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             source, target = Path(td) / "decoded.sqlite", Path(td) / "derived.db"
@@ -1125,7 +1163,15 @@ class CdbMasterAdapterTests(unittest.TestCase):
             "size": 30_387_860,
             "md5": "dd4239cfec24ce433780232159ff96aa",
         }
-        sample = wave1 if before_sha == wave1["sha256"] else REAL_0003_CDB
+        live = {
+            "sha256": "7e8392f979c008729b2d87f85e10e76f9ba3290bb70fcde7fe1031e472102fd8",
+            "size": 30_503_904,
+            "md5": "357cf53338bf716d5d940a53b2745177",
+        }
+        version, sample = {
+            wave1["sha256"]: ("10071810", wave1),
+            live["sha256"]: ("10071910", live),
+        }.get(before_sha, ("10071800", REAL_0003_CDB))
         self.assertEqual(before_sha, sample["sha256"])
 
         with tempfile.TemporaryDirectory() as td:
@@ -1137,7 +1183,7 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 result = cma.build_derived_master_db(
                     sample_cdb,
                     derived_db,
-                    truth_version="10071800",
+                    truth_version=version,
                     skip_signature=True,
                     expected_size=sample["size"],
                     expected_md5=sample["md5"],
@@ -1163,12 +1209,15 @@ class CdbMasterAdapterTests(unittest.TestCase):
             self.assertTrue(skipped <= {s.logical_name for s in MASTER_ADAPTER_ANCHOR_SPECS[51:]})
             self.assertEqual(set(resolved), {s.logical_name for s in MASTER_ADAPTER_ANCHOR_SPECS} - skipped)
             self.assertEqual(validation.table_count, len(resolved))
-            if sample is wave1:
-                self.assertEqual(validation.table_count, 352)
-                self.assertFalse(skipped)
+            self.assertEqual(validation.table_count, 380)
+            self.assertFalse(skipped)
 
             conn = sqlite3.connect(derived_db)
             try:
+                self.assertEqual(
+                    conn.execute("SELECT character_id FROM seven_navi_comment WHERE comment_id=1000001").fetchone(),
+                    (190801,) if sample is live else (190803,),
+                )
                 # Independent rows from the named 10071800 snapshot.
                 for query, expected_row in (
                     ("SELECT action_6, action_15, depend_action_10 FROM skill_data WHERE skill_id=1400002", (140000206, 140000215, 140000204)),

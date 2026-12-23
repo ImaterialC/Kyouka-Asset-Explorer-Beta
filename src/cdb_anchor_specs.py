@@ -65,6 +65,7 @@ class TableAnchorSpec:
     str_column_anchors: Mapping[tuple[str, str], tuple[StrKeyAnchorDigestPair, ...]] = field(
         default_factory=dict
     )
+    reject_ambiguous_values: bool = False
 
 
 def _validate_unique_anchor_specs(

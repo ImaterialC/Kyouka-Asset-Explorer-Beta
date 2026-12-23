@@ -66,3 +66,7 @@ External Story fixtures resolve through `KYOUKA_STORY_SAMPLE_DIR` or the sibling
 Expanded local ParserLab evidence (UnityPy 1.25.0, 2026-12-05): 12 Story samples/cases across prefixes `0, 1, 2, 3, 4, 5, 6, 7, 9` parsed. `UNKNOWN_112` appears 3 times in `9100312`; `UNKNOWN_122` appears 23 times in `9100312` and 11 times in `9500017`; both remain semantically unresolved. `movie_210800901.unity3d` is a direct CDN subtitle MonoBehaviour (`Elements.SubtitleData`, `recordList`, 28 Japanese lines), with no `TextAsset`; it is not a video asset.
 
 **Phase C1/C2 status (1.0.97 / 1.0.98, authorized 2026-12-05):** Read-only Coneshell V3 reader (`src/coneshell_v3.py`, Parser Lab, CLI `--inspect-cdb`) and standalone non-Story anchor mapper/exporter (`src/cdb_anchor_map.py`, CLI `--export-cdb-text`) are integrated. Real `masterdata_master_0003.cdb` passes AES-GCM/LZ4/SQLite (`skip_signature=True`, output SHA-256 `e953afdb6397498226d1aacc4b8f8e22e09fca8f5661ca3be0250e901c2a2c8d`) and 4-category non-Story anchor extraction across twin pairs (`unit_comments` 4,659, `room_unit_comments` 9,373, `skill_data` 8,192, `skill_action` 24,925, `unit_enemy_data` 2,482, `enemy_comment_override` 261); `0004.cdb`/detached `.sig` remain **unsupported**, and CDB writer/signer/repack remain **outside scope / not implemented**.
+
+### Master DB 1.0.136
+
+The adapter supports the 10071910 navigation anchor change and reports unavailable secondary columns. Core tables remain mandatory. See [Master DB](docs/ledger/MASTER_DB.md).

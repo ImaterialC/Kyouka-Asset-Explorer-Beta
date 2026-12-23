@@ -828,15 +828,15 @@ def _match_table_candidate(
         winners = [
             c for c, hits in matched_keys_by_col.items() if len(hits) >= required_hits
         ]
-        if optional:
-            if len(winners) == 1:
-                optional_claims.setdefault(winners[0], []).append(logical_target)
-            continue
-        if len(winners) > 1:
+        if len(winners) > 1 and (not optional or spec.reject_ambiguous_values):
             return None, "ambiguous", (
                 f"Ambiguous value column match in {schema.table_name} for "
                 f"{spec.logical_name}.{logical_target}: {len(winners)} columns matched"
             )
+        if optional:
+            if len(winners) == 1:
+                optional_claims.setdefault(winners[0], []).append(logical_target)
+            continue
         if len(winners) != 1:
             return None, "secondary_miss", (
                 f"Missing required value column match in {schema.table_name} for "
@@ -847,6 +847,10 @@ def _match_table_candidate(
     for physical, targets in optional_claims.items():
         if len(targets) == 1 and physical not in col_map.values():
             col_map[targets[0]] = physical
+        elif spec.reject_ambiguous_values:
+            return None, "ambiguous", (
+                f"Conflicting value column claims in {schema.table_name} for {spec.logical_name}"
+            )
 
     # Every logical column must resolve to a distinct physical column.
     if len(set(col_map.values())) != len(col_map):
