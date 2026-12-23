@@ -6,7 +6,6 @@ from typing import Any
 
 from .metadata_catalog import CATEGORY_TABLES, MetadataCatalog
 
-
 _SLOT = re.compile(
     r"(?:union_burst|sp_union_burst|main_skill_\d+|ex_skill_\d+|sp_skill_\d+|"
     r"main_skill_evolution_\d+|ex_skill_evolution_\d+|union_burst_evolution|"
@@ -192,17 +191,21 @@ def _enemy_parameter_matches(
         )
         if (value := _positive_id(row[0])) is not None
     })
-    selected = [
-        name for name in ("enemy_id", "unit_id", "name", "level")
-        if name in parameter_columns
-    ]
+    selected_exprs: list[tuple[str, str]] = []
+    for name in ("enemy_id", "unit_id", "name", "level"):
+        if name in parameter_columns:
+            selected_exprs.append((name, f'"{name}"'))
+        elif name == "name" and "name_jp" in parameter_columns:
+            selected_exprs.append(("name", '"name_jp" AS "name"'))
+    selected = [name for name, _ in selected_exprs]
+    select_sql = ", ".join(expr for _, expr in selected_exprs)
     matches: dict[int, list[dict[str, Any]]] = {}
     for offset in range(0, len(ids), 400):
         chunk = ids[offset : offset + 400]
         placeholders = ", ".join("?" for _ in chunk)
         for row in catalog.database.fetchall(
-            "SELECT " + ", ".join(f'"{name}"' for name in selected)
-            + f' FROM "enemy_parameter" WHERE "enemy_id" IN ({placeholders})',
+            f"SELECT {select_sql}"
+            f' FROM "enemy_parameter" WHERE "enemy_id" IN ({placeholders})',
             tuple(chunk),
         ):
             values = dict(zip(selected, row))

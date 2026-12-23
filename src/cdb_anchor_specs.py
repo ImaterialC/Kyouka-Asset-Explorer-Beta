@@ -25,6 +25,14 @@ class CompositeAnchorDigestPair:
 
 
 @dataclass(frozen=True)
+class StrKeyAnchorDigestPair:
+    """One deterministic string-key -> typed length-delimited SHA-256 anchor fingerprint."""
+
+    key_value: str
+    sha256: str
+
+
+@dataclass(frozen=True)
 class TableAnchorSpec:
     """Structural constraints and cryptographic anchor fingerprints for one logical table."""
 
@@ -54,6 +62,9 @@ class TableAnchorSpec:
     expected_unmapped_zero_columns: int | None = None
     exact_shape: bool = False
     isolate_optional: bool = False
+    str_column_anchors: Mapping[tuple[str, str], tuple[StrKeyAnchorDigestPair, ...]] = field(
+        default_factory=dict
+    )
 
 
 def _validate_unique_anchor_specs(
@@ -66,6 +77,19 @@ def _validate_unique_anchor_specs(
     seen: set[str] = set()
     duplicates: list[str] = []
     for spec in specs:
+        if spec.str_column_anchors:
+            if spec.pk_arity != 1:
+                raise CdbError(
+                    stage,
+                    f"String-key anchors require pk_arity == 1 for {spec.logical_name}.",
+                )
+            for pairs in spec.str_column_anchors.values():
+                for pair in pairs:
+                    if not isinstance(pair.key_value, str):
+                        raise CdbError(
+                            stage,
+                            f"String-key anchor for {spec.logical_name} requires str key_value.",
+                        )
         optional = set(spec.optional_value_columns)
         if optional:
             secondary = {target for _, target in spec.value_column_anchors}
@@ -73,6 +97,7 @@ def _validate_unique_anchor_specs(
                 spec.key_column, spec.primary_anchor_key, spec.primary_anchor_text, *spec.pk_columns
             }
             required.update(key for key, _ in spec.value_column_anchors)
+            required.update(key for key, _ in spec.str_column_anchors)
             if not optional <= secondary or optional & required:
                 raise CdbError(stage, f"Invalid optional value columns for {spec.logical_name}.")
         if spec.logical_name in seen and spec.logical_name not in duplicates:

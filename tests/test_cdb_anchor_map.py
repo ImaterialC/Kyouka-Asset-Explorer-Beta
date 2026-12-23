@@ -388,6 +388,7 @@ class CdbAnchorMapTests(unittest.TestCase):
     def test_anchor_declaration_compatibility_and_validation(self) -> None:
         self.assertIs(cam.AnchorDigestPair, anchor_specs.AnchorDigestPair)
         self.assertIs(cam.CompositeAnchorDigestPair, anchor_specs.CompositeAnchorDigestPair)
+        self.assertIs(cam.StrKeyAnchorDigestPair, anchor_specs.StrKeyAnchorDigestPair)
         self.assertIs(cam.TableAnchorSpec, anchor_specs.TableAnchorSpec)
         self.assertIs(cam._validate_unique_anchor_specs, anchor_specs._validate_unique_anchor_specs)
         self.assertIs(cam._PHASE_C2_C3_ANCHOR_SPECS, base_anchors._PHASE_C2_C3_ANCHOR_SPECS)
@@ -400,7 +401,17 @@ class CdbAnchorMapTests(unittest.TestCase):
         )
         spec = cam.DEFAULT_ANCHOR_SPECS[0]
         invalid = replace(spec, optional_value_columns=("missing_column",))
-        for specs in ((spec, spec), (invalid,)):
+        invalid_str_arity = replace(
+            spec,
+            pk_arity=2,
+            str_column_anchors={("k", "t"): (cam.StrKeyAnchorDigestPair("a", "0" * 64),)},
+        )
+        invalid_str_type = replace(
+            spec,
+            pk_arity=1,
+            str_column_anchors={("k", "t"): (cam.StrKeyAnchorDigestPair(123, "0" * 64),)},  # type: ignore[arg-type]
+        )
+        for specs in ((spec, spec), (invalid,), (invalid_str_arity,), (invalid_str_type,)):
             with self.subTest(specs=specs):
                 with self.assertRaises(cam.CdbError) as ctx:
                     cam._validate_unique_anchor_specs(specs, stage="custom_stage")
@@ -414,7 +425,7 @@ class CdbAnchorMapTests(unittest.TestCase):
         self.assertIs(cam.MASTER_ADAPTER_ANCHOR_SPECS, registry)
         self.assertIs(adapter.MASTER_ADAPTER_ANCHOR_SPECS, registry)
         self.assertIs(cam._build_master_adapter_anchor_specs, adapter_anchors._build_master_adapter_anchor_specs)
-        self.assertEqual(len(registry), 352)
+        self.assertEqual(len(registry), 380)
         self.assertFalse(any(s.isolate_optional for s in registry[:51]))
         self.assertTrue(all(
             s.optional and s.isolate_optional and s.exact_shape and s.require_twins
@@ -458,6 +469,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             anchor_map.with_name("cdb_export_anchors.py"),
             anchor_map.with_name("cdb_adapter_anchors.py"),
             anchor_map.with_name("cdb_wave1_data.py"),
+            anchor_map.with_name("cdb_wave2_data.py"),
         ):
             with self.subTest(source=path.name):
                 self.assertIsNone(japanese_re.search(path.read_text(encoding="utf-8")))
@@ -538,7 +550,7 @@ class CdbAnchorMapTests(unittest.TestCase):
             else:
                 self.assertEqual(opt_spec.pk_columns, (), msg=opt_spec.logical_name)
         # The expanded registry keeps its own caravan_navi_comment.
-        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 352)
+        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 380)
         adapter_by_name = {s.logical_name: s for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}
         default_by_name = {s.logical_name: s for s in cam.DEFAULT_ANCHOR_SPECS}
         self.assertFalse(adapter_by_name["caravan_navi_comment"].optional)
@@ -2626,6 +2638,73 @@ class CdbAnchorMapTests(unittest.TestCase):
                         "--report-json", str(out_dir / cam.COVERAGE_FILENAME),
                     ])
             self.assertEqual(ex_dist.exception.code, 1)
+
+
+    def test_string_key_anchor_digest_collision_safety_and_resolution(self) -> None:
+        self.assertNotEqual(
+            cam.anchor_digest_str_key("a|b", "c"),
+            cam.anchor_digest_str_key("a", "b|c"),
+        )
+        self.assertNotEqual(
+            cam.anchor_digest_str_key("1", "hello"),
+            cam.anchor_digest(1, "hello"),
+        )
+        with self.assertRaises(TypeError):
+            cam.anchor_digest_str_key(1, "hello")  # type: ignore[arg-type]
+
+        spec = cam.TableAnchorSpec(
+            logical_name="synthetic_str_pk",
+            category="adapter",
+            min_cols=3,
+            min_int_cols=1,
+            min_text_cols=2,
+            exact_shape=True,
+            pk_columns=("action_name",),
+            pk_arity=1,
+            key_column="action_name",
+            primary_anchor_key="action_name",
+            primary_anchor_text="talk_text",
+            min_anchor_hits=2,
+            export_fields=(),
+            column_anchors={},
+            str_column_anchors={
+                ("action_name", "talk_text"): (
+                    cam.StrKeyAnchorDigestPair("ACT_1", cam.anchor_digest_str_key("ACT_1", "Line A")),
+                    cam.StrKeyAnchorDigestPair("ACT_2", cam.anchor_digest_str_key("ACT_2", "Line B")),
+                ),
+            },
+            optional=True,
+            require_twins=True,
+            isolate_optional=True,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "str_pk.sqlite"
+            conn = sqlite3.connect(db_path)
+            try:
+                for suffix in ("a", "b"):
+                    conn.execute(
+                        f'CREATE TABLE "v1_str_{suffix}" '
+                        '("c_pk" TEXT PRIMARY KEY, "c_flag" INTEGER, "c_txt" TEXT)'
+                    )
+                    conn.executemany(
+                        f'INSERT INTO "v1_str_{suffix}" VALUES (?, ?, ?)',
+                        [("ACT_1", 1, "Line A"), ("ACT_2", 2, "Line B"), ("ACT_3", 3, "Line C")],
+                    )
+                # Integer-PK decoy with same total/int/text counts must not match.
+                conn.execute(
+                    'CREATE TABLE "v1_int_decoy" ("c_pk" INTEGER PRIMARY KEY, "c_t1" TEXT, "c_t2" TEXT)'
+                )
+                conn.execute('INSERT INTO "v1_int_decoy" VALUES (1, "ACT_1", "Line A")')
+                conn.commit()
+            finally:
+                conn.close()
+
+            report = cam.resolve_cdb_anchor_map(db_path, anchor_specs=(spec,))
+            self.assertEqual(report["status"], "passed")
+            info = report["resolved_tables"]["synthetic_str_pk"]
+            self.assertEqual(info["twin_tables"], ["v1_str_a", "v1_str_b"])
+            self.assertEqual(info["columns"], {"action_name": "c_pk", "talk_text": "c_txt"})
+            self.assertEqual(info["row_count"], 3)
 
 
 if __name__ == "__main__":
