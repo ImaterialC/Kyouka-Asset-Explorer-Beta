@@ -179,6 +179,7 @@ def compute_adapter_contract_sha256(
                 "exact_shape": spec.exact_shape,
                 "isolate_optional": spec.optional and spec.isolate_optional,
                 "optional_value_columns": sorted(spec.optional_value_columns),
+                "reject_ambiguous_values": spec.reject_ambiguous_values,
                 "require_twins": spec.require_twins,
                 "expected_unmapped_zero_columns": spec.expected_unmapped_zero_columns,
                 "pk_columns": list(spec.pk_columns),

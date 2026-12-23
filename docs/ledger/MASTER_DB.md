@@ -223,3 +223,7 @@ Tier 1, residual/all-JP data files, and coverage are prepared in a unified stagi
 ## M-SKILL-01 Slice 0
 
 The derived adapter maps additional skill actions, dependencies, action values and unit skill links. Sparse action and value fields may be omitted with provenance warnings when no unique match exists. Required unit links and consistent twin content are mandatory. The unused unit columns are recorded per copy and changes to the expected zero census require mapping review. The adapter contract fingerprint invalidates older caches; Wave 1 uses schema version 3.
+
+### Baseline anchor resilience (1.0.136)
+
+The 10071910 seven_navi_comment character_id edit invalidated the original anchor rows. The adapter uses replacement rows shared by 10071800, 10071810 and 10071910. Eleven non-core baseline tables are optional and 16 remain mandatory. Eight story/navigation tables tolerate unavailable secondary value columns with warnings and provenance. Ambiguous mappings and divergent twins still fail closed.

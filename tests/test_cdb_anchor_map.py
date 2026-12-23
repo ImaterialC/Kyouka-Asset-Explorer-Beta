@@ -439,9 +439,25 @@ class CdbAnchorMapTests(unittest.TestCase):
             [spec.logical_name for spec in registry[34:51]],
             [s.logical_name for s in cam.OPTION_A_ANCHOR_SPECS if s.logical_name != "caravan_navi_comment"],
         )
+        content = {
+            "enemy_comment_override", "item_data", "equipment_data", "unique_equipment_data",
+            "room_item", "room_item_detail", "emblem_data", "tips", "quest_data",
+            "quest_area_data", "daily_mission_data",
+        }
+        for spec in registry[:34]:
+            if spec.logical_name in content:
+                self.assertTrue(spec.optional and spec.require_twins)
+                self.assertFalse(exports[spec.logical_name].optional)
+        self.assertEqual(
+            {s.logical_name for s in registry[:34] if not s.optional},
+            {"unit_data", "unit_enemy_data", "unit_profile", "unit_comments", "room_unit_comments",
+             "skill_data", "skill_action", "unit_skill_data", "story_detail", "event_story_detail",
+             "seven_story_data", "dear_story_detail", "tower_story_detail", "caravan_navi_comment",
+             "event_navi_comment", "seven_navi_comment"},
+        )
         self.assertEqual(
             {spec.logical_name for spec in shared if spec is not exports[spec.logical_name]},
-            {"unit_comments", "room_unit_comments", "skill_data", "skill_action",
+            content | {"unit_comments", "room_unit_comments", "skill_data", "skill_action",
              "unit_enemy_data", "unit_data", "caravan_navi_comment"},
         )
 

@@ -125,6 +125,38 @@ def _wave2_specs() -> tuple[TableAnchorSpec, ...]:
     return tuple(specs)
 
 
+# Adapter-only policy. New baseline tables stay strict unless explicitly reviewed.
+# Keep the updater, metadata, unit profile and skill dependencies mandatory.
+_OPTIONAL_CONTENT_TABLES = frozenset({
+    "enemy_comment_override", "item_data", "equipment_data", "unique_equipment_data",
+    "room_item", "room_item_detail", "emblem_data", "tips", "quest_data",
+    "quest_area_data", "daily_mission_data",
+})
+_SECONDARY_VALUES = {
+    "story_detail": ("story_group_id", "love_level", "requirement_id", "pre_story_id"),
+    "event_story_detail": ("story_group_id",),
+    "seven_story_data": ("event_id",),
+    "dear_story_detail": ("story_group_id",),
+    "tower_story_detail": ("story_group_id", "requirement_id"),
+    "caravan_navi_comment": ("character_id", "voice_id"),
+    "event_navi_comment": ("character_id", "event_id", "voice_id"),
+    "seven_navi_comment": ("character_id", "event_id", "voice_id"),
+}
+
+
+def _baseline_policy(spec: TableAnchorSpec) -> TableAnchorSpec:
+    if spec.logical_name in _OPTIONAL_CONTENT_TABLES:
+        return replace(spec, optional=True, require_twins=True)
+    if spec.logical_name in _SECONDARY_VALUES:
+        return replace(
+            spec,
+            optional_value_columns=_SECONDARY_VALUES[spec.logical_name],
+            reject_ambiguous_values=True,
+            require_twins=True,
+        )
+    return spec
+
+
 def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
     """Return extended zero-JP anchor specs required by Master DB consumers.
 
@@ -833,9 +865,10 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
             },
             value_column_anchors={
                 ("comment_id", "character_id"): _pairs([
-                    (1000001, "08faae8e2c017f0498c5f71b39d1e4a3bb1c28ea677ca1805a08234c1d5ee3d4"),
-                    (1000002, "7dc482e19b1a28be0afe20d4ae6fd692304cfcf5d67f04af1e74425848dac7f1"),
-                    (1000003, "a591d6a55dec823d8bf9902065719cdbd0daec6f853dc828cb856023d9d7e99f"),
+                    # Distinct characters across events. Rows 1000001-7 changed together in 10071910.
+                    (1020101, "b0cedd5191d1545278aaa3ccfd653a21b892196cf265565a622cd347091f7d08"),
+                    (1020102, "3b7fe024c0a95919c9b6307dab6066918b50b8b3626ae2d8e323aaa17a5353ed"),
+                    (1020201, "b1a7ae0c03c8a0bca489c9dce930c3f0c8b9f27909d6f8303b132fc2a690a26a"),
                 ]),
                 ("comment_id", "event_id"): _pairs([
                     (1000004, "9556981c8606bb5193a9aafa3271dab3f8d45c8bb8cf05702cf09f615a1b95b8"),
@@ -948,7 +981,8 @@ def _build_master_adapter_anchor_specs() -> tuple[TableAnchorSpec, ...]:
         spec for spec in OPTION_A_ANCHOR_SPECS if spec.logical_name not in adapter_names
     )
     return _validate_unique_anchor_specs(
-        tuple(enriched) + additional + option_a + _wave1_specs() + _wave2_specs(),
+        tuple(_baseline_policy(s) for s in (*enriched, *additional))
+        + option_a + _wave1_specs() + _wave2_specs(),
         stage="anchor_resolution",
     )
 
