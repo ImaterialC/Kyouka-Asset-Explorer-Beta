@@ -305,6 +305,35 @@ def _load_v1_schemas(cursor: sqlite3.Cursor) -> list[_TableSchema]:
     return schemas
 
 
+class _SchemaIndex:
+    """Index one snapshot. Exact projections need only one bucket per lookup."""
+
+    def __init__(self, schemas: Sequence[_TableSchema]) -> None:
+        self.by_name: dict[str, _TableSchema] = {}
+        self.buckets: dict[tuple[int, ...], list[_TableSchema]] = {}
+        self.minimums: dict[tuple[int, ...], list[_TableSchema]] = {}
+        for schema in schemas:
+            self.by_name[schema.table_name] = schema
+            shape = (schema.col_count, len(schema.int_cols), len(schema.text_cols), len(schema.pk_cols))
+            self.buckets.setdefault(shape, []).append(schema)
+
+    def candidates(self, spec: TableAnchorSpec) -> list[_TableSchema]:
+        shape = (spec.min_cols, spec.min_int_cols, spec.min_text_cols, spec.pk_arity)
+        if spec.exact_shape:
+            return self.buckets.get(shape, [])
+        # Legacy specs permit wider tables. Retain deterministic physical name order.
+        if shape not in self.minimums:
+            matches = [
+                schema
+                for (total, ints, texts, arity), group in self.buckets.items()
+                if arity == spec.pk_arity and total >= spec.min_cols
+                and ints >= spec.min_int_cols and texts >= spec.min_text_cols
+                for schema in group
+            ]
+            self.minimums[shape] = sorted(matches, key=lambda schema: schema.table_name)
+        return self.minimums[shape]
+
+
 def _match_composite_text_winners(
     cursor: sqlite3.Cursor,
     schema: _TableSchema,
@@ -819,7 +848,7 @@ def resolve_cdb_anchor_map(
     try:
         cursor = connection.cursor()
         schemas = _load_v1_schemas(cursor)
-        schemas_by_name = {schema.table_name: schema for schema in schemas}
+        index = _SchemaIndex(schemas)
 
         resolved_tables: dict[str, dict[str, Any]] = {}
         unresolved_tables: dict[str, dict[str, Any]] = {}
@@ -839,16 +868,7 @@ def resolve_cdb_anchor_map(
 
         for spec in scoped_specs:
             is_required = spec.logical_name in required_set
-            candidates = [
-                s
-                for s in schemas
-                if (
-                    s.col_count >= spec.min_cols
-                    and len(s.int_cols) >= spec.min_int_cols
-                    and len(s.text_cols) >= spec.min_text_cols
-                    and len(s.pk_cols) == spec.pk_arity
-                )
-            ]
+            candidates = index.candidates(spec)
             matched_entries: list[tuple[str, int, dict[str, str], tuple[str, ...], dict[str, str]]] = []
             ambiguity_errors: list[str] = []
             secondary_miss_errors: list[str] = []
@@ -896,7 +916,7 @@ def resolve_cdb_anchor_map(
                 table_statuses[spec.logical_name] = "failed"
                 continue
 
-            if secondary_miss_errors and is_required:
+            if secondary_miss_errors and (is_required or spec.exact_shape):
                 unresolved_tables[spec.logical_name] = {
                     "reason": "secondary_anchor_miss",
                     "message": "; ".join(secondary_miss_errors),
@@ -1006,7 +1026,7 @@ def resolve_cdb_anchor_map(
                         + ", ".join(missing)
                     )
                 census = {
-                    table: _unmapped_column_census(cursor, schemas_by_name[table], columns)
+                    table: _unmapped_column_census(cursor, index.by_name[table], columns)
                     for table, columns in columns_by_table.items()
                 }
                 diagnostics["unavailable_columns"] = missing

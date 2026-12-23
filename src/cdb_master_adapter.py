@@ -56,7 +56,7 @@ from .coneshell_v3 import (
 )
 
 MASTER_CDB_PROVENANCE_FILENAME = "cdb_master_provenance.json"
-ADAPTER_SCHEMA_VERSION = 2
+ADAPTER_SCHEMA_VERSION = 3
 _BATCH_SIZE = 2000
 _CANONICAL_SQLITE_AFFINITIES = frozenset({"INTEGER", "TEXT", "BLOB", "REAL", "NUMERIC"})
 _DDL_CONSTRAINT_KEYWORDS = frozenset({
@@ -176,6 +176,8 @@ def compute_adapter_contract_sha256(
                 "unit_id_column": spec.unit_id_column,
                 "min_anchor_hits": spec.min_anchor_hits,
                 "optional": spec.optional,
+                "exact_shape": spec.exact_shape,
+                "isolate_optional": spec.optional and spec.isolate_optional,
                 "optional_value_columns": sorted(spec.optional_value_columns),
                 "require_twins": spec.require_twins,
                 "expected_unmapped_zero_columns": spec.expected_unmapped_zero_columns,
@@ -423,6 +425,136 @@ def _can_reuse_existing(
     return prov
 
 
+_LOCAL_MAPPING_FAILURES = frozenset({
+    "ambiguous_mapping", "secondary_anchor_miss", "no_matching_table",
+    "missing_twin", "divergent_twins", "physical_table_collision",
+})
+
+
+def _skip_projection(report: dict[str, Any], name: str, stage: str, reason: str) -> None:
+    report["resolved_tables"].pop(name, None)
+    report["table_statuses"][name] = "optional_missing"
+    report["optional_table_issues"][name] = {"stage": stage, "reason": reason}
+    report["warnings"].append(f"Optional projection {name} skipped: {reason}.")
+
+
+def _apply_adapter_policy(report: dict[str, Any], specs: Sequence[TableAnchorSpec]) -> None:
+    """Consume only known local failures. Never override a shared or strict failure."""
+    report["optional_table_issues"] = {}
+    unresolved = report["unresolved_tables"]
+    expected_status = "failed" if unresolved else "passed"
+    if report["status"] != expected_status:
+        raise CdbMasterAdapterError("Unexpected resolution status.", stage="anchor_resolution")
+    for spec in specs:
+        if not (spec.optional and spec.isolate_optional):
+            continue
+        name = spec.logical_name
+        if name in unresolved:
+            reason = unresolved[name]["reason"]
+            if reason not in _LOCAL_MAPPING_FAILURES:
+                continue
+            del unresolved[name]
+            _skip_projection(report, name, "anchor_resolution", reason)
+        elif report["table_statuses"].get(name) == "optional_missing":
+            # The resolver already provided a warning for a missing optional table.
+            report["optional_table_issues"][name] = {
+                "stage": "anchor_resolution", "reason": "no_matching_table",
+            }
+    if unresolved:
+        details = "; ".join(
+            f"{name}: {info.get('message', 'unresolved')}"
+            for name, info in sorted(unresolved.items())
+        )
+        raise CdbMasterAdapterError(
+            f"Anchor resolution failed on table(s) ({', '.join(sorted(unresolved))}): {details}",
+            stage="anchor_resolution",
+        )
+    report["status"] = "passed"
+
+
+class _ProjectionMismatch(CdbMasterAdapterError):
+    """A local, expected mapping failure, distinct from SQLite or I/O errors."""
+
+
+def _copy_projection(
+    source_conn: sqlite3.Connection,
+    dest_conn: sqlite3.Connection,
+    spec: TableAnchorSpec,
+    info: Mapping[str, Any],
+) -> None:
+    canonical_phys = str(info["canonical_table"])
+    col_map: dict[str, str] = dict(info["columns"])
+    col_types: dict[str, str] = dict(info.get("column_types") or {})
+    phys_pk_cols: list[str] = list(info["pk_cols"])
+
+    logical_pk_tuple, canonical_phys_pk_tuple = _canonical_pk_columns(
+        spec, col_map, phys_pk_cols
+    )
+    logical_pk_cols = list(logical_pk_tuple)
+    ordered_phys_pk_cols = list(canonical_phys_pk_tuple)
+    if len(logical_pk_cols) != len(phys_pk_cols) or not logical_pk_cols:
+        raise _ProjectionMismatch(
+            f"Resolved table '{spec.logical_name}' is missing declared PRIMARY KEY column mappings.",
+            stage="schema_build",
+        )
+
+    if spec.exact_shape:
+        fields = {field for _, field in spec.column_anchors}
+        fields.update(field for _, field in spec.composite_column_anchors)
+        if logical_pk_tuple != spec.pk_columns or set(col_map) != fields.union(spec.pk_columns):
+            raise _ProjectionMismatch("Unexpected projection columns.", stage="schema_build")
+
+    ordered_logical_cols = [
+        *logical_pk_cols,
+        *[c for c in sorted(col_map) if c not in logical_pk_cols],
+    ]
+    ordered_phys_cols = [col_map[c] for c in ordered_logical_cols]
+
+    col_defs = ", ".join(
+        f"{_quote_ident(col)} {_normalize_sqlite_type_affinity(col_types.get(col))}"
+        for col in ordered_logical_cols
+    )
+    pk_def = ", ".join(_quote_ident(pk) for pk in logical_pk_cols)
+    create_sql = (
+        f"CREATE TABLE {_quote_ident(spec.logical_name)} "
+        f"({col_defs}, PRIMARY KEY ({pk_def}))"
+    )
+    dest_conn.execute(create_sql)
+
+    select_cols_sql = ", ".join(_quote_ident(c) for c in ordered_phys_cols)
+    order_cols_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in ordered_phys_pk_cols)
+    select_sql = (
+        f"SELECT {select_cols_sql} FROM {_quote_ident(canonical_phys)} "
+        f"ORDER BY {order_cols_sql}"
+    )
+    placeholders = ", ".join("?" for _ in ordered_logical_cols)
+    insert_cols_sql = ", ".join(_quote_ident(c) for c in ordered_logical_cols)
+    insert_sql = (
+        f"INSERT INTO {_quote_ident(spec.logical_name)} "
+        f"({insert_cols_sql}) VALUES ({placeholders})"
+    )
+
+    copied = 0
+    cursor = source_conn.execute(select_sql)
+    try:
+        while True:
+            batch = cursor.fetchmany(_BATCH_SIZE)
+            if not batch:
+                break
+            if spec.exact_shape and any(
+                any(type(key) is not int for key in row[:spec.pk_arity])
+                or any(v is not None and not isinstance(v, str) for v in row[spec.pk_arity:])
+                for row in batch
+            ):
+                raise _ProjectionMismatch("Unexpected projection value type.", stage="schema_build")
+            dest_conn.executemany(insert_sql, batch)
+            copied += len(batch)
+    finally:
+        cursor.close()
+    if copied != info["row_count"]:
+        raise _ProjectionMismatch("Projection row count mismatch.", stage="schema_build")
+
+
 def _copy_resolved_tables_to_derived(
     source_sqlite: Path,
     staged_dest: Path,
@@ -442,67 +574,26 @@ def _copy_resolved_tables_to_derived(
     try:
         dest_conn.execute("PRAGMA journal_mode = DELETE")
         dest_conn.execute("PRAGMA synchronous = NORMAL")
+        dest_conn.execute("BEGIN")
 
         for spec in validated_specs:
             info = resolved_tables.get(spec.logical_name)
             if info is None:
+                if not spec.optional or anchor_report["table_statuses"].get(spec.logical_name) != "optional_missing":
+                    raise CdbMasterAdapterError("Incomplete resolution report.", stage="schema_build")
                 continue
 
-            canonical_phys = str(info["canonical_table"])
-            col_map: dict[str, str] = dict(info["columns"])
-            col_types: dict[str, str] = dict(info.get("column_types") or {})
-            phys_pk_cols: list[str] = list(info["pk_cols"])
+            if not (spec.optional and spec.isolate_optional):
+                _copy_projection(source_conn, dest_conn, spec, info)
+                continue
 
-            logical_pk_tuple, canonical_phys_pk_tuple = _canonical_pk_columns(
-                spec, col_map, phys_pk_cols
-            )
-            logical_pk_cols = list(logical_pk_tuple)
-            ordered_phys_pk_cols = list(canonical_phys_pk_tuple)
-            if len(logical_pk_cols) != len(phys_pk_cols) or not logical_pk_cols:
-                raise CdbMasterAdapterError(
-                    f"Resolved table '{spec.logical_name}' is missing declared PRIMARY KEY column mappings.",
-                    stage="schema_build",
-                )
-
-            ordered_logical_cols = [
-                *logical_pk_cols,
-                *[c for c in sorted(col_map) if c not in logical_pk_cols],
-            ]
-            ordered_phys_cols = [col_map[c] for c in ordered_logical_cols]
-
-            col_defs = ", ".join(
-                f"{_quote_ident(col)} {_normalize_sqlite_type_affinity(col_types.get(col))}"
-                for col in ordered_logical_cols
-            )
-            pk_def = ", ".join(_quote_ident(pk) for pk in logical_pk_cols)
-            create_sql = (
-                f"CREATE TABLE {_quote_ident(spec.logical_name)} "
-                f"({col_defs}, PRIMARY KEY ({pk_def}))"
-            )
-            dest_conn.execute(create_sql)
-
-            select_cols_sql = ", ".join(_quote_ident(c) for c in ordered_phys_cols)
-            order_cols_sql = ", ".join(f"{_quote_ident(c)} ASC" for c in ordered_phys_pk_cols)
-            select_sql = (
-                f"SELECT {select_cols_sql} FROM {_quote_ident(canonical_phys)} "
-                f"ORDER BY {order_cols_sql}"
-            )
-            placeholders = ", ".join("?" for _ in ordered_logical_cols)
-            insert_cols_sql = ", ".join(_quote_ident(c) for c in ordered_logical_cols)
-            insert_sql = (
-                f"INSERT INTO {_quote_ident(spec.logical_name)} "
-                f"({insert_cols_sql}) VALUES ({placeholders})"
-            )
-
-            cursor = source_conn.execute(select_sql)
+            dest_conn.execute("SAVEPOINT optional_projection")
             try:
-                while True:
-                    batch = cursor.fetchmany(_BATCH_SIZE)
-                    if not batch:
-                        break
-                    dest_conn.executemany(insert_sql, batch)
-            finally:
-                cursor.close()
+                _copy_projection(source_conn, dest_conn, spec, info)
+            except _ProjectionMismatch:
+                dest_conn.execute("ROLLBACK TO optional_projection")
+                _skip_projection(anchor_report, spec.logical_name, "schema_build", "projection_mismatch")
+            dest_conn.execute("RELEASE optional_projection")
 
         dest_conn.commit()
     finally:
@@ -709,17 +800,7 @@ def build_derived_master_db(
         except CdbError as exc:
             raise CdbMasterAdapterError(str(exc), stage=exc.stage, code=exc.code) from exc
 
-        warnings.extend(str(w) for w in anchor_report.get("warnings") or ())
-        if anchor_report.get("status") != "passed":
-            unresolved = sorted((anchor_report.get("unresolved_tables") or {}).keys())
-            details = "; ".join(
-                f"{name}: {info.get('message', 'unresolved')}"
-                for name, info in sorted((anchor_report.get("unresolved_tables") or {}).items())
-            )
-            raise CdbMasterAdapterError(
-                f"Anchor resolution failed on table(s) ({', '.join(unresolved)}): {details}",
-                stage="anchor_resolution",
-            )
+        _apply_adapter_policy(anchor_report, validated_specs)
 
         staged_db = _create_unique_temp(target_db, suffix=".tmp")
         _copy_resolved_tables_to_derived(
@@ -730,6 +811,8 @@ def build_derived_master_db(
             limits=limits,
         )
 
+        warnings.extend(anchor_report["warnings"])
+        warnings = [w if w.isascii() else "Non-ASCII diagnostic omitted." for w in warnings]
         ok, val_msg, table_count = _validate_derived_database(staged_db)
         if not ok:
             raise CdbMasterAdapterError(
@@ -737,6 +820,8 @@ def build_derived_master_db(
                 stage="derived_validation",
             )
 
+        if table_count != len(anchor_report["resolved_tables"]):
+            raise CdbMasterAdapterError("Derived table count mismatch.", stage="derived_validation")
         derived_db_sha256 = _sha256_file(staged_db)
 
         # Invariant 149-F8: input .cdb / .sqlite must remain byte-identical.
@@ -789,6 +874,7 @@ def build_derived_master_db(
             "decryption_outcome": decryption_outcome,
             "resolved_tables": resolved_summary,
             "optional_missing_tables": optional_missing,
+            "optional_table_issues": anchor_report["optional_table_issues"],
             "table_count": table_count,
             "warnings": warnings,
             "built_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -796,7 +882,7 @@ def build_derived_master_db(
 
         staged_prov = _create_unique_temp(prov_path, suffix=".tmp")
         staged_prov.write_text(
-            json.dumps(provenance, indent=2, ensure_ascii=False) + "\n",
+            json.dumps(provenance, indent=2, ensure_ascii=True) + "\n",
             encoding="utf-8",
         )
 
@@ -812,12 +898,9 @@ def build_derived_master_db(
             staged_prov = None
         except Exception as prov_exc:
             if previous_existed and backup_db is not None and backup_db.is_file():
-                rollback_tmp = _create_unique_temp(target_db, suffix=".rollback")
-                try:
-                    shutil.copy2(backup_db, rollback_tmp)
-                    os.replace(rollback_tmp, target_db)
-                finally:
-                    rollback_tmp.unlink(missing_ok=True)
+                # Restore directly, retaining the backup if the filesystem rejects rollback.
+                restore_path, backup_db = backup_db, None
+                os.replace(restore_path, target_db)
             else:
                 target_db.unlink(missing_ok=True)
             raise CdbMasterAdapterError(

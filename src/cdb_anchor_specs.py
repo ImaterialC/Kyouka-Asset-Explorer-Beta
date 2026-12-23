@@ -52,6 +52,8 @@ class TableAnchorSpec:
     optional_value_columns: tuple[str, ...] = ()
     require_twins: bool = False
     expected_unmapped_zero_columns: int | None = None
+    exact_shape: bool = False
+    isolate_optional: bool = False
 
 
 def _validate_unique_anchor_specs(
