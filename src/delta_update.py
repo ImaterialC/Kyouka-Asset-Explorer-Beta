@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import quote
 
+from .download_handoff import is_cdb_or_sig_path
+from .files import CdbFile
 from .metadata_asset_links import MetadataAssetMatch
 from .metadata_catalog import MetadataSearchResult
 from .translation_export import extract_translation_entries
@@ -149,6 +151,13 @@ class ManifestTarget:
     evidence: tuple[str, ...] = ()
 
     @property
+    def is_cdb_or_sig(self) -> bool:
+        # Legacy Delta snapshots label Master Data files as asset bundles.
+        return self.kind.strip().casefold() == "cdb" or is_cdb_or_sig_path(
+            self.cdn_path, self.asset_name, self.local_path
+        )
+
+    @property
     def identity(self) -> tuple[str, str, str]:
         return (
             self.kind.casefold(),
@@ -243,6 +252,7 @@ class DeltaPlan:
             for target in self.pending_targets
             if (include_media or target.kind == "asset_bundle")
             and (active_scope == "all" or active_scope in target.tags)
+            and not target.is_cdb_or_sig
         ]
         return sorted(
             selected,
@@ -281,9 +291,9 @@ def build_manifest_targets(manifests: Iterable[Any]) -> list[ManifestTarget]:
             continue
         base_dir = getattr(manifest, "_base_dir", None)
         for item in manifest.files:
+            if isinstance(item, CdbFile) or str(getattr(item, "kind", "")).strip().casefold() == "cdb":
+                continue
             asset_name = str(getattr(item, "name", "") or "")
-            content_hash = str(getattr(item, "hash", "") or "")
-            size = max(0, int(getattr(item, "size", 0) or 0))
             item_path = getattr(item, "path", "")
             local_path = _relative_path(item_path, base_dir) if item_path else ""
             raw_path = getattr(item, "raw_path", None)
@@ -291,7 +301,7 @@ def build_manifest_targets(manifests: Iterable[Any]) -> list[ManifestTarget]:
                 # Compatibility fallback for older or synthetic file objects.
                 raw_path = getattr(item, "_path", "")
             cdn_path = Path(raw_path).as_posix() if raw_path else local_path
-            if not asset_name or not cdn_path:
+            if not asset_name or not cdn_path or is_cdb_or_sig_path(cdn_path, asset_name, local_path):
                 continue
             target = ManifestTarget(
                 manifest_name=manifest_name,
@@ -299,8 +309,8 @@ def build_manifest_targets(manifests: Iterable[Any]) -> list[ManifestTarget]:
                 asset_name=asset_name,
                 cdn_path=cdn_path,
                 local_path=local_path,
-                content_hash=content_hash,
-                size=size,
+                content_hash=str(getattr(item, "hash", "") or ""),
+                size=max(0, int(getattr(item, "size", 0) or 0)),
             )
             if target.identity in seen:
                 continue
@@ -917,7 +927,13 @@ def prepare_delta_plan(
 ) -> DeltaPlan:
     """Update the pending Delta queue while retaining unselected Event/Unit changes."""
     path = _state_path(output_dir)
-    current_list = list(current_targets)
+    current_list: list[ManifestTarget] = []
+    omitted_count = 0
+    for target in current_targets:
+        if target.is_cdb_or_sig:
+            omitted_count += 1
+        else:
+            current_list.append(target)
     current_by_key = {_target_state_key(item): item for item in current_list}
     with _state_transaction_lock(path):
         # Snapshot construction belongs inside the transaction. Otherwise a
@@ -943,7 +959,8 @@ def prepare_delta_plan(
                 target = ManifestTarget.from_dict(item)
             except (TypeError, ValueError, KeyError):
                 continue
-            if target.manifest_name and target.kind and target.cdn_path:
+            # Migrating an obsolete Master Data row is not a CDN removal.
+            if target.manifest_name and target.kind and target.cdn_path and not target.is_cdb_or_sig:
                 old_targets.append(target)
         old_master = state.get("master_records", {})
         if not isinstance(old_master, dict):
@@ -960,7 +977,7 @@ def prepare_delta_plan(
 
         is_first_baseline = not bool(state)
         if is_first_baseline and baseline_targets is not None:
-            old_targets = list(baseline_targets)
+            old_targets = [target for target in baseline_targets if not target.is_cdb_or_sig]
             old_version = baseline_truth_version
 
         master_baseline_available = any(
@@ -1142,6 +1159,9 @@ def prepare_delta_plan(
                 old_target = ManifestTarget.from_dict(item)
             except (TypeError, ValueError, KeyError):
                 continue
+            if old_target.is_cdb_or_sig:
+                omitted_count += 1
+                continue
             current = current_by_key.get(old_target.identity)
             if current is not None:
                 pending[current.identity] = ManifestTarget(
@@ -1191,6 +1211,11 @@ def prepare_delta_plan(
             table != "__snapshot_meta__" for table in current_master
         )
         plan_warnings: list[str] = []
+        if omitted_count:
+            plan_warnings.append(
+                f"Omitted {omitted_count:,} incoming or pending CDB/signature row(s). "
+                "Use the Master Data (CDB) panel for raw files."
+            )
         if master_db_path is not None and not has_current_master_tables:
             plan_warnings.append(
                 f"Master DB snapshot unavailable for '{Path(master_db_path).name}': "

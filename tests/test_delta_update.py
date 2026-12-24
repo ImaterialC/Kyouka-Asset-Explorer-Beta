@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.delta_update import (
@@ -21,6 +22,8 @@ from src.delta_update import (
     resolve_delta_targets,
     resolve_master_translation_records,
 )
+from src.files import CdbFile
+
 
 def _increment_delta_state_counter(
     state_path: str,
@@ -196,7 +199,7 @@ class ManifestDeltaTests(unittest.TestCase):
                     "CREATE TABLE unit_comments (unit_id INTEGER PRIMARY KEY, comment TEXT)"
                 )
                 connection.execute(
-                    "INSERT INTO unit_comments VALUES (100, 'こんにちは。')"
+                    "INSERT INTO unit_comments VALUES (100, '\u3053\u3093\u306b\u3061\u306f\u3002')"
                 )
                 connection.commit()
             finally:
@@ -217,11 +220,26 @@ class ManifestDeltaTests(unittest.TestCase):
             self.assertEqual(count, 1)
             exported = json.loads(destination.read_text(encoding="utf-8"))
             self.assertEqual(len(exported["entries"]), 1)
-            self.assertIn("こんにちは。", json.dumps(exported, ensure_ascii=False))
+            self.assertIn("\u3053\u3093\u306b\u3061\u306f\u3002", json.dumps(exported, ensure_ascii=False))
 
-    def test_delta_targets_use_original_sound_and_movie_cdn_paths(self) -> None:
+    def test_delta_discovery_omits_master_data_and_keeps_original_media_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
+
+            class Manifest:
+                name = "masterdata_assetmanifest"
+                _base_dir = root
+                files = [
+                    CdbFile(
+                        "a/opaque.bin", "pool", 10, base_dir=root, content_md5="a" * 32,
+                        manifest_name=name, truth_version=1000,
+                    ),
+                    SimpleNamespace(name="hidden", raw_path="a/masterdata_master_0003.CDB"),
+                    SimpleNamespace(name="master.cdb.SIG", raw_path="a/signature"),
+                    SimpleNamespace(name="local", raw_path="a/local", path=root / "local.sig"),
+                    SimpleNamespace(name="typed", raw_path="a/typed", kind="CDB"),
+                    SimpleNamespace(name="keep.unity3d", raw_path="a/keep.unity3d"),
+                ]
 
             class SoundManifest:
                 name = "soundmanifest"
@@ -251,12 +269,63 @@ class ManifestDeltaTests(unittest.TestCase):
                     })()
                 ]
 
-            targets = build_manifest_targets([SoundManifest(), MovieManifest()])
+            targets = build_manifest_targets([Manifest(), SoundManifest(), MovieManifest()])
+            self.assertEqual(len(targets), 3)
             by_kind = {item.kind: item for item in targets}
+            self.assertEqual(by_kind["asset_bundle"].cdn_path, "a/keep.unity3d")
             self.assertEqual(by_kind["sound"].cdn_path, "v/voice_100101.awb")
             self.assertEqual(by_kind["sound"].local_path, "v/awb/voice_100101.awb")
             self.assertEqual(by_kind["movie"].cdn_path, "m/ub_1001001.usm")
             self.assertEqual(by_kind["movie"].local_path, "m/usm/ub_1001001.usm")
+
+    def test_legacy_master_data_is_purged_without_removals_or_queue_loss(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / ".kyouka_delta_state.json"
+            keep = target("keep.unity3d", reason="changed")
+            stale = [target("masterdata_master_0003.cdb"), target("masterdata_master_0004.cdb.sig")]
+            rows = [item.to_dict() for item in [keep, *stale]]
+            record = {"table": "unit_data", "row_key": "12345", "identifiers": {"unit_id": "12345"}}
+            state = {
+                "schema_version": 1, "truth_version": 1000,
+                "manifest_targets": rows, "pending_targets": rows,
+                "pending_master_records": [record],
+                "pending_master_translation_records": [record],
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+            plan = prepare_delta_plan(
+                output_dir=temp, current_truth_version=1001,
+                current_targets=[target("keep.unity3d")],
+            )
+            self.assertEqual((plan.added_count, plan.changed_count, plan.removed_count), (0, 0, 0))
+            self.assertEqual(plan.pending_targets, [keep])
+            self.assertEqual(len(plan.warnings), 1)
+            self.assertIn("CDB", plan.warnings[0])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["manifest_targets"], [target("keep.unity3d").to_dict()])
+            self.assertEqual(saved["pending_targets"], [keep.to_dict()])
+            for field in ("pending_master_records", "pending_master_translation_records"):
+                self.assertEqual(saved[field], [record])
+
+            plan.pending_targets.extend(stale)
+            self.assertEqual(plan.select("all", include_media=True), [keep])
+            refreshed = prepare_delta_plan(
+                output_dir=temp, current_truth_version=1001, current_targets=[keep],
+            )
+            self.assertEqual(refreshed.warnings, [])
+
+    def test_delta_filters_direct_inputs_and_cached_baseline_before_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            keep = target("keep.unity3d")
+            plan = prepare_delta_plan(
+                output_dir=temp, current_truth_version=1001,
+                baseline_targets=[keep, target("old.cdb")],
+                current_targets=[keep, target("opaque", kind=" CDB "), target("alias", path="a/new.SIG")],
+            )
+            self.assertEqual((plan.added_count, plan.removed_count), (0, 0))
+            self.assertEqual(plan.pending_targets, [])
+            self.assertEqual(len(plan.warnings), 1)
+            saved = json.loads(plan.state_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["manifest_targets"], [keep.to_dict()])
 
     def test_delta_uses_manifest_path_identity_and_hash_size_not_name_only(self) -> None:
         old = [
@@ -316,8 +385,20 @@ class ManifestDeltaTests(unittest.TestCase):
                 finally:
                     connection.close()
 
-            create(old_db, "旧ユニット", "旧イベント", "旧スキル", "旧アクション")
-            create(new_db, "新しいユニット", "新しいイベント", "新しいスキル", "新しいアクション")
+            create(
+                old_db,
+                "\u65e7\u30e6\u30cb\u30c3\u30c8",
+                "\u65e7\u30a4\u30d9\u30f3\u30c8",
+                "\u65e7\u30b9\u30ad\u30eb",
+                "\u65e7\u30a2\u30af\u30b7\u30e7\u30f3",
+            )
+            new_texts = (
+                "\u65b0\u3057\u3044\u30e6\u30cb\u30c3\u30c8",
+                "\u65b0\u3057\u3044\u30a4\u30d9\u30f3\u30c8",
+                "\u65b0\u3057\u3044\u30b9\u30ad\u30eb",
+                "\u65b0\u3057\u3044\u30a2\u30af\u30b7\u30e7\u30f3",
+            )
+            create(new_db, *new_texts)
             previous = build_master_record_snapshot(old_db)
             current = build_master_record_snapshot(new_db)
             changed = diff_master_record_snapshots(previous, current)
@@ -331,10 +412,7 @@ class ManifestDeltaTests(unittest.TestCase):
             import json
             payload = json.loads(destination.read_text(encoding="utf-8"))
             texts = {entry["source_text"] for entry in payload["entries"]}
-            self.assertEqual(
-                texts,
-                {"新しいユニット", "新しいイベント", "新しいスキル", "新しいアクション"},
-            )
+            self.assertEqual(texts, set(new_texts))
             self.assertEqual(payload["new_entries_this_scan"], 4)
             self.assertEqual(payload["entry_count"], 4)
 
@@ -348,7 +426,7 @@ class ManifestDeltaTests(unittest.TestCase):
             self.assertEqual(payload["entry_count"], 4)
             unit_entry = next(
                 entry for entry in payload["entries"]
-                if entry["source_text"] == "新しいユニット"
+                if entry["source_text"] == new_texts[0]
             )
             unit_entry["translation"] = "Existing translator work"
             destination.write_text(
@@ -357,13 +435,13 @@ class ManifestDeltaTests(unittest.TestCase):
             )
 
             changed_again_db = root / "changed_again.db"
-            create(
-                changed_again_db,
-                "更新されたユニット",
-                "新イベント",
-                "更新されたスキル",
-                "更新されたアクション",
+            revised_texts = (
+                "\u66f4\u65b0\u3055\u308c\u305f\u30e6\u30cb\u30c3\u30c8",
+                "\u65b0\u30a4\u30d9\u30f3\u30c8",
+                "\u66f4\u65b0\u3055\u308c\u305f\u30b9\u30ad\u30eb",
+                "\u66f4\u65b0\u3055\u308c\u305f\u30a2\u30af\u30b7\u30e7\u30f3",
             )
+            create(changed_again_db, *revised_texts)
             next_changes = diff_master_record_snapshots(
                 current,
                 build_master_record_snapshot(changed_again_db),
@@ -374,16 +452,13 @@ class ManifestDeltaTests(unittest.TestCase):
             updated_payload = json.loads(destination.read_text(encoding="utf-8"))
             self.assertEqual(updated_count, 4)
             updated_texts = {entry["source_text"] for entry in updated_payload["entries"]}
-            self.assertEqual(
-                updated_texts,
-                {"更新されたユニット", "新イベント", "更新されたスキル", "更新されたアクション"},
-            )
+            self.assertEqual(updated_texts, set(revised_texts))
             refreshed_unit = next(
                 entry for entry in updated_payload["entries"]
-                if entry["source_text"] == "更新されたユニット"
+                if entry["source_text"] == revised_texts[0]
             )
             self.assertEqual(refreshed_unit["translation"], "Existing translator work")
-            self.assertEqual(refreshed_unit["previous_source_text"], "新しいユニット")
+            self.assertEqual(refreshed_unit["previous_source_text"], new_texts[0])
             self.assertTrue(refreshed_unit["translation_review_required"])
 
     def test_rows_without_declared_primary_keys_keep_stable_rowid_delta_identity(self) -> None:
@@ -406,8 +481,8 @@ class ManifestDeltaTests(unittest.TestCase):
                 finally:
                     connection.close()
 
-            create(old_db, "古いボイス")
-            create(new_db, "新しいボイス")
+            create(old_db, "\u53e4\u3044\u30dc\u30a4\u30b9")
+            create(new_db, "\u65b0\u3057\u3044\u30dc\u30a4\u30b9")
             old_snapshot = build_master_record_snapshot(old_db)
             new_snapshot = build_master_record_snapshot(new_db)
             changed = diff_master_record_snapshots(old_snapshot, new_snapshot)
@@ -418,7 +493,7 @@ class ManifestDeltaTests(unittest.TestCase):
             # Simulate the DB text changing again before the user exports. The
             # stable SQLite rowid lets the pending record resolve to the latest row.
             current_db = root / "current.db"
-            create(current_db, "更新されたボイス")
+            create(current_db, "\u66f4\u65b0\u3055\u308c\u305f\u30dc\u30a4\u30b9")
             destination = root / "translation" / "voice_delta.json"
             count, saved = export_changed_master_translation_entries(
                 current_db, changed, destination
@@ -427,7 +502,7 @@ class ManifestDeltaTests(unittest.TestCase):
             self.assertEqual(saved, destination)
             import json
             payload = json.loads(destination.read_text(encoding="utf-8"))
-            self.assertEqual(payload["entries"][0]["source_text"], "更新されたボイス")
+            self.assertEqual(payload["entries"][0]["source_text"], "\u66f4\u65b0\u3055\u308c\u305f\u30dc\u30a4\u30b9")
 
     def test_export_succeeds_with_zero_japanese_entries_and_skips_deleted_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
