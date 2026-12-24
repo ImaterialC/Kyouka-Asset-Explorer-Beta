@@ -7927,6 +7927,16 @@ class KyoukaAssetExplorerApp:
         callbacks: DatamineCallbacks | None = None,
     ) -> None:
         """Download changed CDN targets authoritatively and apply user Filter/Download Options."""
+        requested_count = len(selected)
+        selected = [item for item in selected if not item.is_cdb_or_sig]
+        omitted = requested_count - len(selected)
+        if omitted:
+            log = (callbacks and callbacks.on_log) or self._append_log
+            log(
+                "warn",
+                f"[DELTA] Omitted {omitted:,} CDB/signature target(s). "
+                "Use the Master Data (CDB) panel for raw files.",
+            )
         if not selected:
             return
         if include_media is None:
@@ -7973,50 +7983,85 @@ class KyoukaAssetExplorerApp:
                 **kwargs,
             )
 
+        def _completed(summary: DatamineSummary) -> bool:
+            return not (
+                summary.cancelled
+                or summary.failed_downloads
+                or summary.failed_converts
+                or summary.content_scan_failures
+                or summary.asset_inventory_failures
+            )
+
+        def _satisfied(
+            batch: list[ManifestTarget],
+            summary: DatamineSummary,
+        ) -> list[ManifestTarget]:
+            keys = set(summary.satisfied_target_keys)
+            keys.difference_update(summary.excluded_target_keys)
+            return [item for item in batch if item.identity in keys]
+
+        def _save_first_batch(first: DatamineSummary | None, cb: DatamineCallbacks) -> None:
+            # Recovery requires explicit evidence from the first batch alone.
+            if first is None or not _completed(first):
+                return
+            completed = _satisfied(other, first)
+            if not completed:
+                return
+            try:
+                removed = resolve_delta_targets(plan, completed, successful=True)
+            except Exception as exc:
+                # A state write error must not replace the original download error.
+                if cb.on_log:
+                    cb.on_log(
+                        "error",
+                        f"[DELTA] Could not save Batch 1 progress ({type(exc).__name__}).",
+                    )
+            else:
+                if cb.on_log:
+                    cb.on_log(
+                        "info",
+                        f"[DELTA] Batch 2 incomplete. Resolved {removed:,} Batch 1 target(s).",
+                    )
+
         def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
             dm = self._get_dataminer(cb, cancel, reviewed_version=plan.current_truth_version)
             aggregate = DatamineSummary()
+            first: DatamineSummary | None = None
             if other and not cancel.is_set():
                 other_settings = replace(
                     run_settings,
                     download_mode=run_settings.mode.value,
                 )
-                part = _call_download(dm, other, other_settings, cb, cancel)
-                self._merge_download_summaries(aggregate, part)
-            if changed_targets and not cancel.is_set():
+                first = _call_download(dm, other, other_settings, cb, cancel)
+                self._merge_download_summaries(aggregate, first)
+            run_changed = bool(changed_targets) and not cancel.is_set() and not aggregate.cancelled
+            if run_changed:
                 # Changed CDN targets must refresh authoritatively regardless of Existing File Mode.
-                changed_settings = replace(
-                    run_settings,
-                    download_mode=DownloadMode.REDOWNLOAD.value,
-                )
-                part = _call_download(dm, changed_targets, changed_settings, cb, cancel)
-                self._merge_download_summaries(aggregate, part)
-
-            excluded_keys = set(getattr(aggregate, "excluded_target_keys", ()) or ())
-            satisfied_keys = set(getattr(aggregate, "satisfied_target_keys", ()) or ())
-            if (
-                not cancel.is_set()
-                and not aggregate.cancelled
-                and aggregate.failed_downloads == 0
-                and aggregate.failed_converts == 0
-                and aggregate.content_scan_failures == 0
-                and aggregate.asset_inventory_failures == 0
-            ):
-                if (
-                    aggregate.content_filtered_bundles > 0
-                    or aggregate.unknown_content_skipped > 0
-                ):
-                    targets_to_resolve = [
-                        item
-                        for item in selected
-                        if item.identity in satisfied_keys
-                        and item.identity not in excluded_keys
-                    ]
-                    removed = (
-                        resolve_delta_targets(plan, targets_to_resolve, successful=True)
-                        if targets_to_resolve
-                        else 0
+                try:
+                    changed_settings = replace(
+                        run_settings,
+                        download_mode=DownloadMode.REDOWNLOAD.value,
                     )
+                    part = _call_download(dm, changed_targets, changed_settings, cb, cancel)
+                    self._merge_download_summaries(aggregate, part)
+                except Exception:
+                    _save_first_batch(first, cb)
+                    raise
+            if not cancel.is_set() and _completed(aggregate):
+                filtered = aggregate.content_filtered_bundles or aggregate.unknown_content_skipped
+                if filtered:
+                    targets_to_resolve = _satisfied(selected, aggregate)
+                else:
+                    excluded_keys = set(aggregate.excluded_target_keys)
+                    targets_to_resolve = [
+                        item for item in selected if item.identity not in excluded_keys
+                    ]
+                removed = (
+                    resolve_delta_targets(plan, targets_to_resolve, successful=True)
+                    if targets_to_resolve
+                    else 0
+                )
+                if filtered:
                     retained = len(selected) - len(targets_to_resolve)
                     cb.on_log(
                         "info",
@@ -8024,22 +8069,16 @@ class KyoukaAssetExplorerApp:
                         "content-filtered/excluded target(s) queued in .kyouka_delta_state.json.",
                     )
                 else:
-                    targets_to_resolve = [
-                        item for item in selected if item.identity not in excluded_keys
-                    ]
-                    removed = (
-                        resolve_delta_targets(plan, targets_to_resolve, successful=True)
-                        if targets_to_resolve
-                        else 0
-                    )
                     cb.on_log(
                         "success",
                         f"[DELTA] Download stage completed; resolved {removed:,} queued Delta target(s).",
                     )
             else:
+                if run_changed:
+                    _save_first_batch(first, cb)
                 cb.on_log(
                     "warn",
-                    "[DELTA] One or more downloads did not complete. Pending targets were retained.",
+                    "[DELTA] One or more downloads did not complete. Unresolved targets remain queued.",
                 )
             return aggregate
 

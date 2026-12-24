@@ -5,6 +5,7 @@ import queue
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -1100,8 +1101,8 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.metadata_query_var = FakeValue("")
         app.metadata_category_var = FakeValue("Specific Unit (ID)")
         app._require_master_db = Mock(return_value=True)
-        app.metadata_unit_var = FakeValue("ヒヨリ / Hiyori  [100101]")
-        app._metadata_units_by_label = {"ヒヨリ / Hiyori  [100101]": 100101}
+        app.metadata_unit_var = FakeValue("\u30d2\u30e8\u30ea / Hiyori  [100101]")
+        app._metadata_units_by_label = {"\u30d2\u30e8\u30ea / Hiyori  [100101]": 100101}
         app._metadata_units_loading = False
         app._run_in_background = Mock()
         catalog = Mock()
@@ -1288,9 +1289,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         )
 
 
-    def test_delta_download_handoff_forwards_user_profile_conversions_and_authoritative_refresh(
-        self,
-    ) -> None:
+    def _delta_handoff(self):
         app = object.__new__(KyoukaAssetExplorerApp)
         app.settings = RuntimeSettings(
             download_mode="skip",
@@ -1310,11 +1309,13 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app._get_dataminer = Mock(return_value=dataminer)
         app._merge_download_summaries = KyoukaAssetExplorerApp._merge_download_summaries
         app._on_pipeline_finished = Mock()
+        app._append_log = Mock()
 
         callbacks = SimpleNamespace(on_log=Mock())
-        captured = {}
+        captured = {"log": callbacks.on_log}
 
         def run_task(task_fn, **kwargs):
+            captured["initial_plan"] = kwargs["initial_plan"]
             captured["summary"] = task_fn(callbacks, threading.Event())
             captured["on_done"] = kwargs["on_done"]
             captured["show_log"] = kwargs["show_log"]
@@ -1340,6 +1341,12 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
             size=256,
             reason="changed",
         )
+        return app, dataminer, added_target, changed_target, captured
+
+    def test_delta_download_handoff_forwards_user_profile_conversions_and_authoritative_refresh(
+        self,
+    ) -> None:
+        app, dataminer, added_target, changed_target, captured = self._delta_handoff()
 
         with patch("src.gui.resolve_delta_targets", return_value=2) as resolve_mock:
             app._download_delta_selection(SimpleNamespace(current_truth_version=123), [added_target, changed_target])
@@ -1375,6 +1382,74 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         self.assertFalse(gated_kw["settings"].convert_video)
         self.assertEqual(captured["on_done"], app._on_pipeline_finished)
         self.assertTrue(captured["show_log"])
+
+    def test_delta_omits_master_data_before_dispatch_and_telemetry(self) -> None:
+        app, miner, added, changed, captured = self._delta_handoff()
+        plan = SimpleNamespace(current_truth_version=123)
+        stale = [
+            replace(added, cdn_path="a/masterdata_master_0003.CDB"),
+            replace(changed, local_path="a/masterdata_master_0004.cdb.sig"),
+        ]
+        app._download_delta_selection(plan, stale)
+        app._append_log.assert_called_once()
+        self.assertNotIn("initial_plan", captured)
+        app._get_dataminer.assert_not_called()
+        with patch("src.gui.resolve_delta_targets", return_value=2) as resolve:
+            app._download_delta_selection(plan, [added, *stale, changed])
+        resolve.assert_called_once_with(plan, [added, changed], successful=True)
+        self.assertEqual(
+            [call.args[0] for call in miner.download_cdn_assets.call_args_list],
+            [[added.to_metadata_match()], [changed.to_metadata_match()]],
+        )
+        downloads, processing = captured["initial_plan"]
+        self.assertEqual([size for _, size in downloads], [added.size, changed.size])
+        self.assertEqual(processing, [key for key, _ in downloads])
+
+    def test_delta_batch_two_failure_saves_only_proven_batch_one_progress(self) -> None:
+        app, miner, added, changed, captured = self._delta_handoff()
+        plan = SimpleNamespace(current_truth_version=123)
+        filtered = replace(added, cdn_path="a/filtered.unity3d")
+        unconfirmed = replace(added, cdn_path="a/unconfirmed.unity3d")
+        selected = [added, filtered, unconfirmed, changed]
+        first = DatamineSummary(
+            satisfied_target_keys=[added.identity, filtered.identity],
+            excluded_target_keys=[filtered.identity], content_filtered_bundles=1,
+        )
+        miner.download_cdn_assets.side_effect = [first, ValueError("manifest drift")]
+        with patch("src.gui.resolve_delta_targets", return_value=1) as resolve:
+            with self.assertRaisesRegex(ValueError, "manifest drift"):
+                app._download_delta_selection(plan, selected)
+        resolve.assert_called_once_with(plan, [added], successful=True)
+        self.assertIn("Resolved 1", captured["log"].call_args.args[1])
+
+        miner.download_cdn_assets.side_effect = [first, DatamineSummary(failed_downloads=1)]
+        with patch("src.gui.resolve_delta_targets", return_value=1) as resolve:
+            app._download_delta_selection(plan, selected)
+        resolve.assert_called_once_with(plan, [added], successful=True)
+
+        miner.download_cdn_assets.side_effect = [first, ValueError("manifest drift")]
+        with patch("src.gui.resolve_delta_targets", side_effect=OSError("state locked")):
+            with self.assertRaisesRegex(ValueError, "manifest drift"):
+                app._download_delta_selection(plan, selected)
+
+    def test_delta_incomplete_first_batch_stays_pending(self) -> None:
+        for field in (
+            "cancelled", "failed_downloads", "failed_converts",
+            "content_scan_failures", "asset_inventory_failures",
+        ):
+            with self.subTest(field=field), patch("src.gui.resolve_delta_targets") as resolve:
+                app, miner, added, changed, _ = self._delta_handoff()
+                failure = {field: True if field == "cancelled" else 1}
+                first = DatamineSummary(satisfied_target_keys=[added.identity], **failure)
+                miner.download_cdn_assets.side_effect = [first, ValueError("manifest drift")]
+                plan = SimpleNamespace(current_truth_version=123)
+                if first.cancelled:
+                    app._download_delta_selection(plan, [added, changed])
+                    self.assertEqual(miner.download_cdn_assets.call_count, 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "manifest drift"):
+                        app._download_delta_selection(plan, [added, changed])
+                resolve.assert_not_called()
 
     def test_master_db_update_routes_failure_through_custom_error_handler(self) -> None:
         from src.dataminer import DatamineCallbacks

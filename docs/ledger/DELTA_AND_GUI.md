@@ -2,6 +2,8 @@
 
 ## Delta engine design and current implementation
 
+- Delta Update excludes typed CDB entries and .cdb/.sig paths during manifest discovery, state comparison and migration, review selection, and GUI dispatch before telemetry or download calls. Legacy CDB/signature entries are purged without counting as CDN removals. If Batch 2 fails after a clean Batch 1, only explicitly satisfied, non-excluded Batch 1 targets are resolved. Normal two-batch completion resolves once, and content-filtered targets remain queued.
+
 Module: `src/delta_update.py`.
 
 - Manifest targets are materialized from Asset, Sound, and Movie manifests with typed identity: manifest kind + manifest name + original CDN path (`raw_path`, with `_path` fallback for legacy objects). Filename alone is not identity.
