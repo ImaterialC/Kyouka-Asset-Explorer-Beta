@@ -128,6 +128,10 @@ The standard GUI Filter path can pass `delete_raw_after_convert=True` to `datami
 - Worker, inspection, inventory, index or download errors and accepted cancellation veto cleanup. The parent waits for worker shutdown and the failed-task flush. Under the retry queue lock, `RunCancellation` serializes GUI cancellation against committing the cleanup pass. Close waits if cleanup already committed. The parent rechecks the derivatives and original before unlinking. A locked file logs a warning without changing conversion success. These checks cannot exclude external OS writers between verification and unlink. Use an exclusive output directory when enabling cleanup.
 - Unreadable selected objects invalidate that conversion’s output evidence without changing skip counts. Malformed retry identities, worker shutdown failures and callers without a RunCancellation gate prevent deletion.
 
+### Dataminer preparation modules
+
+`src/failed_task_store.py` owns failed-record identity, validation, atomic queue merging and cross-process locking. `src/local_convert_planner.py` discovers supported local assets and prepares conversion jobs and telemetry using the selected filter, literal mode, content profile and per-type settings. `src/retry_planner.py` groups retries by scope, validates CDN targets and prepares download, conversion and telemetry plans. Dataminer retains worker dispatch and outcome handling.
+
 ### Persistent failed-task queue
 
 `failed_tasks.json` is a retry queue, not a report for only the most recent run.
