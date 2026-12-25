@@ -12,12 +12,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
-from urllib.parse import quote
 
 from .download_handoff import is_cdb_or_sig_path
 from .files import CdbFile
 from .metadata_asset_links import MetadataAssetMatch
 from .metadata_catalog import MetadataSearchResult
+from .path_safety import build_sqlite_file_uri
 from .translation_export import extract_translation_entries
 
 
@@ -349,8 +349,7 @@ def diff_manifest_targets(
 
 
 def _readonly_connection(path: Path) -> sqlite3.Connection:
-    uri = f"file:{quote(path.resolve().as_posix(), safe='/:')}?mode=ro"
-    return sqlite3.connect(uri, uri=True)
+    return sqlite3.connect(build_sqlite_file_uri(path, mode="ro"), uri=True)
 
 
 def _is_invalid_derived_master_db(path: Path) -> bool:

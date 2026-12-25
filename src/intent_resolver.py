@@ -30,8 +30,8 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
-from urllib.parse import quote
 
+from .path_safety import build_sqlite_file_uri
 from .alias_catalog import (
     AliasCatalog,
     AliasResolution,
@@ -396,9 +396,7 @@ class IntentResolution:
 
 
 def _sqlite_ro_uri(path: Path) -> str:
-    resolved = path.expanduser().resolve()
-    quoted = quote(resolved.as_posix(), safe="/:")
-    return f"file:{quoted}?mode=ro&immutable=1"
+    return build_sqlite_file_uri(path, mode="ro", immutable=True)
 
 
 def _is_raw_path_or_filename(text: str) -> bool:

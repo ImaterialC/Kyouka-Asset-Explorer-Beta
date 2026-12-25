@@ -32,7 +32,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from . import __version__
 from .cdb_anchor_map import (
@@ -54,6 +53,7 @@ from .coneshell_v3 import (
     inspect_cdb_v3,
     validate_obfuscated_sqlite,
 )
+from .path_safety import build_sqlite_file_uri
 
 MASTER_CDB_PROVENANCE_FILENAME = "cdb_master_provenance.json"
 ADAPTER_SCHEMA_VERSION = 3
@@ -348,7 +348,7 @@ def _validate_derived_database(path: Path) -> tuple[bool, str, int]:
     from .db_updater import DatabaseUpdater
 
     try:
-        uri = f"file:{quote(path.resolve().as_posix(), safe='/:')}?mode=ro"
+        uri = build_sqlite_file_uri(path, mode="ro")
         conn = sqlite3.connect(uri, uri=True)
         try:
             qc = conn.execute("PRAGMA quick_check").fetchone()
@@ -361,7 +361,7 @@ def _validate_derived_database(path: Path) -> tuple[bool, str, int]:
                 return False, "Derived Master DB must contain real tables only, not SQLite VIEWs.", 0
         finally:
             conn.close()
-    except (OSError, sqlite3.Error) as exc:
+    except (OSError, sqlite3.Error, ValueError) as exc:
         return False, f"Derived SQLite read check failed: {exc}", 0
 
     validation = DatabaseUpdater.validate_database_file(path)

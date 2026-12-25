@@ -3,8 +3,9 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
-from urllib.parse import quote
 from collections.abc import Iterator, Sequence
+
+from .path_safety import build_sqlite_file_uri
 
 
 class MDB:
@@ -16,9 +17,8 @@ class MDB:
         self._lock = threading.Lock()
         resolved_path = Path(path).expanduser().resolve()
         self._path = resolved_path
-        uri_path = quote(resolved_path.as_posix(), safe="/:")
         self._mdb: sqlite3.Connection = sqlite3.connect(
-            f"file:{uri_path}?mode=ro",
+            build_sqlite_file_uri(resolved_path, mode="ro", resolve=False),
             uri=True,
             check_same_thread=False,
         )

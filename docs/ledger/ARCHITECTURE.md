@@ -102,7 +102,7 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries, and the local Parser Validation Lab entry point. |
 | Pipeline orchestration | src/dataminer.py | Coordinate CDN discovery, downloads, retries, extraction, indexing, and metadata cross-checks. |
 | Settings | src/config.py | Host/manifest enums, dependency detection, persistent settings, path migration, image-format allowlist. |
-| Path safety | src/path_safety.py | Output-root containment and cross-platform Windows path-component validation. |
+| Path safety | src/path_safety.py | Output-root containment, cross-platform Windows path-component validation, and RFC 8089 SQLite file URI normalization via `build_sqlite_file_uri` for Windows extended-length paths. |
 | TruthVersion | src/version_finder.py | CDN version probing, fallback endpoint, per-host cache. |
 | Database update | src/db_updater.py | Fetch, validate, adopt, and atomically activate Master DB. |
 | SQLite access | src/mdb.py | Read-only SQLite wrapper, thread-safe query access, batched iteration. |

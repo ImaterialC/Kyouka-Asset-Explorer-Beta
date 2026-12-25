@@ -35,11 +35,11 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
-from urllib.parse import quote
 
 from .config import APP_ROOT, runtime_state_path
 from .glossary import ASSET_GLOSSARY, MANIFEST_HINTS
 from .mdb import MDB
+from .path_safety import build_sqlite_file_uri
 
 SCHEMA_VERSION = 1
 DEFAULT_ALIASES_PATH = APP_ROOT / "config" / "aliases.json"
@@ -486,9 +486,7 @@ def _quote_ident(name: str) -> str:
 
 
 def _sqlite_ro_uri(path: Path) -> str:
-    resolved = path.expanduser().resolve()
-    quoted = quote(resolved.as_posix(), safe="/:")
-    return f"file:{quoted}?mode=ro&immutable=1"
+    return build_sqlite_file_uri(path, mode="ro", immutable=True)
 
 
 def _default_user_aliases_path() -> Path:
