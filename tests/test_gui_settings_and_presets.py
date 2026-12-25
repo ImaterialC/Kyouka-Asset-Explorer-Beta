@@ -1195,6 +1195,7 @@ class GuiSettingsAndPresetTests(unittest.TestCase):
         app.preview_tab = object()
         app.download_tab = object()
         app.stage_var = FakeValue("")
+        app.root = Mock()
         app.version_var = FakeValue("100")
         app.btn_preview = Mock()
         app.btn_download = Mock()

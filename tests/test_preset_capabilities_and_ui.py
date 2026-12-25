@@ -636,6 +636,9 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             "settings_tab.py",
             "metadata_tab.py",
             "metadata_dialogs.py",
+            "download_tab.py",
+            "preview_tab.py",
+            "delta_review_dialog.py",
         ):
             with self.subTest(module=name):
                 source = (ui_dir / name).read_text(encoding="utf-8")
@@ -646,7 +649,11 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 for node in ast.walk(ast.parse(source)):
                     if (
                         name.endswith("_tab.py")
-                        or name in {"manifest_inspect_dialog.py", "metadata_dialogs.py"}
+                        or name in {
+                            "manifest_inspect_dialog.py",
+                            "metadata_dialogs.py",
+                            "delta_review_dialog.py",
+                        }
                     ) and isinstance(node, (ast.Import, ast.ImportFrom)):
                         modules = [alias.name for alias in node.names]
                         if isinstance(node, ast.ImportFrom):

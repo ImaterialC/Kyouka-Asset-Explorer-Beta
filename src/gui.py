@@ -111,13 +111,15 @@ from .progress_telemetry import (
     canonical_telemetry_target_id,
     compute_proc_eligible,
 )
+from .ui.delta_review_dialog import DeltaReviewDialog
+from .ui.download_tab import DownloadTab, apply_preset_tree_rows
 from .ui.failed_tab import FailedTab
 from .ui.glossary_tab import GlossaryTab
 from .ui.log_tab import LogTab
 from .ui.manifest_inspect_dialog import (
-    DELTA_REVIEW_PAGE_SIZE,
+    DELTA_REVIEW_PAGE_SIZE as DELTA_REVIEW_PAGE_SIZE,  # noqa: PLC0414
     ManifestInspectDialog,
-    delta_review_page_indices as _delta_review_page_indices,
+    delta_review_page_indices as _delta_review_page_indices,  # noqa: F401 - compatibility export
 )
 from .ui.manifests_tab import ManifestsTab
 from .ui.metadata_dialogs import (
@@ -132,6 +134,7 @@ from .ui.metadata_tab import (
     populate_metadata_tree,
     write_metadata_detail,
 )
+from .ui.preview_tab import PreviewTab, clear_preview_tree, populate_preview_rows
 from .ui.settings_tab import SettingsTab, apply_master_db_custom_url_state
 from .ui.spine_tab import SpineTab
 from .ui.local_converter_tab import LocalConvertRequest, LocalConverterTab
@@ -155,8 +158,6 @@ from .ui import (
     TRAY_ACTION_QUIT,
     TRAY_ACTION_RESTORE,
     TrayController,
-    attach_subtree_mousewheel,
-    build_download_right_panel,
     build_explorer_tab,
     build_metadata_footer,  # noqa: F401 - compatibility export
     build_progress_telemetry_footer,
@@ -552,6 +553,9 @@ class KyoukaAssetExplorerApp:
         self._manifests_tab_ui: ManifestsTab | None = None
         self._settings_tab_ui: SettingsTab | None = None
         self._metadata_tab_ui: MetadataTab | None = None
+        self._download_tab_ui: DownloadTab | None = None
+        self._preview_tab_ui: PreviewTab | None = None
+        self._preview_render_generation_fallback = 0
         self._local_converter_tab: LocalConverterTab | None = None
         self._support_dialog: SupportAuthorDialog | None = None
         self._completion_dialog: DownloadCompleteDialog | None = None
@@ -608,6 +612,21 @@ class KyoukaAssetExplorerApp:
             )
 
 
+    @property
+    def _preview_render_generation(self) -> int:
+        ui = self.__dict__.get("_preview_tab_ui")
+        if ui is not None:
+            return ui.render_generation
+        return self.__dict__.get("_preview_render_generation_fallback", 0)
+
+    @_preview_render_generation.setter
+    def _preview_render_generation(self, value: int) -> None:
+        ui = self.__dict__.get("_preview_tab_ui")
+        if ui is not None:
+            ui.render_generation = value
+        else:
+            self._preview_render_generation_fallback = value
+
     def _refresh_preset_entries(self) -> None:
         """Build one ordered list: Delta first, built-ins next, saved recipes last."""
         self._user_presets = load_user_presets()
@@ -632,30 +651,16 @@ class KyoukaAssetExplorerApp:
         self._preset_entries = [dict(DELTA_PRESET), *builtins, *saved]
         if not hasattr(self, "preset_tree"):
             return
-        selected_id = self.preset_tree.selection()
-        selected_entry = None
-        if selected_id:
-            try:
-                selected_entry = previous_entries[int(selected_id[0])].get("id")
-            except (IndexError, ValueError):
-                selected_entry = None
-        children = self.preset_tree.get_children()
-        if children:
-            self.preset_tree.delete(*children)
-        for index, preset in enumerate(self._preset_entries):
-            self.preset_tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(preset.get("cdn", "custom"), preset.get("label", preset.get("name", "Preset"))),
-                tags=(_preset_tree_tag(preset),),
-            )
+        apply_preset_tree_rows(
+            self.preset_tree,
+            self._preset_entries,
+            _preset_tree_tag,
+            preserve_selection=True,
+            previous_entries=previous_entries,
+            default_cdn="custom",
+            default_label="Preset",
+        )
         self._preset_status_by_index = {}
-        if selected_entry:
-            for index, preset in enumerate(self._preset_entries):
-                if preset.get("id") == selected_entry:
-                    self.preset_tree.selection_set(str(index))
-                    break
 
     def _ensure_tooltip_registry(self) -> MutableMapping[tk.Misc, Any]:
         registry = getattr(self, "_explicit_widget_tooltips", None)
@@ -1530,197 +1535,56 @@ class KyoukaAssetExplorerApp:
     # ------------------------------------------------------------------
     def _build_tab_download(self) -> None:
         """Build a compact download workspace with persistent primary actions."""
-        tab = ttk.Frame(self.notebook, padding=8)
-        self.notebook.add(tab, text="Download")
-        self.download_tab = tab
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(0, weight=1)
-        targets_tab = ttk.Frame(tab, padding=6)
-        targets_tab.grid(row=0, column=0, sticky="nsew")
-        self.targets_tab = targets_tab
-        preview_tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(preview_tab, text="Preview")
-        self.preview_tab = preview_tab
-
-        # --------------------------------------------------------------
-        # 1. Targets & Filters
-        # --------------------------------------------------------------
-        targets_tab.columnconfigure(0, weight=5)
-        targets_tab.columnconfigure(1, weight=6)
-        targets_tab.rowconfigure(0, weight=1)
-
-        left = ttk.LabelFrame(
-            targets_tab, text="Quick Target Presets — instant shortcuts", padding=6
-        )
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(0, weight=1)
-
-        self.preset_tree = ttk.Treeview(
-            left,
-            columns=("cdn", "label"),
-            show="headings",
-            selectmode="browse",
-        )
-        self.preset_tree.heading("cdn", text="CDN Path")
-        self.preset_tree.heading("label", text="Target Category")
-        self.preset_tree.column("cdn", width=66, minwidth=58, anchor="center", stretch=False)
-        self.preset_tree.column("label", width=235, minwidth=155, anchor="w", stretch=True)
-        p_scroll = ttk.Scrollbar(
-            left, orient="vertical", command=self.preset_tree.yview
-        )
-        self.preset_tree.configure(yscrollcommand=p_scroll.set)
-        self.preset_tree.grid(row=0, column=0, sticky="nsew")
-        p_scroll.grid(row=0, column=1, sticky="ns")
-
-        self.preset_tree.tag_configure(
-            "special_delta", background="#F4ECDC", foreground=COLORS["navy"]
-        )
-        self.preset_tree.tag_configure(
-            "special_cdb", background="#E6EFFA", foreground=COLORS["navy"]
-        )
-        self.preset_tree.tag_configure(
-            "saved_recipe", background=COLORS["surface_alt"], foreground=COLORS["text"]
-        )
-        self.preset_tree.tag_configure(
-            "common_preset", background=COLORS["input_bg"], foreground=COLORS["text"]
-        )
-
-        for idx, preset in enumerate(self._preset_entries):
-            self.preset_tree.insert(
-                "", "end", iid=str(idx),
-                values=(preset.get("cdn", "CUSTOM"), preset.get("label", "Saved preset")),
-                tags=(_preset_tree_tag(preset),),
-            )
-        self.preset_tree.bind("<<TreeviewSelect>>", self._on_preset_selected)
-        self.preset_tree.bind("<Double-1>", self._on_preset_double_click)
-        self._preset_tooltip = HoverTooltip(
-            self.preset_tree, self._preset_tooltip_text, delay_ms=90
-        )
-
-        self.preset_desc_var = tk.StringVar(
-            value=(
-                "Delta Update is first: compare current CDN and Master DB changes. "
-                "Apply a standard preset to change filters. Saved presets also restore processing options."
-            )
-        )
-        self.btn_browse_explorer = ttk.Button(
-            left, text="Browse in Explorer…", command=self._open_explorer_tab
-        )
-        self.btn_browse_explorer.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5, 0))
-        self._bind_tooltip_provider(
-            self.btn_browse_explorer, lambda _: "Browse individual CDN files without loading manifests automatically."
-        )
-        preset_actions = ttk.Frame(left)
-        preset_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(5, 0))
-        for column in range(2):
-            preset_actions.columnconfigure(column, weight=1)
-        self.btn_save_preset = ttk.Button(
-            preset_actions, text="Save Preset…", command=self._save_current_preset
-        )
-        self.btn_save_preset.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.btn_delete_preset = ttk.Button(
-            preset_actions, text="Delete Preset", command=self._delete_selected_preset,
-            state="disabled",
-        )
-        self.btn_delete_preset.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        self._register_widget_tooltip(
-            self.btn_delete_preset, "⚠️ Delete the selected saved recipe. Built-in presets are kept."
-        )
-
-        right_host = ttk.Frame(targets_tab)
-        right_host.grid(row=0, column=1, sticky="nsew")
-        right_host.columnconfigure(0, weight=1)
-        right_host.rowconfigure(0, weight=1)
-        right_canvas = tk.Canvas(
-            right_host, background=COLORS["bg"], highlightthickness=0, borderwidth=0
-        )
-        right_canvas.grid(row=0, column=0, sticky="nsew")
-        right_scroll = ttk.Scrollbar(
-            right_host, orient="vertical", command=right_canvas.yview
-        )
-        right_canvas.configure(yscrollcommand=right_scroll.set)
-        right = ttk.Frame(right_canvas)
-        right_window = right_canvas.create_window((0, 0), window=right, anchor="nw")
-
-        def _sync_right_filter_scroll(_event: Any = None) -> None:
-            try:
-                if not right_canvas.winfo_exists() or not right.winfo_exists():
-                    return
-                bbox = right_canvas.bbox("all")
-                if bbox is not None:
-                    right_canvas.configure(scrollregion=bbox)
-                panel_ref = getattr(self, "_download_right_panel", None)
-                if panel_ref is not None and right_canvas.winfo_width() > 1:
-                    panel_ref.update_wraplengths(right_canvas.winfo_width())
-                needs_scroll = right.winfo_reqheight() > right_canvas.winfo_height() + 2
-                if needs_scroll and not right_scroll.winfo_ismapped():
-                    right_scroll.grid(row=0, column=1, sticky="ns")
-                elif not needs_scroll:
-                    if right_scroll.winfo_ismapped():
-                        right_scroll.grid_remove()
-                    right_canvas.yview_moveto(0.0)
-            except tk.TclError:
-                return
-
-        def _resize_right_filter_content(event: Any) -> None:
-            try:
-                if not right_canvas.winfo_exists():
-                    return
-                width = max(1, int(event.width))
-                right_canvas.itemconfigure(right_window, width=width)
-                panel_ref = getattr(self, "_download_right_panel", None)
-                if panel_ref is not None and hasattr(panel_ref, "update_wraplengths"):
-                    panel_ref.update_wraplengths(width)
-                prev_sync_id = getattr(self, "_right_filter_scroll_after_id", None)
-                if prev_sync_id is not None:
-                    try:
-                        right_canvas.after_cancel(prev_sync_id)
-                    except (tk.TclError, AttributeError):
-                        pass
-                self._right_filter_scroll_after_id = right_canvas.after_idle(_sync_right_filter_scroll)
-            except tk.TclError:
-                return
-
-        def _on_right_canvas_destroy(event: Any = None) -> None:
-            if event is not None and getattr(event, "widget", None) not in (None, right_canvas):
-                return
-            for attr in ("_right_panel_refresh_after_id", "_right_filter_scroll_after_id"):
-                pending = getattr(self, attr, None)
-                if pending is not None:
-                    try:
-                        right_canvas.after_cancel(pending)
-                    except (tk.TclError, AttributeError):
-                        pass
-                    setattr(self, attr, None)
-
-        right.bind("<Configure>", _sync_right_filter_scroll)
-        right_canvas.bind("<Configure>", _resize_right_filter_content)
-        right_canvas.bind("<Destroy>", _on_right_canvas_destroy, add="+")
-        setattr(right_canvas, "_kyouka_refresh_destroy_bound", True)
-        self.download_filter_canvas = right_canvas
-        self.download_filter_scrollbar = right_scroll
-        self._sync_right_filter_scroll_fn = _sync_right_filter_scroll
-        self._right_panel_refresh_after_id = None
-        self._right_filter_scroll_after_id = right_canvas.after_idle(_sync_right_filter_scroll)
-
         bundle_content_options = {
             BundleContentProfile.label(profile): profile
             for profile in BundleContentProfile.choices()
         }
-        panel = build_download_right_panel(
-            right,
-            colors=COLORS,
+
+        def _download_button_tooltip(_event: Any = None) -> str:
+            if self._queue_active():
+                return f"{self._queue_summary().source_badge}. Confirm and download the exact queued targets."
+            active = getattr(self, "_active_capability", None)
+            if active is not None and active.panel_mode == "cdb":
+                return (
+                    "Stage A raw download: fetch or update the official locked Master Data "
+                    "0003.cdb / 0004.cdb and detached .sig files under your Output Folder. "
+                    "When Decode 0003.cdb -> SQLite or Export Non-Story Text is checked, "
+                    "those read-only C1/C2/C3 steps run automatically after Stage A completes."
+                )
+            return (
+                "Download the exact targets selected by the Manifest, AssetBundle, File, and Exclude "
+                "filters currently shown. This is the manual-filter action; it does not resolve or "
+                "apply a selected Quick Target Preset. Preview first when you are unsure what the "
+                "current filters match."
+            )
+
+        def _preview_tooltip(_event: Any) -> str:
+            if self._queue_active():
+                return f"{self._queue_summary().source_badge}. Inspect queued paths and sizes without downloading."
+            if self._active_capability_profile().panel_mode == "cdb":
+                return "Preview the locked Stage A CDB and signature targets."
+            return "Resolve the applied filters and review exact paths and sizes before downloading."
+
+        self._download_tab_ui = DownloadTab(
+            self.notebook,
+            preset_entries=self._preset_entries,
+            tag_for_entry=_preset_tree_tag,
+            preset_tooltip_text=self._preset_tooltip_text,
+            on_preset_selected=self._on_preset_selected,
+            on_preset_double_click=self._on_preset_double_click,
+            on_browse_explorer=self._open_explorer_tab,
+            on_save_preset=self._save_current_preset,
+            on_delete_preset=self._delete_selected_preset,
             cdn_path_choices=CDN_PATH_CHOICES,
             bundle_content_options=bundle_content_options,
             initial_filter_scope=describe_filter_scope(r"^storydata2_assetmanifest$", "a/"),
+            initial_mode=DownloadMode.SKIP.value,
             on_apply_selected_preset=self._apply_selected_quick_preset,
             on_toggle_advanced=self._toggle_advanced,
             on_except_filter_edit=self._on_except_filter_edit,
             on_queue_resume=self._resume_queue,
             on_queue_clear=self._clear_metadata_queue,
             on_queue_return=self._return_to_queue_source,
-            initial_mode=DownloadMode.SKIP.value,
             on_manual_filter_edit=self._on_manual_filter_edit,
             on_validate_filters=self._validate_filters_live,
             on_content_profile_changed=self._on_asset_content_profile_changed,
@@ -1729,61 +1593,45 @@ class KyoukaAssetExplorerApp:
             on_push_quick_settings=self._push_quick_settings,
             on_run_delta=self._start_delta_update,
             on_run_cdb_local=self._start_cdb_local_action,
-            bind_tooltip=self._bind_tooltip_provider,
             on_flatten_toggled=self._on_flatten_toggled,
+            on_preview=self._start_preview,
+            on_download=self._start_download,
+            preview_tooltip_provider=_preview_tooltip,
+            download_tooltip_provider=_download_button_tooltip,
+            on_filter_scope_changed=self._update_filter_scope_hint,
+            bind_tooltip=self._bind_tooltip_provider,
+            colors=COLORS,
         )
-        self._download_right_panel: DownloadRightPanelWidgets = panel
-        self._right_scroll_controller: SubtreeScrollController = attach_subtree_mousewheel(
-            right_canvas,
-            right,
-            on_scroll=HoverTooltip.hide_all,
-        )
+        ui = self._download_tab_ui
+        self.download_tab = ui.frame
+        self.targets_tab = ui.targets_tab
+        self.notebook.add(ui.frame, text="Download")
 
-        # Narrow preset_tree wheel forwarder so Windows Tk 8.6 focus on preset_tree
-        # still scrolls the right panel when the pointer hovers over right_canvas/right.
-        self.preset_tree.bind(
-            "<MouseWheel>",
-            lambda event: self._right_scroll_controller.route_external_wheel(
-                event, horizontal=False
-            ),
-            add="+",
-        )
-        self.preset_tree.bind(
-            "<Shift-MouseWheel>",
-            lambda event: self._right_scroll_controller.route_external_wheel(
-                event, horizontal=True
-            ),
-            add="+",
-        )
-        self.preset_tree.bind(
-            "<Button-4>",
-            lambda event: self._right_scroll_controller.route_external_button_scroll(
-                event, direction=-1, horizontal=False
-            ),
-            add="+",
-        )
-        self.preset_tree.bind(
-            "<Button-5>",
-            lambda event: self._right_scroll_controller.route_external_button_scroll(
-                event, direction=1, horizontal=False
-            ),
-            add="+",
-        )
-        self.preset_tree.bind(
-            "<Shift-Button-4>",
-            lambda event: self._right_scroll_controller.route_external_button_scroll(
-                event, direction=-1, horizontal=True
-            ),
-            add="+",
-        )
-        self.preset_tree.bind(
-            "<Shift-Button-5>",
-            lambda event: self._right_scroll_controller.route_external_button_scroll(
-                event, direction=1, horizontal=True
-            ),
-            add="+",
-        )
+        self._preview_tab_ui = PreviewTab(self.notebook)
+        self.preview_tab = self._preview_tab_ui.frame
+        self.preview_summary_var = self._preview_tab_ui.summary_var
+        self.preview_tree = self._preview_tab_ui.tree
+        self.notebook.add(self._preview_tab_ui.frame, text="Preview")
 
+        self.preset_tree = ui.preset_tree
+        self.preset_desc_var = tk.StringVar(
+            master=self.root,
+            value=(
+                "Delta Update is first: compare current CDN and Master DB changes. "
+                "Apply a standard preset to change filters. Saved presets also restore processing options."
+            ),
+        )
+        self.btn_browse_explorer = ui.btn_browse_explorer
+        self.btn_save_preset = ui.btn_save_preset
+        self.btn_delete_preset = ui.btn_delete_preset
+
+        self.download_filter_canvas = ui.canvas
+        self.download_filter_scrollbar = ui.scrollbar
+        self._sync_right_filter_scroll_fn = ui.sync_scroll
+        self._right_scroll_controller: SubtreeScrollController = ui.scroll_controller
+
+        panel: DownloadRightPanelWidgets = ui.right_panel
+        self._download_right_panel = panel
         self.delta_scope_var = panel.delta_scope_var
         self.delta_legacy_scope_var = panel.delta_legacy_scope_var
         self.delta_legacy_scope_label = panel.delta_legacy_scope_label
@@ -1841,150 +1689,12 @@ class KyoukaAssetExplorerApp:
         self.quick_flatten_output_var = panel.quick_flatten_output_var
         self.quick_prefix_filenames_var = panel.quick_prefix_filenames_var
 
-        self.manifest_filter_var.trace_add(
-            "write", lambda *_: self._update_filter_scope_hint()
-        )
-        self.cdn_path_display_var.trace_add(
-            "write", lambda *_: self._update_filter_scope_hint()
-        )
-
-
-        # --------------------------------------------------------------
-        # 4. Preview
-        # --------------------------------------------------------------
-        preview_tab.columnconfigure(0, weight=1)
-        preview_tab.rowconfigure(0, weight=1)
-        preview_box = ttk.LabelFrame(
-            preview_tab, text="Target Preview & Download Estimate", padding=10
-        )
-        preview_box.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
-        preview_box.columnconfigure(0, weight=1)
-        preview_box.rowconfigure(1, weight=1)
-        self.preview_summary_var = tk.StringVar(value="No preview generated.")
-        ttk.Label(
-            preview_box,
-            textvariable=self.preview_summary_var,
-            style="Section.TLabel",
-            anchor="w",
-        ).grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
-        self.preview_tree = ttk.Treeview(
-            preview_box,
-            columns=("kind", "name", "path", "size"),
-            show="headings",
-            selectmode="browse",
-        )
-        for key, label, width, stretch in (
-            ("kind", "Target Type", 175, False),
-            ("name", "File Name", 260, True),
-            ("path", "Resolved Local Path", 620, True),
-            ("size", "Size", 100, False),
-        ):
-            self.preview_tree.heading(key, text=label)
-            self.preview_tree.column(
-                key,
-                width=width,
-                minwidth=80,
-                anchor="e" if key == "size" else "w",
-                stretch=stretch,
-            )
-        preview_y_scroll = ttk.Scrollbar(
-            preview_box, orient="vertical", command=self.preview_tree.yview
-        )
-        preview_x_scroll = ttk.Scrollbar(
-            preview_box, orient="horizontal", command=self.preview_tree.xview
-        )
-        self.preview_tree.configure(
-            yscrollcommand=preview_y_scroll.set,
-            xscrollcommand=preview_x_scroll.set,
-        )
-        self.preview_tree.grid(row=1, column=0, sticky="nsew")
-        preview_y_scroll.grid(row=1, column=1, sticky="ns")
-        preview_x_scroll.grid(row=2, column=0, sticky="ew")
-        self._preview_tooltip = HoverTooltip(
-            self.preview_tree,
-            lambda _event: (
-                "This table lists every target returned by the current preview. "
-                "No sample-only or first-N truncation is applied."
-            ),
-            delay_ms=90,
-        )
-
-        # Persistent action bar: these controls never move into a subtab.
-        action_bar = ttk.Frame(tab, style="Card.TFrame", padding=(10, 8))
-        action_bar.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-        action_bar.columnconfigure(0, weight=1)
-        action_summary = ttk.Frame(action_bar, style="Card.TFrame")
-        action_summary.grid(row=0, column=0, sticky="ew", padx=(0, 12))
-        action_summary.columnconfigure(0, weight=1)
-        self.action_target_summary_var = tk.StringVar(value="Targets: preparing filter summary...")
-        self.action_preview_summary_var = tk.StringVar(
-            value="Preview: not generated for the current filters."
-        )
-        self.action_target_summary_label = ttk.Label(
-            action_summary,
-            textvariable=self.action_target_summary_var,
-            style="Section.TLabel",
-        )
-        self.action_target_summary_label.grid(row=0, column=0, sticky="w")
-        self.action_preview_summary_label = ttk.Label(
-            action_summary,
-            textvariable=self.action_preview_summary_var,
-            style="Muted.TLabel",
-        )
-        self.action_preview_summary_label.grid(row=1, column=0, sticky="w", pady=(3, 0))
-        action_buttons = ttk.Frame(action_bar, style="Card.TFrame")
-
-        def _wrap_footer(_event: Any) -> None:
-            width = max(200, action_bar.winfo_width() - action_buttons.winfo_reqwidth() - 36)
-            for label in (self.action_target_summary_label, self.action_preview_summary_label):
-                if int(label.cget("wraplength") or 0) != width:
-                    label.configure(wraplength=width)
-
-        action_bar.bind("<Configure>", _wrap_footer)
-        action_buttons.bind("<Configure>", _wrap_footer)
-        action_buttons.grid(row=0, column=1, sticky="e")
-        self.btn_preview = ttk.Button(
-            action_buttons,
-            text="Preview Targets",
-            command=self._start_preview,
-        )
-        self.btn_preview.grid(row=0, column=0, padx=(0, 8))
-        self.btn_download = ttk.Button(
-            action_buttons,
-            text="Start Download",
-            style="Primary.TButton",
-            command=self._start_download,
-        )
-        self.btn_download.grid(row=0, column=1)
-
-        def _download_button_tooltip(_event: Any = None) -> str:
-            if self._queue_active():
-                return f"{self._queue_summary().source_badge}. Confirm and download the exact queued targets."
-            active = getattr(self, "_active_capability", None)
-            if active is not None and active.panel_mode == "cdb":
-                return (
-                    "Stage A raw download: fetch or update the official locked Master Data "
-                    "0003.cdb / 0004.cdb and detached .sig files under your Output Folder. "
-                    "When Decode 0003.cdb -> SQLite or Export Non-Story Text is checked, "
-                    "those read-only C1/C2/C3 steps run automatically after Stage A completes."
-                )
-            return (
-                "Download the exact targets selected by the Manifest, AssetBundle, File, and Exclude "
-                "filters currently shown. This is the manual-filter action; it does not resolve or "
-                "apply a selected Quick Target Preset. Preview first when you are unsure what the "
-                "current filters match."
-            )
-
-        self._bind_tooltip_provider(self.btn_download, _download_button_tooltip)
-
-        def _preview_tooltip(_event: Any) -> str:
-            if self._queue_active():
-                return f"{self._queue_summary().source_badge}. Inspect queued paths and sizes without downloading."
-            if self._active_capability_profile().panel_mode == "cdb":
-                return "Preview the locked Stage A CDB and signature targets."
-            return "Resolve the applied filters and review exact paths and sizes before downloading."
-
-        self._bind_tooltip_provider(self.btn_preview, _preview_tooltip)
+        self.action_target_summary_var = ui.action_target_summary_var
+        self.action_preview_summary_var = ui.action_preview_summary_var
+        self.action_target_summary_label = ui.action_target_summary_label
+        self.action_preview_summary_label = ui.action_preview_summary_label
+        self.btn_preview = ui.btn_preview
+        self.btn_download = ui.btn_download
 
         # Select the first preset so the initial capability panel matches Delta Update.
         self.preset_tree.selection_set("0")
@@ -5039,12 +4749,14 @@ class KyoukaAssetExplorerApp:
     def _invalidate_download_preview(self) -> None:
         self._clear_raw_consent()
         self._last_preview = self._last_preview_key = self._last_queue_preview_sig = None
-        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+        ui = self.__dict__.get("_preview_tab_ui")
+        if ui is not None:
+            ui.clear("Preview the current targets to see their paths and sizes.")
+            return
+        self._preview_render_generation += 1
         tree = getattr(self, "preview_tree", None)
         if tree is not None:
-            rows = tree.get_children()
-            if rows:
-                tree.delete(*rows)
+            clear_preview_tree(tree)
         if hasattr(self, "preview_summary_var"):
             self.preview_summary_var.set("Preview the current targets to see their paths and sizes.")
 
@@ -5078,56 +4790,9 @@ class KyoukaAssetExplorerApp:
         self._render_download_workspace()
 
     def _schedule_download_panel_refresh(self) -> None:
-        canvas = getattr(self, "download_filter_canvas", None)
-        if canvas is None:
-            return
-        prev_after_id = getattr(self, "_right_panel_refresh_after_id", None)
-        if prev_after_id is not None:
-            try:
-                canvas.after_cancel(prev_after_id)
-            except (tk.TclError, AttributeError):
-                pass
-            self._right_panel_refresh_after_id = None
-
-        if not getattr(canvas, "_kyouka_refresh_destroy_bound", False) and hasattr(canvas, "bind"):
-            def _cancel_on_destroy(event: Any = None) -> None:
-                if event is not None and getattr(event, "widget", None) not in (None, canvas):
-                    return
-                pending = getattr(self, "_right_panel_refresh_after_id", None)
-                if pending is not None:
-                    try:
-                        canvas.after_cancel(pending)
-                    except (tk.TclError, AttributeError):
-                        pass
-                    self._right_panel_refresh_after_id = None
-
-            try:
-                canvas.bind("<Destroy>", _cancel_on_destroy, add="+")
-                setattr(canvas, "_kyouka_refresh_destroy_bound", True)
-            except (tk.TclError, AttributeError):
-                pass
-
-        def _refresh() -> None:
-            self._right_panel_refresh_after_id = None
-            try:
-                if not canvas.winfo_exists():
-                    return
-                sync_fn = getattr(self, "_sync_right_filter_scroll_fn", None)
-                if callable(sync_fn):
-                    sync_fn()
-                scroll_ctrl = getattr(self, "_right_scroll_controller", None)
-                if scroll_ctrl is not None and hasattr(scroll_ctrl, "tag_subtree"):
-                    scroll_ctrl.tag_subtree()
-                self._install_control_tooltips(canvas)
-            except tk.TclError:
-                return
-
-        try:
-            if hasattr(canvas, "winfo_exists") and not canvas.winfo_exists():
-                return
-            self._right_panel_refresh_after_id = canvas.after_idle(_refresh)
-        except (tk.TclError, AttributeError):
-            self._right_panel_refresh_after_id = None
+        ui = self.__dict__.get("_download_tab_ui")
+        if ui is not None:
+            ui.schedule_refresh(on_after_refresh=self._install_control_tooltips)
 
     @staticmethod
     def _is_widget_effectively_visible(widget: Any, stop_at: Any) -> bool:
@@ -6124,240 +5789,10 @@ class KyoukaAssetExplorerApp:
         if not targets:
             return
 
-        win = tk.Toplevel(self.root)
-        win.after_idle(lambda window=win: self._install_control_tooltips(window))
-        win.title("Delta Update — Review Targets")
-        win.geometry("1240x700")
-        win.minsize(900, 520)
-        win.configure(bg=COLORS["bg"])
-        win.transient(self.root)
-        win.columnconfigure(0, weight=1)
-        win.rowconfigure(3, weight=1)
-
-        header = ttk.Frame(win, style="Card.TFrame", padding=10)
-        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
-        header.columnconfigure(0, weight=1)
-        ttk.Label(
-            header,
-            text=f"Review {len(targets):,} Delta target(s) · TruthVersion {plan.current_truth_version}",
-            style="Title.TLabel",
-        ).grid(row=0, column=0, sticky="w")
-        selection_var = tk.StringVar()
-        ttk.Label(header, textvariable=selection_var, style="Section.TLabel").grid(
-            row=1, column=0, sticky="w", pady=(4, 0)
-        )
-
-        note_frame = ttk.Frame(win, style="Card.TFrame", padding=(10, 6))
-        note_frame.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 6))
-        ttk.Label(
-            note_frame,
-            text=notes,
-            style="Muted.TLabel",
-            justify="left",
-            wraplength=1160,
-        ).pack(fill="x", anchor="w")
-
-        filter_frame = ttk.Frame(win, style="Card.TFrame", padding=(8, 6))
-        filter_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
-        filter_frame.columnconfigure(1, weight=1)
-        ttk.Label(filter_frame, text="Search targets:", style="Card.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 8)
-        )
-        search_var = tk.StringVar()
-        search_entry = ttk.Entry(filter_frame, textvariable=search_var)
-        search_entry.grid(row=0, column=1, sticky="ew")
-        page_info_var = tk.StringVar(value="")
-        ttk.Label(
-            filter_frame, textvariable=page_info_var, style="Muted.TLabel"
-        ).grid(row=0, column=2, sticky="e", padx=(10, 8))
-        previous_page_button = ttk.Button(
-            filter_frame, text="Previous", state="disabled"
-        )
-        previous_page_button.grid(row=0, column=3, padx=(0, 4))
-        next_page_button = ttk.Button(
-            filter_frame, text="Next", state="disabled"
-        )
-        next_page_button.grid(row=0, column=4)
-
-        table_frame = ttk.Frame(win, style="Card.TFrame", padding=8)
-        table_frame.grid(row=3, column=0, sticky="nsew", padx=10, pady=4)
-        table_frame.columnconfigure(0, weight=1)
-        table_frame.rowconfigure(0, weight=1)
-        columns = ("include", "kind", "name", "cdn_path", "change", "size", "evidence")
-        tree = ttk.Treeview(
-            table_frame, columns=columns, show="headings", selectmode="browse"
-        )
-        headers = (
-            ("include", "Download", 78, False),
-            ("kind", "Type", 105, False),
-            ("name", "File Name", 255, True),
-            ("cdn_path", "Original CDN Path", 300, True),
-            ("change", "Change", 105, False),
-            ("size", "Size", 95, False),
-            ("evidence", "Candidate Evidence", 260, True),
-        )
-        for key, label, width, stretch in headers:
-            tree.heading(key, text=label)
-            tree.column(
-                key,
-                width=width,
-                minwidth=65,
-                stretch=stretch,
-                anchor="e" if key == "size" else "w",
-            )
-        y_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
-        x_scroll = ttk.Scrollbar(table_frame, orient="horizontal", command=tree.xview)
-        tree.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
-        tree.grid(row=0, column=0, sticky="nsew")
-        y_scroll.grid(row=0, column=1, sticky="ns")
-        x_scroll.grid(row=1, column=0, sticky="ew")
-
-        selected_indexes = set(range(len(targets)))
-        selected_total_bytes = sum(target.size for target in targets)
-        page_state = {"page": 0}
-
-        def update_selection_summary() -> None:
-            count = len(selected_indexes)
-            selection_var.set(
-                f"Selected {count:,} / {len(targets):,} · Estimated download {_format_bytes(selected_total_bytes)}"
-            )
-            download_button.configure(
-                text=f"Download Selected ({count:,})",
-                state="normal" if count else "disabled",
-            )
-
-        def render_page() -> None:
-            indices, current_page, page_count, match_count = _delta_review_page_indices(
-                targets,
-                search_var.get(),
-                page_state["page"],
-                DELTA_REVIEW_PAGE_SIZE,
-            )
-            page_state["page"] = current_page
-            existing_rows = tree.get_children()
-            if existing_rows:
-                tree.delete(*existing_rows)
-            for index in indices:
-                target = targets[index]
-                evidence = " · ".join(
-                    str(value)
-                    for value in (*target.tags, *target.evidence)
-                    if str(value).strip()
-                ) or "—"
-                tree.insert(
-                    "",
-                    "end",
-                    iid=str(index),
-                    values=(
-                        "✓" if index in selected_indexes else "—",
-                        target.kind,
-                        target.asset_name,
-                        target.cdn_path,
-                        target.reason or "pending",
-                        _format_bytes(target.size),
-                        evidence,
-                    ),
-                )
-            if match_count:
-                first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
-                last = first + len(indices) - 1
-                page_info_var.set(
-                    f"Showing {first:,}–{last:,} of {match_count:,} match(es) · "
-                    f"Page {current_page + 1}/{page_count}"
-                )
-            else:
-                page_info_var.set("No matching targets")
-            previous_page_button.configure(
-                state="normal" if current_page > 0 else "disabled"
-            )
-            next_page_button.configure(
-                state="normal" if current_page + 1 < page_count else "disabled"
-            )
-            update_selection_summary()
-
-        def change_page(offset: int) -> None:
-            page_state["page"] += offset
-            render_page()
-
-        def on_search_changed(*_: Any) -> None:
-            page_state["page"] = 0
-            render_page()
-
-        def set_all(selected: bool) -> None:
-            nonlocal selected_total_bytes
-            # These commands apply to the complete Delta result, not only the visible page.
-            selected_indexes.clear()
-            if selected:
-                selected_indexes.update(range(len(targets)))
-                selected_total_bytes = sum(target.size for target in targets)
-            else:
-                selected_total_bytes = 0
-            render_page()
-
-        def toggle_row(event: Any) -> str | None:
-            row = tree.identify_row(event.y)
-            if not row or tree.identify_column(event.x) != "#1":
-                return None
-            index = int(row)
-            nonlocal selected_total_bytes
-            if index in selected_indexes:
-                selected_indexes.remove(index)
-                selected_total_bytes -= targets[index].size
-            else:
-                selected_indexes.add(index)
-                selected_total_bytes += targets[index].size
-            current = list(tree.item(row, "values"))
-            current[0] = "✓" if index in selected_indexes else "—"
-            tree.item(row, values=current)
-            update_selection_summary()
-            return "break"
-
-        previous_page_button.configure(command=lambda: change_page(-1))
-        next_page_button.configure(command=lambda: change_page(1))
-        search_var.trace_add("write", on_search_changed)
-        tree.bind("<Button-1>", toggle_row)
-
-        footer = ttk.Frame(win, style="Card.TFrame", padding=10)
-        footer.grid(row=4, column=0, sticky="ew", padx=10, pady=(6, 10))
-        footer.columnconfigure(0, weight=1)
-        tools = ttk.Frame(footer, style="Card.TFrame")
-        tools.grid(row=0, column=0, sticky="w")
-        ttk.Button(
-            tools,
-            text="Select All Targets",
-            command=lambda: set_all(True),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            tools,
-            text="Select No Targets",
-            command=lambda: set_all(False),
-        ).pack(side="left")
-        actions = ttk.Frame(footer, style="Card.TFrame")
-        actions.grid(row=0, column=1, sticky="e")
-        ttk.Button(actions, text="Cancel", command=win.destroy).pack(
-            side="left", padx=(0, 6)
-        )
-        download_button = ttk.Button(
-            actions,
-            text="Download Selected",
-            style="Primary.TButton",
-            command=lambda: confirm_selected(),
-        )
-        download_button.pack(side="left")
-
         @self._guard_version()
-        def confirm_selected() -> None:
-            selected_targets = [
-                target for index, target in enumerate(targets)
-                if index in selected_indexes
-            ]
-            if not selected_targets:
-                messagebox.showinfo(
-                    "No Delta Targets Selected",
-                    "Select at least one target. Unselected targets remain pending.",
-                    parent=win,
-                )
-                return
+        def _confirm_selected(
+            dialog: DeltaReviewDialog, selected_targets: list[ManifestTarget]
+        ) -> None:
             estimated_bytes = sum(target.size for target in selected_targets)
             summary = (
                 f"Selected targets: {len(selected_targets):,}\n"
@@ -6366,10 +5801,10 @@ class KyoukaAssetExplorerApp:
                 "Only the selected CDN targets will be downloaded. Unselected targets remain pending."
             )
             if not messagebox.askyesno(
-                "Confirm Delta Download", summary, parent=win
+                "Confirm Delta Download", summary, parent=dialog.win
             ):
                 return
-            win.destroy()
+            dialog.close()
             self._append_log(
                 "info",
                 f"[DELTA] User approved {len(selected_targets):,} of {len(targets):,} reviewed targets.",
@@ -6381,16 +5816,19 @@ class KyoukaAssetExplorerApp:
                 callbacks=None,
             )
 
-        render_page()
-        search_entry.focus_set()
-        win.bind("<Escape>", lambda _event: win.destroy())
-        win.update_idletasks()
-        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2)
-        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 2)
-        win.geometry(f"+{x}+{y}")
-        win.grab_set()
-        win.focus_set()
-        self._track_delta_review(win)
+        DeltaReviewDialog(
+            self.root,
+            targets=targets,
+            truth_version=plan.current_truth_version,
+            notes=notes,
+            format_bytes=_format_bytes,
+            on_confirm_selected=_confirm_selected,
+            on_install_tooltips=self._install_control_tooltips,
+            on_track_window=self._track_delta_review,
+            colors=COLORS,
+            page_size=DELTA_REVIEW_PAGE_SIZE,
+            grab=True,
+        )
 
     def _track_delta_review(self, win: tk.Toplevel) -> None:
         def _release(event: Any) -> None:
@@ -6801,16 +6239,19 @@ class KyoukaAssetExplorerApp:
             f"{preview_text}  |  Content: {profile_label}"
         )
         if preview_is_stale and hasattr(self, "preview_tree"):
-            self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
-            existing_rows = self.preview_tree.get_children()
-            if existing_rows:
-                self.preview_tree.delete(*existing_rows)
-            if hasattr(self, "preview_summary_var"):
-                self.preview_summary_var.set(
-                    "Preview is outdated for the current filters. Run Preview Targets again."
-                    if last_preview is not None
-                    else "No preview generated for the current filters."
-                )
+            ui = self.__dict__.get("_preview_tab_ui")
+            stale_summary = (
+                "Preview is outdated for the current filters. Run Preview Targets again."
+                if last_preview is not None
+                else "No preview generated for the current filters."
+            )
+            if ui is not None:
+                ui.clear(stale_summary)
+            else:
+                self._preview_render_generation += 1
+                clear_preview_tree(self.preview_tree)
+                if hasattr(self, "preview_summary_var"):
+                    self.preview_summary_var.set(stale_summary)
 
     def _validate_filters_live(self) -> bool:
         mf, bf, ff, literal, _cdn_path = self._effective_filters()
@@ -7558,33 +6999,19 @@ class KyoukaAssetExplorerApp:
         batch_size: int = 500,
     ) -> None:
         """Populate the full preview in UI-sized batches so large results stay responsive."""
-        tree = self.preview_tree
-        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
+        ui = self.__dict__.get("_preview_tab_ui")
+        if ui is not None:
+            ui.populate_rows(rows, batch_size=batch_size)
+            return
+        self._preview_render_generation += 1
         generation = self._preview_render_generation
-        existing_rows = tree.get_children()
-        if existing_rows:
-            tree.delete(*existing_rows)
-
-        def _insert_batch(offset: int = 0) -> None:
-            try:
-                if generation != self._preview_render_generation or not tree.winfo_exists():
-                    return
-                end = min(len(rows), offset + max(1, batch_size))
-                for index in range(offset, end):
-                    tree.insert(
-                        "",
-                        "end",
-                        iid=f"preview-{index}",
-                        values=rows[index],
-                    )
-                if end < len(rows):
-                    self.root.after(1, _insert_batch, end)
-                elif rows:
-                    tree.yview_moveto(0)
-            except tk.TclError:
-                return
-
-        _insert_batch()
+        populate_preview_rows(
+            self.preview_tree,
+            rows,
+            batch_size=batch_size,
+            is_current=lambda: generation == self._preview_render_generation,
+            schedule=self.root.after,
+        )
 
     def _start_preview(self, *, confirm_download: bool = False) -> None:
         if getattr(self, "_busy", False):
@@ -7626,14 +7053,17 @@ class KyoukaAssetExplorerApp:
         preview_settings = self._settings_for_current_target()
 
         self.notebook.select(self.preview_tab)
-        self._preview_render_generation = getattr(self, "_preview_render_generation", 0) + 1
         self._last_preview = None
         self._last_preview_key = None
         self._update_download_action_summary()
-        existing_rows = self.preview_tree.get_children()
-        if existing_rows:
-            self.preview_tree.delete(*existing_rows)
-        self.preview_summary_var.set("Resolving every matching target for the current filters...")
+        ui = self.__dict__.get("_preview_tab_ui")
+        loading_summary = "Resolving every matching target for the current filters..."
+        if ui is not None:
+            ui.clear(loading_summary)
+        else:
+            self._preview_render_generation += 1
+            clear_preview_tree(self.preview_tree)
+            self.preview_summary_var.set(loading_summary)
 
         handoff_version = (
             getattr(self, "_handoff_version", None)

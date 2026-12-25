@@ -104,6 +104,15 @@ Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/local_converter_tab.
 
 ---
 
+## M-09.8 Download, Preview, and Delta Review UI
+
+Modules: `src/ui/download_tab.py`, `src/ui/preview_tab.py`, and `src/ui/delta_review_dialog.py`; application orchestration remains in `src/gui.py`.
+
+- **Download tab (`DownloadTab`):** owns the preset tree, scrollable right-panel host, responsive action footer, filter-scope traces, and view cleanup. `src/gui.py` supplies preset data and callbacks and retains download state, validation, and dispatch.
+- **Preview tab (`PreviewTab`):** owns the preview summary and tree, generation-guarded batched row insertion, and pending-callback cancellation on clear or disposal. `src/gui.py` retains preview planning and summary orchestration.
+- **Delta review (`DeltaReviewDialog`):** owns paginated target search, row selection, byte totals, and selection controls across the complete target set. Escape and Cancel close without dispatch; explicit confirmation passes selected targets to the injected application callback.
+- **Application boundary:** `src/gui.py` retains provenance, job orchestration, and guarded callbacks. The extracted modules own their widgets and view behavior.
+
 ## M-09.7 Settings, Metadata, and Metadata Result Dialogs
 
 Modules: `src/ui/settings_tab.py`, `src/ui/metadata_tab.py`, and `src/ui/metadata_dialogs.py`; application orchestration remains in `src/gui.py`.
