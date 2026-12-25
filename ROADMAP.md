@@ -24,10 +24,9 @@ Slice 0 adds 46 skill-column anchors to the derived Master DB adapter. Sparse fi
 
 ### 1. M-09 — Incremental Monolith Decomposition & Hygiene Refactor
 
-**Status:** CDB Splits 1–3 and GUI M-09.1–M-09.6 are complete. Remaining consolidated batches M-09.7–M-09.9B must finish before M-08.
+**Status:** Complete at v1.0.142. CDB splits, GUI extraction and dataminer decomposition are complete. M-08 is unlocked.
 
-- Continue bounded, behavior-preserving extraction from `src/gui.py`, `src/cdb_anchor_map.py`, and `src/dataminer.py` within the approved module boundaries and G-09 zero-`src.gui`-import rule.
-- Keep each remaining batch small and covered by focused regression tests. Do not perform a big-bang rewrite or add major GUI tabs before M-09 closes.
+- Completed bounded, behavior-preserving extraction from `src/gui.py`, `src/cdb_anchor_map.py`, and `src/dataminer.py` within the approved module boundaries and G-09 zero-`src.gui`-import rule.
 
 **Exit:** M-09.7–M-09.9B establish clear GUI, anchor, and dataminer module boundaries without changing established behavior or introducing forbidden import cycles.
 

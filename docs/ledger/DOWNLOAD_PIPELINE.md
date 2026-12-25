@@ -132,6 +132,10 @@ The standard GUI Filter path can pass `delete_raw_after_convert=True` to `datami
 
 `src/failed_task_store.py` owns failed-record identity, validation, atomic queue merging and cross-process locking. `src/local_convert_planner.py` discovers supported local assets and prepares conversion jobs and telemetry using the selected filter, literal mode, content profile and per-type settings. `src/retry_planner.py` groups retries by scope, validates CDN targets and prepares download, conversion and telemetry plans. Dataminer retains worker dispatch and outcome handling.
 
+### Dataminer workers and stage pools
+
+`src/dataminer_workers.py` owns the top-level inspection and conversion workers, process and thread cancellation plumbing, and worker-count policies. `_iter_worker_results` bounds in-flight work and propagates cancellation and worker errors. `_StreamingStagePool` owns lazy pool creation, cancellation signaling and shutdown. Its thread fallback serializes UnityPy access for inspection and asset-bundle conversion while allowing other conversions to proceed independently. Dataminer retains dispatch and outcome handling.
+
 ### Persistent failed-task queue
 
 `failed_tasks.json` is a retry queue, not a report for only the most recent run.

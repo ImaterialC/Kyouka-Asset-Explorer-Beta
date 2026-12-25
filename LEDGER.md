@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.141
+**Ledger revision:** 1.0.142
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -24,6 +24,8 @@ The ledger records **current implementation contracts**: architecture, module bo
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
 
 ## Current revision
+
+**1.0.142 - M-09.9B.** Dataminer delegates workers, cancellation plumbing and stage pools to a focused module. See [Download pipeline](docs/ledger/DOWNLOAD_PIPELINE.md#dataminer-workers-and-stage-pools).
 
 **1.0.141 — M-09.9A.** Dataminer delegates failed-task persistence, local conversion preparation and retry planning to focused modules. See [Download pipeline](docs/ledger/DOWNLOAD_PIPELINE.md#dataminer-preparation-modules).
 
