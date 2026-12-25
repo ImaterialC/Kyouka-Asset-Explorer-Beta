@@ -16,8 +16,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPSConnection
 from pathlib import Path, PurePosixPath
-from typing import Callable, Iterator, Mapping
-from urllib.parse import quote, unquote, urlsplit
+from typing import Any, Callable, Iterator, Mapping
+from urllib.parse import unquote, urlsplit
 from urllib.request import (
     HTTPRedirectHandler,
     HTTPSHandler,
@@ -40,6 +40,7 @@ from .config import (
     get_master_db_path,
 )
 from .metadata_catalog import validate_metadata_connection
+from .path_safety import build_sqlite_file_uri
 
 
 ROBONINON_DATABASE_URL = "https://roboninon.win/db/download"
@@ -566,8 +567,7 @@ class DatabaseUpdater:
                     return DatabaseValidation(False, "File is not a SQLite 3 database.")
 
             # URI mode prevents this validation pass from modifying the database.
-            uri_path = quote(db_path.resolve().as_posix(), safe="/:")
-            conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(build_sqlite_file_uri(db_path, mode="ro"), uri=True)
             try:
                 result = conn.execute("PRAGMA quick_check").fetchone()
                 if not result or str(result[0]).casefold() != "ok":

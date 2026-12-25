@@ -40,6 +40,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+try:
+    from .path_safety import build_sqlite_file_uri
+except ImportError:  # pragma: no cover - direct script execution fallback
+    from path_safety import build_sqlite_file_uri
+
 TC = 0x5851F42D4C957F2D
 MASK64 = (1 << 64) - 1
 MASK32 = (1 << 32) - 1
@@ -576,8 +581,7 @@ def _ensure_distinct_paths(paths: Mapping[str, Path | None]) -> None:
 
 
 def _sqlite_uri(path: Path) -> str:
-    # pathlib.as_uri percent-encodes spaces, #, ?, and non-ASCII path characters.
-    return path.resolve().as_uri() + "?mode=ro&immutable=1"
+    return build_sqlite_file_uri(path, mode="ro", immutable=True)
 
 
 def validate_obfuscated_sqlite(path: Path, limits: ReadLimits) -> dict[str, Any]:
