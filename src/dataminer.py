@@ -2,18 +2,16 @@ from __future__ import annotations
 
 import gc
 import inspect
-import json
 import multiprocessing
-import os
 import threading
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import version_finder
 from .raw_cleanup import RawCleanup, capture_outputs
@@ -42,12 +40,27 @@ from .cysp2skel import Cysp2Skel
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
 from .download_handoff import is_cdb_or_sig_path, queue_item_identity, validate_queue_match
+from .failed_task_store import (
+    FAILED_TASKS_LOCK as _FAILED_TASKS_LOCK,
+    clear_failed_records as _clear_failed_records_at_path,
+    failed_record_for_target as _failed_record_for_target,
+    failed_record_identity as _failed_record_identity,  # noqa: F401
+    failed_tasks_process_lock as _failed_tasks_process_lock,
+    load_failed_records as _load_failed_records_at_path,
+    save_failed_records as _save_failed_records_at_path,
+)
 from .files import CdbFile, MovieFile, SoundFile
 from .files.file_container import (
     compile_filter,
     filter_files_by_cdn_path,
     exclude_files_by_terms,
     parse_exclude_terms,
+)
+from .local_convert_planner import (
+    build_local_conversion_record,
+    conversion_enabled_for_kind as _conversion_enabled_for_kind,
+    discover_local_conversion_files as _discover_local_conversion_files,  # noqa: F401
+    prepare_local_conversion_plan,
 )
 from .manifests import AssetManifest, Manifest, MovieManifest, SoundManifest
 from .mdb import MDB
@@ -68,6 +81,14 @@ from .progress_telemetry import (
     canonical_telemetry_target_id,
     compute_proc_eligible,
     item_canonical_telemetry_id,
+)
+from .retry_planner import (
+    build_cdn_conversion_retry_jobs,
+    build_cdn_download_retry_batch,
+    build_retry_target as _build_retry_target,  # noqa: F401
+    build_retry_telemetry_plan,
+    plan_cdn_conversion_retry_group,
+    plan_retry_groups,
 )
 
 
@@ -224,7 +245,6 @@ def _inventory_needs_reindex(inventory_contains: bool, text_scan_current: bool) 
 
 
 
-_FAILED_TASKS_LOCK = threading.RLock()
 _IN_PROCESS_UNITYPY_LOCK = threading.RLock()
 
 _PROCESS_POOL_CANCEL_EVENT: Any | None = None
@@ -243,100 +263,6 @@ def _get_process_pool_cancel_event() -> Any | None:
     if local_event is not None:
         return local_event
     return _PROCESS_POOL_CANCEL_EVENT
-
-
-
-
-@contextmanager
-def _failed_tasks_process_lock(path: Path) -> Iterator[None]:
-    """Serialize failed-task queue mutations across independent app processes."""
-    lock_path = path.with_name(f".{path.name}.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as lock_file:
-        if os.name == "nt":
-            # msvcrt.locking locks a byte range at the current file position.
-            import msvcrt
-
-            # Lock byte zero directly. Windows byte-range locks may extend
-            # beyond EOF, so no sentinel write is required. Avoiding a shared
-            # first-write removes a race when several processes create/open the
-            # sidecar for the first time at the same time.
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            # flock releases automatically when the process/file descriptor exits.
-            import fcntl
-
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-
-
-def _failed_record_identity(
-    record: dict[str, Any],
-) -> tuple[str, str, str, str, str, str, str, str, str, bool, str]:
-    """Stable identity includes source, stage, scope, and AssetBundle provenance."""
-    target = str(record.get("local_path") or record.get("raw_path") or "")
-    return (
-        str(record.get("source", "cdn") or "cdn").casefold(),
-        str(record.get("kind", "") or "").casefold(),
-        target.replace("\\", "/").casefold(),
-        str(record.get("hash", "") or "").casefold(),
-        str(record.get("content_md5", "") or "").casefold(),
-        str(record.get("manifest_name", "") or "").casefold(),
-        str(record.get("truth_version", "") or ""),
-        str(record.get("failure_stage", "download") or "download").casefold(),
-        str(record.get("file_filter", "") or ""),
-        bool(record.get("literal", False)),
-        str(record.get("asset_content_profile", BundleContentProfile.ALL.value)),
-    )
-
-
-def _conversion_enabled_for_kind(kind: str, settings: RuntimeSettings) -> bool:
-    if kind == "asset_bundle":
-        return settings.should_extract_unity
-    if kind == "sound":
-        return settings.should_convert_audio
-    if kind == "movie":
-        return settings.should_convert_video
-    return False
-
-
-def _failed_record_for_target(
-    kind: str,
-    item: AssetBundle | CdbFile | SoundFile | MovieFile,
-    *,
-    failure_stage: str,
-    error: str,
-    file_filter: str,
-    literal: bool,
-    content_profile: str,
-    source: str = "cdn",
-) -> dict[str, Any]:
-    raw_path = str(getattr(item, "raw_path", "") or item._path.as_posix())
-    return {
-        "source": source,
-        "failure_stage": failure_stage,
-        "kind": kind,
-        "raw_path": raw_path,
-        "hash": item.hash,
-        "content_md5": str(getattr(item, "content_md5", "") or ""),
-        "manifest_name": str(getattr(item, "manifest_name", "") or ""),
-        "truth_version": getattr(item, "truth_version", None),
-        "size": item.size,
-        "name": item.name,
-        "file_filter": file_filter,
-        "literal": literal,
-        "asset_content_profile": content_profile,
-        "error": error,
-    }
 
 
 
@@ -803,93 +729,6 @@ def _is_external_process_cancelled(
     return bool(worker_errors) and all(
         "ExternalProcessCancelledError" in err for err in worker_errors
     )
-
-
-def _discover_local_conversion_files(paths: Sequence[Path | str]) -> list[Path]:
-    """Discover unique supported local raw assets in deterministic order."""
-    discovered: list[Path] = []
-    seen: set[str] = set()
-    supported_ext = {".unity3d", ".awb", ".usm"}
-    for raw in paths:
-        path = Path(raw)
-        candidates = (
-            [path]
-            if path.is_file()
-            else (sorted(path.rglob("*")) if path.is_dir() else [])
-        )
-        for child in candidates:
-            if not child.is_file() or child.suffix.lower() not in supported_ext:
-                continue
-            identity = str(child.resolve()).casefold()
-            if identity not in seen:
-                seen.add(identity)
-                discovered.append(child)
-    return discovered
-
-
-def _build_retry_target(
-    record: Mapping[str, Any],
-    *,
-    base_dir: Path,
-    fallback_version: int,
-    allow_local_path_fallback: bool = False,
-) -> tuple[str, AssetBundle | CdbFile | SoundFile | MovieFile]:
-    """Build and validate one retry target identically across planning and execution."""
-    kind = str(record.get("kind", "") or "")
-    raw_path = str(
-        (record.get("raw_path") or record.get("local_path") or "")
-        if allow_local_path_fallback
-        else (record.get("raw_path", "") or "")
-    )
-    if not raw_path:
-        raise ValueError("Record has no raw path.")
-    hash_ = str(record.get("hash", "") or "")
-    raw_size = record.get("size", 0)
-    if kind == "cdb" and isinstance(raw_size, bool):
-        raise ValueError("CDB manifest entries must declare a positive exact size.")
-    try:
-        size = max(0, int(raw_size or 0))
-    except (TypeError, ValueError, OverflowError) as exc:
-        if kind == "cdb":
-            raise ValueError(
-                "CDB manifest entries must declare a positive exact size."
-            ) from exc
-        size = 0
-
-    if kind == "asset_bundle":
-        item: AssetBundle | CdbFile | SoundFile | MovieFile = AssetBundle(
-            raw_path,
-            hash_,
-            size,
-            base_dir=base_dir,
-            manifest_name=str(record.get("manifest_name", "") or ""),
-            truth_version=record.get("truth_version"),
-            content_md5=str(record.get("content_md5", "") or ""),
-        )
-        _ = item.path
-        return kind, item
-    if kind == "cdb":
-        raw_truth_version = record.get("truth_version")
-        if isinstance(raw_truth_version, bool):
-            raise ValueError("CDB truth_version must be an integer.")
-        return kind, CdbFile(
-            raw_path,
-            hash_,
-            size,
-            base_dir=base_dir,
-            content_md5=str(record.get("content_md5", "") or ""),
-            manifest_name=str(record.get("manifest_name", "") or ""),
-            truth_version=int(raw_truth_version or fallback_version),
-        )
-    if kind == "sound":
-        item = SoundFile(raw_path, hash_, size, base_dir=base_dir)
-        _ = item.path
-        return kind, item
-    if kind == "movie":
-        item = MovieFile(raw_path, hash_, size, base_dir=base_dir)
-        _ = item.path
-        return kind, item
-    raise ValueError(f"Unsupported retry kind '{kind}'.")
 
 
 class Dataminer:
@@ -2323,146 +2162,18 @@ class Dataminer:
             aggregate.excluded_queue_identities.extend(part.excluded_queue_identities)
             aggregate.cancelled = aggregate.cancelled or part.cancelled
 
-        def retry_scope(record: dict[str, Any]) -> tuple[str, bool, str]:
-            return (
-                str(record.get("file_filter", "") or ""),
-                bool(record.get("literal", False)),
-                str(record.get("asset_content_profile", active.asset_content_profile)),
-            )
-
-        def retry_task_key(record: dict[str, Any]) -> tuple[str, str, str, str, bool, str]:
-            raw_path = str(record.get("raw_path") or record.get("local_path") or "")
-            return (
-                str(record.get("kind", "") or "").casefold(),
-                raw_path.replace("\\", "/").casefold(),
-                str(record.get("hash", "") or "").casefold(),
-                str(record.get("file_filter", "") or ""),
-                bool(record.get("literal", False)),
-                str(record.get("asset_content_profile", active.asset_content_profile)),
-            )
-
-        local_groups: dict[tuple[str, bool, str], list[Path]] = {}
-        cdn_download_groups: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
-        cdn_conversion_groups: dict[tuple[str, bool, str], list[dict[str, Any]]] = {}
-        download_task_keys: set[tuple[str, str, str, str, bool, str]] = set()
-
-        for record in records:
-            source = str(record.get("source", "cdn") or "cdn").casefold()
-            stage = str(record.get("failure_stage", "download") or "download").casefold()
-            scope = retry_scope(record)
-
-            if source == "local":
-                if stage != "conversion":
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        f"[RETRY] Unsupported local failure stage '{stage}' remains queued.",
-                    )
-                    continue
-                raw_path = str(record.get("local_path") or record.get("raw_path") or "")
-                if raw_path:
-                    local_groups.setdefault(scope, []).append(Path(raw_path))
-                continue
-
-            if source != "cdn":
-                _emit_log(
-                    callbacks,
-                    "warn",
-                    f"[RETRY] Unknown failure source '{source}' remains queued.",
-                )
-                continue
-
-            if stage == "download":
-                cdn_download_groups.setdefault(scope, []).append(record)
-                download_task_keys.add(retry_task_key(record))
-            elif stage == "conversion":
-                cdn_conversion_groups.setdefault(scope, []).append(record)
-            else:
-                _emit_log(
-                    callbacks,
-                    "warn",
-                    f"[RETRY] Unknown CDN failure stage '{stage}' remains queued.",
-                )
+        groups = plan_retry_groups(records, active_settings=active)
+        for warning in groups.warnings:
+            _emit_log(callbacks, "warn", warning)
 
         base_dir = active.resolve_output_dir()
         if getattr(callbacks, "on_telemetry", None) is not None:
-            plan_dl_targets: list[tuple[str, int]] = []
-            plan_proc_ids: list[str] = []
-            for (_ff, _lit, cp), paths in local_groups.items():
-                grp_settings = replace(
-                    active, enable_convert=True, asset_content_profile=cp
-                )
-                for child in _discover_local_conversion_files(paths):
-                    lkind = (
-                        "asset_bundle"
-                        if child.suffix.lower() == ".unity3d"
-                        else "sound" if child.suffix.lower() == ".awb" else "movie"
-                    )
-                    if _conversion_enabled_for_kind(lkind, grp_settings):
-                        plan_proc_ids.append(
-                            canonical_telemetry_target_id(
-                                lkind, str(child.resolve()), "", "local"
-                            )
-                        )
-            for (_ff, _lit, cp), group in cdn_download_groups.items():
-                grp_stage2 = cp != BundleContentProfile.ALL.value
-                for record in group:
-                    try:
-                        rkind, probe_item = _build_retry_target(
-                            record,
-                            base_dir=base_dir,
-                            fallback_version=self.version,
-                            allow_local_path_fallback=False,
-                        )
-                    except (ValueError, KeyError, TypeError, OverflowError):
-                        continue
-                    rtid = item_canonical_telemetry_id(rkind, probe_item)
-                    rsize = max(0, int(getattr(probe_item, "size", 0) or 0))
-                    plan_dl_targets.append((rtid, rsize))
-                    if rkind != "cdb" and (
-                        (rkind == "asset_bundle" and grp_stage2)
-                        or _conversion_enabled_for_kind(rkind, active)
-                    ):
-                        plan_proc_ids.append(rtid)
-            for (_ff, _lit, cp), group in cdn_conversion_groups.items():
-                conv_cfg = replace(
-                    active, enable_convert=True, asset_content_profile=cp
-                )
-                for record in group:
-                    rkind = str(record.get("kind", "") or "")
-                    if rkind not in {"asset_bundle", "sound", "movie"}:
-                        continue
-                    if not _conversion_enabled_for_kind(rkind, conv_cfg):
-                        continue
-                    paired = retry_task_key(record) in download_task_keys
-                    if paired and active.enable_convert:
-                        continue
-                    try:
-                        _, probe_item = _build_retry_target(
-                            record,
-                            base_dir=base_dir,
-                            fallback_version=self.version,
-                            allow_local_path_fallback=True,
-                        )
-                    except (ValueError, KeyError, TypeError, OverflowError):
-                        continue
-                    rtid = item_canonical_telemetry_id(rkind, probe_item)
-                    rsize = max(0, int(getattr(probe_item, "size", 0) or 0))
-                    if paired:
-                        plan_proc_ids.append(rtid)
-                        continue
-                    try:
-                        act_sz = (
-                            probe_item.path.stat().st_size
-                            if probe_item.path.is_file()
-                            else 0
-                        )
-                        is_curr = act_sz > 0 and (rsize <= 0 or act_sz == rsize)
-                    except OSError:
-                        is_curr = False
-                    if not is_curr:
-                        plan_dl_targets.append((rtid, rsize))
-                    plan_proc_ids.append(rtid)
+            plan_dl_targets, plan_proc_ids = build_retry_telemetry_plan(
+                groups,
+                active_settings=active,
+                base_dir=base_dir,
+                fallback_version=self.version,
+            )
             _emit_telemetry(
                 callbacks,
                 {
@@ -2474,7 +2185,7 @@ class Dataminer:
 
         # Local failures are already raw files on disk. Keep the existing explicit
         # local-conversion behavior, including its per-type conversion toggles.
-        for (file_filter, literal, content_profile), paths in local_groups.items():
+        for (file_filter, literal, content_profile), paths in groups.local_groups.items():
             if cancel_event is not None and cancel_event.is_set():
                 aggregate.cancelled = True
                 return aggregate
@@ -2492,63 +2203,29 @@ class Dataminer:
         # A failed download must go through the normal network stage. If the same
         # target also has a conversion failure, this pipeline owns that target for
         # this retry attempt so it cannot be converted twice or from stale bytes.
-        for (file_filter, literal, content_profile), group in cdn_download_groups.items():
+        for (file_filter, literal, content_profile), group in groups.cdn_download_groups.items():
             if cancel_event is not None and cancel_event.is_set():
                 aggregate.cancelled = True
                 return aggregate
 
             base_dir = active.resolve_output_dir()
-            bundles: list[AssetBundle] = []
-            cdb_files: list[CdbFile] = []
-            sounds: list[SoundFile] = []
-            movies: list[MovieFile] = []
-            for record in group:
-                kind = str(record.get("kind", "") or "")
-                raw_path = str(record.get("raw_path", "") or "")
-                if not raw_path:
-                    _emit_log(callbacks, "warn", "[RETRY] A CDN download record has no raw path.")
-                    continue
-                if kind not in {"asset_bundle", "cdb", "sound", "movie"}:
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        f"[RETRY] Unsupported CDN download kind '{kind}' remains queued.",
-                    )
-                    continue
-                try:
-                    built_kind, built_item = _build_retry_target(
-                        record,
-                        base_dir=base_dir,
-                        fallback_version=self.version,
-                        allow_local_path_fallback=False,
-                    )
-                except (ValueError, KeyError, TypeError, OverflowError) as exc:
-                    label = "CDB" if kind == "cdb" else kind
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        f"[RETRY] Skipping unretryable {label} record "
-                        f"{record.get('name') or raw_path}: {exc}",
-                    )
-                    continue
-                if built_kind == "asset_bundle" and isinstance(built_item, AssetBundle):
-                    bundles.append(built_item)
-                elif built_kind == "cdb" and isinstance(built_item, CdbFile):
-                    cdb_files.append(built_item)
-                elif built_kind == "sound" and isinstance(built_item, SoundFile):
-                    sounds.append(built_item)
-                elif built_kind == "movie" and isinstance(built_item, MovieFile):
-                    movies.append(built_item)
+            batch = build_cdn_download_retry_batch(
+                group,
+                base_dir=base_dir,
+                fallback_version=self.version,
+            )
+            for warning in batch.warnings:
+                _emit_log(callbacks, "warn", warning)
 
-            if not (bundles or cdb_files or sounds or movies):
+            if not batch.has_targets:
                 continue
 
             workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
             part = self._run_pipeline(
-                bundles=bundles,
-                sounds=sounds,
-                movies=movies,
-                cdb_files=cdb_files,
+                bundles=batch.bundles,
+                sounds=batch.sounds,
+                movies=batch.movies,
+                cdb_files=batch.cdb_files,
                 file_filter=file_filter,
                 literal=literal,
                 settings=active,
@@ -2565,7 +2242,7 @@ class Dataminer:
         # to the normal CDN pipeline. Manual retry enables the master conversion
         # switch but still respects each user's per-type conversion toggles.
         base_dir = active.resolve_output_dir()
-        for (file_filter, literal, content_profile), group in cdn_conversion_groups.items():
+        for (file_filter, literal, content_profile), group in groups.cdn_conversion_groups.items():
             if cancel_event is not None and cancel_event.is_set():
                 aggregate.cancelled = True
                 return aggregate
@@ -2575,143 +2252,48 @@ class Dataminer:
                 enable_convert=True,
                 asset_content_profile=content_profile,
             )
-            ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile, dict[str, Any]]] = []
-            missing_targets: list[dict[str, Any]] = []
+            group_plan = plan_cdn_conversion_retry_group(
+                group,
+                active_settings=active,
+                conversion_settings=conversion_settings,
+                base_dir=base_dir,
+                fallback_version=self.version,
+                download_task_keys=groups.download_task_keys,
+            )
+            for level, message in group_plan.logs:
+                _emit_log(callbacks, level, message)
+            for telemetry_event in group_plan.paired_missing_telemetry:
+                _emit_telemetry(callbacks, telemetry_event)
 
-            for record in group:
-                kind = str(record.get("kind", "") or "")
-                task_key = retry_task_key(record)
-                paired_download_retry = task_key in download_task_keys
+            if group_plan.has_missing_targets:
+                _emit_log(
+                    callbacks,
+                    "info",
+                    f"[RETRY] {group_plan.missing_record_count} conversion source file(s) are missing "
+                    "or have the wrong size; recovering them through the CDN before conversion.",
+                )
+                workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
+                part = self._run_pipeline(
+                    bundles=group_plan.missing_bundles,
+                    sounds=group_plan.missing_sounds,
+                    movies=group_plan.missing_movies,
+                    file_filter=file_filter,
+                    literal=literal,
+                    # This fallback exists because the raw file is missing or
+                    # fails the manifest-size check. SKIP revalidates expected size;
+                    # SKIP_ANY would incorrectly accept a non-empty stale file.
+                    settings=replace(
+                        conversion_settings,
+                        download_mode=DownloadMode.SKIP.value,
+                    ),
+                    workers=workers,
+                    content_profile=content_profile,
+                    callbacks=callbacks,
+                    cancel_event=cancel_event,
+                )
+                merge_summary(part)
 
-                if kind not in {"asset_bundle", "sound", "movie"}:
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        f"[RETRY] Unsupported CDN conversion kind '{kind}' remains queued.",
-                    )
-                    continue
-
-                if not _conversion_enabled_for_kind(kind, conversion_settings):
-                    _emit_log(
-                        callbacks,
-                        "info",
-                        f"[RETRY] {record.get('name') or record.get('raw_path')}: "
-                        "conversion remains pending because its per-type conversion option is disabled.",
-                    )
-                    continue
-
-                # When the master conversion switch and this target's type are both
-                # enabled, the paired download retry already runs conversion stage 2.
-                if paired_download_retry and active.enable_convert:
-                    continue
-
-                raw_path = str(record.get("raw_path") or record.get("local_path") or "")
-                if not raw_path:
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        "[RETRY] A CDN conversion record has no raw path; it remains queued.",
-                    )
-                    continue
-
-                try:
-                    _, built = _build_retry_target(
-                        record,
-                        base_dir=base_dir,
-                        fallback_version=self.version,
-                        allow_local_path_fallback=True,
-                    )
-                except (ValueError, KeyError, TypeError, OverflowError) as exc:
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        f"[RETRY] Skipping unretryable CDN conversion record "
-                        f"{record.get('name') or raw_path}: {exc}",
-                    )
-                    continue
-                if not isinstance(built, (AssetBundle, SoundFile, MovieFile)):
-                    continue
-                item: AssetBundle | SoundFile | MovieFile = built
-                size = max(0, int(getattr(item, "size", 0) or 0))
-
-                try:
-                    actual_size = item.path.stat().st_size if item.path.is_file() else 0
-                    raw_is_current = actual_size > 0 and (size <= 0 or actual_size == size)
-                except OSError:
-                    raw_is_current = False
-
-                if raw_is_current:
-                    ready_targets.append((kind, item, record))
-                elif paired_download_retry:
-                    # The matching download stage has already attempted recovery.
-                    # Do not start a second download or consume an unverified old file.
-                    _emit_log(
-                        callbacks,
-                        "warn",
-                        f"[RETRY] {item.name}: raw file is still missing or does not match "
-                        "the manifest size after the download retry; conversion remains queued.",
-                    )
-                    _emit_telemetry(
-                        callbacks,
-                        {
-                            "kind": "proc_settled",
-                            "target_id": item_canonical_telemetry_id(kind, item),
-                            "outcome": "failed_download",
-                            "name": item.name,
-                        },
-                    )
-                else:
-                    missing_targets.append(record)
-
-            if missing_targets:
-                bundles: list[AssetBundle] = []
-                sounds: list[SoundFile] = []
-                movies: list[MovieFile] = []
-                for record in missing_targets:
-                    try:
-                        m_kind, m_item = _build_retry_target(
-                            record,
-                            base_dir=base_dir,
-                            fallback_version=self.version,
-                            allow_local_path_fallback=True,
-                        )
-                    except (ValueError, KeyError, TypeError, OverflowError):
-                        continue
-                    if m_kind == "asset_bundle" and isinstance(m_item, AssetBundle):
-                        bundles.append(m_item)
-                    elif m_kind == "sound" and isinstance(m_item, SoundFile):
-                        sounds.append(m_item)
-                    elif m_kind == "movie" and isinstance(m_item, MovieFile):
-                        movies.append(m_item)
-
-                if bundles or sounds or movies:
-                    _emit_log(
-                        callbacks,
-                        "info",
-                        f"[RETRY] {len(missing_targets)} conversion source file(s) are missing "
-                        "or have the wrong size; recovering them through the CDN before conversion.",
-                    )
-                    workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
-                    part = self._run_pipeline(
-                        bundles=bundles,
-                        sounds=sounds,
-                        movies=movies,
-                        file_filter=file_filter,
-                        literal=literal,
-                        # This fallback exists because the raw file is missing or
-                        # fails the manifest-size check. SKIP revalidates expected size;
-                        # SKIP_ANY would incorrectly accept a non-empty stale file.
-                        settings=replace(
-                            conversion_settings,
-                            download_mode=DownloadMode.SKIP.value,
-                        ),
-                        workers=workers,
-                        content_profile=content_profile,
-                        callbacks=callbacks,
-                        cancel_event=cancel_event,
-                    )
-                    merge_summary(part)
-
+            ready_targets = group_plan.ready_targets
             if not ready_targets:
                 continue
 
@@ -2727,18 +2309,14 @@ class Dataminer:
                 f"[RETRY] Conversion-only pass for {len(ready_targets)} CDN file(s); "
                 "the existing raw files will not be downloaded again.",
             )
-            jobs = [
-                (
-                    kind,
-                    str(item.path),
-                    str(base_dir),
-                    conversion_settings,
-                    file_filter,
-                    literal,
-                    content_profile,
-                )
-                for kind, item, _record in ready_targets
-            ]
+            jobs = build_cdn_conversion_retry_jobs(
+                ready_targets,
+                base_dir=base_dir,
+                conversion_settings=conversion_settings,
+                file_filter=file_filter,
+                literal=literal,
+                content_profile=content_profile,
+            )
 
             failed_records: list[dict[str, Any]] = []
             resolved_records: list[dict[str, Any]] = []
@@ -2865,8 +2443,14 @@ class Dataminer:
         cancel_event: threading.Event | None = None,
     ) -> DatamineSummary:
         """Convert local raw assets offline using bounded parallel worker processes."""
-        active = replace(settings or RuntimeSettings(), enable_convert=True)
-        discovered = _discover_local_conversion_files(paths)
+        plan = prepare_local_conversion_plan(
+            paths,
+            file_filter=file_filter,
+            literal=literal,
+            settings=settings,
+        )
+        active = plan.active_settings
+        discovered = plan.discovered
 
         summary = DatamineSummary(total_targets=len(discovered))
         if not discovered:
@@ -2889,34 +2473,13 @@ class Dataminer:
             f"(conversion workers={workers}; download workers are separate).",
         )
 
-        jobs = [
-            (
-                (
-                    "asset_bundle" if path.suffix.lower() == ".unity3d"
-                    else "sound" if path.suffix.lower() == ".awb"
-                    else "movie"
-                ),
-                str(path),
-                str(path.parent),
-                active,
-                file_filter,
-                literal,
-                active.asset_content_profile,
-            )
-            for path in discovered
-        ]
+        jobs = list(plan.jobs)
         _emit_telemetry(
             callbacks,
             {
                 "kind": "batch_start",
                 "dl_targets": [],
-                "proc_ids": [
-                    canonical_telemetry_target_id(
-                        job[0], str(Path(job[1]).resolve()), "", "local"
-                    )
-                    for job in jobs
-                    if _conversion_enabled_for_kind(job[0], active)
-                ],
+                "proc_ids": list(plan.telemetry_proc_ids),
                 "stage2_enabled": False,
             },
         )
@@ -2988,19 +2551,13 @@ class Dataminer:
                         _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
 
                 if _conversion_enabled_for_kind(kind, active):
-                    record = {
-                        "source": "local",
-                        "failure_stage": "conversion",
-                        "kind": kind,
-                        "raw_path": str(file_path.resolve()),
-                        "local_path": str(file_path.resolve()),
-                        "hash": "",
-                        "size": file_path.stat().st_size if file_path.is_file() else 0,
-                        "name": file_path.name,
-                        "file_filter": file_filter,
-                        "literal": literal,
-                        "asset_content_profile": active.asset_content_profile,
-                    }
+                    record = build_local_conversion_record(
+                        kind,
+                        file_path,
+                        file_filter=file_filter,
+                        literal=literal,
+                        content_profile=active.asset_content_profile,
+                    )
                     if worker_errors:
                         local_failed_records.append({**record, "error": "; ".join(worker_errors)})
                     else:
@@ -4657,92 +4214,22 @@ class Dataminer:
             if queue_path is not None
             else runtime_state_path("failed_tasks.json")
         )
-        with _FAILED_TASKS_LOCK:
-            with _failed_tasks_process_lock(path):
-                existing = Dataminer.load_failed_records(path=path)
-                resolved_keys = {
-                    _failed_record_identity(record) for record in resolved_records
-                }
-                merged = {
-                    _failed_record_identity(record): record
-                    for record in existing
-                    if _failed_record_identity(record) not in resolved_keys
-                }
-                for record in records:
-                    merged[_failed_record_identity(record)] = dict(record)
-
-                if merged:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = path.with_name(
-                        f".{path.name}.{threading.get_ident()}.tmp"
-                    )
-                    try:
-                        temporary.write_text(
-                            json.dumps(list(merged.values()), indent=2, ensure_ascii=False),
-                            encoding="utf-8",
-                        )
-                        temporary.replace(path)
-                    finally:
-                        temporary.unlink(missing_ok=True)
-                elif path.exists():
-                    path.unlink()
+        _save_failed_records_at_path(
+            path,
+            records,
+            resolved_records=resolved_records,
+        )
 
     @staticmethod
     def load_failed_records(*, path: Path | None = None) -> list[dict[str, Any]]:
-        path = (
+        resolved_path = (
             Path(path) if path is not None else runtime_state_path("failed_tasks.json")
         )
-        with _FAILED_TASKS_LOCK:
-            if not path.exists():
-                return []
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return []
-            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-                raise RuntimeError(
-                    f"Failed-task queue is unreadable; refusing to overwrite the original file: {path}"
-                ) from exc
-            if not isinstance(data, list):
-                raise RuntimeError(
-                    f"Failed-task queue has an invalid root value; refusing to overwrite the original file: {path}"
-                )
-            for index, item in enumerate(data):
-                if not isinstance(item, dict):
-                    raise RuntimeError(
-                        f"Failed-task queue contains a malformed record at index {index}; "
-                        f"refusing to overwrite the original file: {path}"
-                    )
-                size_value = item.get("size", 0)
-                # Older queue snapshots may omit size or store it as a numeric
-                # string, but a present value must be an integer quantity. In
-                # particular, bool and float must not pass Python's int checks.
-                if isinstance(size_value, bool) or not isinstance(size_value, (int, str)):
-                    raise RuntimeError(
-                        f"Failed-task queue record {index} has an invalid size field; "
-                        f"refusing to overwrite the original file: {path}"
-                    )
-                try:
-                    size = int(size_value)
-                except (TypeError, ValueError, OverflowError) as exc:
-                    raise RuntimeError(
-                        f"Failed-task queue record {index} has an invalid size field; "
-                        f"refusing to overwrite the original file: {path}"
-                    ) from exc
-                if size < 0:
-                    raise RuntimeError(
-                        f"Failed-task queue record {index} has a negative size; "
-                        f"refusing to overwrite the original file: {path}"
-                    )
-            return data
+        return _load_failed_records_at_path(resolved_path)
 
     @staticmethod
     def clear_failed_records() -> None:
-        path = runtime_state_path("failed_tasks.json")
-        with _FAILED_TASKS_LOCK:
-            with _failed_tasks_process_lock(path):
-                if path.exists():
-                    path.unlink()
+        _clear_failed_records_at_path(runtime_state_path("failed_tasks.json"))
 
     def get_skel(
         self,
