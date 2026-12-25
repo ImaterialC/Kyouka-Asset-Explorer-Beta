@@ -12,7 +12,6 @@ class GuiLocalizationContractTests(unittest.TestCase):
         guide = (src_dir / "ui" / "quick_guide_dialog.py").read_text(encoding="utf-8")
 
         expected_labels = (
-            "Browse in Explorer",
             "Download Queue",
             "=== SUMMARY (",
         )
@@ -99,6 +98,40 @@ class GuiLocalizationContractTests(unittest.TestCase):
             self.assertIn("Search name or CDN path:", tab_source)
             self.assertIn("Filename Is Not Unique", tab_source)
             self.assertIn("Original CDN Path Unavailable", tab_source)
+
+        with self.subTest(module="download_tab"):
+            tab_source = (src_dir / "ui" / "download_tab.py").read_text(encoding="utf-8")
+            for label in (
+                "Quick Target Presets",
+                "Browse in Explorer",
+                "Save Preset",
+                "Delete Preset",
+                "Preview Targets",
+                "Start Download",
+            ):
+                self.assertIn(label, tab_source)
+
+        with self.subTest(module="preview_tab"):
+            tab_source = (src_dir / "ui" / "preview_tab.py").read_text(encoding="utf-8")
+            for label in (
+                "Target Preview & Download Estimate",
+                "No preview generated.",
+                "Target Type",
+                "Resolved Local Path",
+            ):
+                self.assertIn(label, tab_source)
+
+        with self.subTest(module="delta_review_dialog"):
+            tab_source = (src_dir / "ui" / "delta_review_dialog.py").read_text(encoding="utf-8")
+            for label in (
+                "Delta Update — Review Targets",
+                "Search targets:",
+                "Select All Targets",
+                "Select No Targets",
+                "Download Selected",
+                "No Delta Targets Selected",
+            ):
+                self.assertIn(label, tab_source)
 
         legacy_labels = (
             "Thread Download Paralel",
