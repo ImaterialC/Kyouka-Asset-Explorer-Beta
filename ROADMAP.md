@@ -1,7 +1,7 @@
 # Kyouka Asset Explorer — Active Roadmap
 
-**Reviewed baseline** · application 1.0.121 · main at `9a9b0fa4bf1dfa36667e97c8932089c72fbb4373` · proposed release 1.0.122
-**Checkpoint** · 18 December 2026.
+**Reviewed baseline** · application 1.0.138 · proposed release 1.0.139
+**Checkpoint** · 25 December 2026.
 
 This file records the approved order of unfinished work and a compact closeout of completed milestones. It is not a wishlist, audit archive, or feature catalogue. Current capabilities belong in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md); technical contracts belong in the relevant specification indexed by [LEDGER.md](LEDGER.md). The post-M-04 priorities and scope amendments are ratified in [GitHub Issue #170](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/170#issuecomment-7790941014).
 
@@ -24,16 +24,12 @@ Slice 0 adds 46 skill-column anchors to the derived Master DB adapter. Sparse fi
 
 ### 1. M-09 — Incremental Monolith Decomposition & Hygiene Refactor
 
-**Status:** ratified; complete the behavior-preserving decomposition before adding major new GUI tabs.
+**Status:** CDB Splits 1–3 and GUI M-09.1–M-09.6 are complete. Remaining consolidated batches M-09.7–M-09.9B must finish before M-08.
 
-- Start with src/gui.py: incrementally extract remaining tab controllers, dialogs, tooltips, and related UI responsibilities into src/ui/ under G-09 zero-src.gui-import rules.
-- Split src/cdb_anchor_map.py so declarative anchor specifications are separate from resolver/exporter logic.
-- Split src/dataminer.py orchestration, pipeline/worker, retry, and local-conversion helpers as justified by the dependency boundaries.
-- Keep each slice small, behavior-preserving, and covered by focused regression tests. Do not perform a big-bang rewrite.
+- Continue bounded, behavior-preserving extraction from `src/gui.py`, `src/cdb_anchor_map.py`, and `src/dataminer.py` within the approved module boundaries and G-09 zero-`src.gui`-import rule.
+- Keep each remaining batch small and covered by focused regression tests. Do not perform a big-bang rewrite or add major GUI tabs before M-09 closes.
 
-The housekeeping prerequisites from the ratified plan are already reflected in this baseline: the v1.0.121 tag is pushed, stale remote branches have been pruned, and this roadmap is refreshed here. The remaining M-09 work is the incremental source decomposition.
-
-**Exit:** the GUI, anchor specifications, and dataminer responsibilities have clear module boundaries without changing established behavior or introducing forbidden import cycles.
+**Exit:** M-09.7–M-09.9B establish clear GUI, anchor, and dataminer module boundaries without changing established behavior or introducing forbidden import cycles.
 
 ### 2. M-08 — All-in-One Atlas Utility
 
@@ -58,7 +54,7 @@ The housekeeping prerequisites from the ratified plan are already reflected in t
 
 ### 4. M-03 — Evaluate a Structured Who × What Quick Filter
 
-**Status:** evaluation only; wait for the owner's local Windows field test of v1.0.113–v1.0.121.
+**Status:** evaluation only; wait for the owner's local Windows field test of v1.0.113–v1.0.138.
 
 - Evaluate whether a structured Who × What Quick Filter in the Download tab solves a demonstrated workflow problem after the Explorer, preset, queue, telemetry, and Settings changes have been exercised locally.
 - Do not implement a second overlapping filter surface before the field-test findings are recorded.
@@ -77,7 +73,7 @@ These items are not in the active execution order unless the owner explicitly re
 
 ## Completed — do not reopen as active tasks
 
-The following milestones are complete through v1.0.122.
+The following milestones are complete through v1.0.138.
 
 - **v1.0.99 — Inventory byte-identity binding ([PR #144](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/144)):** bind metadata-only inventory results to the exact inspected bundle bytes using pre/post size, MD5, and SHA-256 checks, plus an expected-local-SHA-256 check at the inventory commit boundary. Reject results when the file changes during inspection.
 - **v1.0.100 — Alias Catalog Stage 1 ([PR #147](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/pull/147)):** add synonym, variant, and Romaji resolution with strict numeric-ID/token boundaries, active-database authority, normalization, and hardened user-alias validation.
@@ -115,6 +111,23 @@ The following milestones are complete through v1.0.122.
 ### UX-04 — Fast Non-Blocking Startup (v1.0.122)
 
 The main window opens after widget construction while the header tracks automatic TruthVersion discovery. See [Issue #170](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues/170#issuecomment-7791555693).
+
+### M-09 closeout and follow-on releases (v1.0.123–v1.0.138)
+
+- **v1.0.123 — M-09.1:** extract the shared UI palette and hover tooltips.
+- **v1.0.124 — M-SKILL-01 Slice 0:** add native skill-column anchors to the derived Master DB adapter.
+- **v1.0.125 — M-09.2:** extract the Offline Converter tab with an immutable request snapshot.
+- **v1.0.126 — M-09 CDB Split 1:** isolate shared anchor declarations.
+- **v1.0.127 — M-09.3:** extract the F1 Quick Guide dialog and content.
+- **v1.0.128 — M-09 CDB Split 2:** isolate export anchor declarations.
+- **v1.0.129 — M-09.4:** extract Spine and Failed tabs.
+- **v1.0.130 — M-09 CDB Split 3:** isolate Master adapter anchors.
+- **v1.0.131 — M-09.5:** extract the Log tab.
+- **v1.0.132 — LipSyncOthers:** add dialogue discovery and extraction.
+- **v1.0.133–v1.0.135 — Master DB Option A:** expand the derived adapter through 51, 352, and 380 tables.
+- **v1.0.136 — 10071910 drift resilience:** harden the `seven_navi_comment` anchor and non-core drift handling.
+- **v1.0.137 — Delta G-07 isolation:** exclude CDB/signature targets and preserve proven Batch 1 progress.
+- **v1.0.138 — M-09.6:** extract Glossary and Manifests tabs plus the Manifest Contents inspection dialog.
 
 ## Explicitly deferred / outside scope
 

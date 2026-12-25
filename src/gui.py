@@ -112,7 +112,14 @@ from .progress_telemetry import (
     compute_proc_eligible,
 )
 from .ui.failed_tab import FailedTab
+from .ui.glossary_tab import GlossaryTab
 from .ui.log_tab import LogTab
+from .ui.manifest_inspect_dialog import (
+    DELTA_REVIEW_PAGE_SIZE,
+    ManifestInspectDialog,
+    delta_review_page_indices as _delta_review_page_indices,
+)
+from .ui.manifests_tab import ManifestsTab
 from .ui.spine_tab import SpineTab
 from .ui.local_converter_tab import LocalConvertRequest, LocalConverterTab
 from .ui.palette import COLORS, DANGER_TOOLTIP_COLORS, is_danger_tooltip
@@ -138,7 +145,6 @@ from .ui import (
     attach_subtree_mousewheel,
     build_download_right_panel,
     build_explorer_tab,
-    build_glossary_aliases_panel,
     build_metadata_footer,
     build_progress_telemetry_footer,
     cdb_export_scope_code,
@@ -179,12 +185,6 @@ from .translation_export import (
     write_translation_entries_table,
 )
 from .master_db_translation import iter_category_translation_entries
-from .glossary import (
-    ASSET_GLOSSARY,
-    explain_asset_name,
-    explain_manifest_name,
-    search_glossary,
-)
 
 # Matches masterdata_master_0003.cdb without false-triggering on .cdb.sig
 _CDB_0003_DOWNLOAD_ERROR_RE = re.compile(
@@ -471,46 +471,6 @@ def _delta_baseline_summary(output_dir: Path) -> str:
     return "Baseline status: no prior snapshot yet — first run establishes a baseline."
 
 
-DELTA_REVIEW_PAGE_SIZE = 250
-
-
-def _delta_review_page_indices(
-    targets: list[Any],
-    query: str = "",
-    page: int = 0,
-    page_size: int = DELTA_REVIEW_PAGE_SIZE,
-) -> tuple[list[int], int, int, int]:
-    """Return bounded visible row indices while retaining complete target selection."""
-    size = max(1, min(int(page_size), 1000))
-    needle = str(query or "").strip().casefold()
-    matches: list[int] = []
-    for index, target in enumerate(targets):
-        if needle:
-            searchable = " ".join(
-                str(value)
-                for value in (
-                    getattr(target, "asset_name", "") or getattr(target, "name", ""),
-                    getattr(target, "manifest_name", ""),
-                    getattr(target, "kind", ""),
-                    getattr(target, "cdn_path", "") or getattr(target, "raw_path", ""),
-                    getattr(target, "reason", ""),
-                    *getattr(target, "tags", ()),
-                    *getattr(target, "evidence", ()),
-                )
-            ).casefold()
-            if needle not in searchable:
-                continue
-        matches.append(index)
-
-    match_count = len(matches)
-    page_count = (match_count + size - 1) // size
-    if not match_count:
-        return [], 0, 0, 0
-    current_page = max(0, min(int(page), page_count - 1))
-    start = current_page * size
-    return matches[start:start + size], current_page, page_count, match_count
-
-
 @dataclass
 class _StartupProbe:
     generation: int
@@ -575,6 +535,8 @@ class KyoukaAssetExplorerApp:
         self._explorer_alias_catalog_cache: AliasCatalog | None = None
         self._intent_resolver_cache: IntentResolver | None = None
         self._glossary_aliases_widgets: GlossaryAliasesPanelWidgets | None = None
+        self._glossary_tab_ui: GlossaryTab | None = None
+        self._manifests_tab_ui: ManifestsTab | None = None
         self._local_converter_tab: LocalConverterTab | None = None
         self._support_dialog: SupportAuthorDialog | None = None
         self._completion_dialog: DownloadCompleteDialog | None = None
@@ -611,7 +573,6 @@ class KyoukaAssetExplorerApp:
         self._refresh_tool_badges()
         self._refresh_master_db_status()
         self._refresh_failed_table()
-        self._populate_glossary_table("")
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Map>", self._on_root_mapped, add="+")
@@ -2113,15 +2074,12 @@ class KyoukaAssetExplorerApp:
 
     def _open_glossary_search_aliases(self) -> None:
         """Jump from Explorer's G-06 banner straight to Glossary -> Search Aliases."""
-        glossary_tab = getattr(self, "glossary_tab", None)
-        sub_nb = getattr(self, "glossary_subnotebook", None)
-        widgets = getattr(self, "_glossary_aliases_widgets", None)
+        glossary_ui = self._glossary_tab_ui
+        if glossary_ui is None:
+            return
         try:
-            if glossary_tab is not None and hasattr(self, "notebook"):
-                self.notebook.select(glossary_tab)
-            if sub_nb is not None and widgets is not None:
-                sub_nb.select(widgets.container)
-                widgets.ensure_populated()
+            self.notebook.select(glossary_ui.frame)
+            glossary_ui.select_search_aliases()
         except (tk.TclError, AttributeError):
             pass
 
@@ -2302,81 +2260,16 @@ class KyoukaAssetExplorerApp:
     # Tab 2: Manifest Browser
     # ------------------------------------------------------------------
     def _build_tab_manifests(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(tab, text="Manifests")
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(1, weight=1)
-
-        top = ttk.Frame(tab, style="Card.TFrame", padding=8)
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        top.columnconfigure(3, weight=1)
-
-        self.btn_load_manifests = ttk.Button(
-            top,
-            text="Load Manifests",
-            style="Primary.TButton",
-            command=lambda: self._start_load_manifests(force_refresh=False),
+        self._manifests_tab_ui = ManifestsTab(
+            self.notebook,
+            on_load=lambda: self._start_load_manifests(force_refresh=False),
+            on_refresh=lambda: self._start_load_manifests(force_refresh=True),
+            on_inspect=self._inspect_selected_manifest,
+            on_send_to_download=self._send_manifest_to_download_tab,
+            on_download_selected=self._download_selected_manifests,
+            format_bytes=_format_bytes,
         )
-        self.btn_load_manifests.grid(row=0, column=0, padx=(0, 6))
-        self.btn_refresh_manifests = ttk.Button(
-            top,
-            text="Force Refresh",
-            command=lambda: self._start_load_manifests(force_refresh=True),
-        )
-        self.btn_refresh_manifests.grid(row=0, column=1, padx=(0, 12))
-
-        ttk.Label(top, text="Search:", style="Card.TLabel").grid(row=0, column=2, padx=(0, 6))
-        self.manifest_search_var = tk.StringVar()
-        self.manifest_search_var.trace_add("write", lambda *_: self._filter_manifest_tree())
-        ttk.Entry(top, textvariable=self.manifest_search_var).grid(row=0, column=3, sticky="ew")
-
-        self.manifest_count_var = tk.StringVar(value="Not loaded")
-        ttk.Label(top, textvariable=self.manifest_count_var, style="Muted.TLabel").grid(
-            row=0, column=4, padx=(10, 0)
-        )
-
-        # Manifest Table
-        table_frame = ttk.Frame(tab)
-        table_frame.grid(row=1, column=0, sticky="nsew")
-        table_frame.columnconfigure(0, weight=1)
-        table_frame.rowconfigure(0, weight=1)
-
-        self.manifest_tree = ttk.Treeview(
-            table_frame,
-            columns=("name", "size", "desc"),
-            show="headings",
-            selectmode="extended",
-        )
-        self.manifest_tree.heading("name", text="CDN Manifest")
-        self.manifest_tree.heading("size", text="Manifest Size")
-        self.manifest_tree.heading("desc", text="Category Description")
-        self.manifest_tree.column("name", width=260, anchor="w")
-        self.manifest_tree.column("size", width=120, anchor="e", stretch=False)
-        self.manifest_tree.column("desc", width=520, anchor="w")
-
-        m_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.manifest_tree.yview)
-        self.manifest_tree.configure(yscrollcommand=m_scroll.set)
-        self.manifest_tree.grid(row=0, column=0, sticky="nsew")
-        m_scroll.grid(row=0, column=1, sticky="ns")
-
-        bottom = ttk.Frame(tab, style="Card.TFrame", padding=8)
-        bottom.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        self.btn_inspect_manifest = ttk.Button(
-            bottom, text="Inspect Manifest", command=self._inspect_selected_manifest
-        )
-        self.btn_inspect_manifest.pack(side="left", padx=(0, 8))
-        ttk.Button(
-            bottom,
-            text="Send to Download Tab (Edit Filters)",
-            command=self._send_manifest_to_download_tab,
-        ).pack(side="left", padx=(0, 8))
-        self.btn_dl_selected_manifest = ttk.Button(
-            bottom,
-            text="Download Selected Manifests",
-            style="Primary.TButton",
-            command=self._download_selected_manifests,
-        )
-        self.btn_dl_selected_manifest.pack(side="left")
+        self.notebook.add(self._manifests_tab_ui.frame, text="Manifests")
 
     # ------------------------------------------------------------------
     # Tab 3: Local Offline Converter
@@ -2394,113 +2287,17 @@ class KyoukaAssetExplorerApp:
     # Tab 4: Glossary & ID Decoder
     # ------------------------------------------------------------------
     def _build_tab_glossary(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=10)
-        self.glossary_tab = tab
-        self.notebook.add(tab, text="Glossary")
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(1, weight=1)
-
-        # Decoder Card
-        dec = ttk.LabelFrame(
-            tab,
-            text="Instant Decoder: Asset Path / Codename / Story ID (7 digits) / Unit ID (6 digits)",
-            padding=10,
-        )
-        dec.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        dec.columnconfigure(0, weight=1)
-
-        in_row = ttk.Frame(dec, style="Card.TFrame")
-        in_row.grid(row=0, column=0, sticky="ew")
-        in_row.columnconfigure(0, weight=1)
-
-        self.decode_input_var = tk.StringVar(value="a/storydata_storydata_5001001.unity3d")
-        ent = ttk.Entry(in_row, textvariable=self.decode_input_var)
-        ent.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        ent.bind("<Return>", lambda _e: self._run_decoder())
-        ttk.Button(in_row, text="Decode", style="Primary.TButton", command=self._run_decoder).grid(
-            row=0, column=1
-        )
-
-        self.decode_output = tk.Text(
-            dec,
-            height=4,
-            bg=COLORS["input_bg"],
-            fg=COLORS["success"],
-            relief="flat",
-            wrap="word",
-            state="disabled",
-            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
-        )
-        self.decode_output.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-        self._run_decoder()
-
-        # Inner Notebook: Developer Codenames + Search Aliases (lazy-populated on first open)
-        self.glossary_subnotebook = ttk.Notebook(tab)
-        self.glossary_subnotebook.grid(row=1, column=0, sticky="nsew")
-
-        # Sub-tab 1: Developer Codenames (preserves self.gloss_search_var & self.gloss_tree)
-        gloss = ttk.Frame(self.glossary_subnotebook, padding=8)
-        gloss.columnconfigure(0, weight=1)
-        gloss.rowconfigure(1, weight=1)
-        self.glossary_subnotebook.add(gloss, text="Developer Codenames")
-
-        search_row = ttk.Frame(gloss, style="Card.TFrame")
-        search_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        search_row.columnconfigure(1, weight=1)
-        ttk.Label(search_row, text="Search Terms:", style="Card.TLabel").grid(row=0, column=0, padx=(0, 8))
-        self.gloss_search_var = tk.StringVar()
-        self.gloss_search_var.trace_add(
-            "write", lambda *_: self._populate_glossary_table(self.gloss_search_var.get())
-        )
-        ttk.Entry(search_row, textvariable=self.gloss_search_var).grid(row=0, column=1, sticky="ew")
-
-        t_frame = ttk.Frame(gloss)
-        t_frame.grid(row=1, column=0, sticky="nsew")
-        t_frame.columnconfigure(0, weight=1)
-        t_frame.rowconfigure(0, weight=1)
-
-        self.gloss_tree = ttk.Treeview(
-            t_frame,
-            columns=("scope", "code", "meaning", "notes"),
-            show="headings",
-        )
-        self.gloss_tree.heading("scope", text="Scope")
-        self.gloss_tree.heading("code", text="Code / Prefix")
-        self.gloss_tree.heading("meaning", text="Meaning")
-        self.gloss_tree.heading("notes", text="Notes")
-        self.gloss_tree.column("scope", width=100, anchor="center", stretch=False)
-        self.gloss_tree.column("code", width=130, anchor="w", stretch=False)
-        self.gloss_tree.column("meaning", width=250, anchor="w")
-        self.gloss_tree.column("notes", width=440, anchor="w")
-
-        g_scroll = ttk.Scrollbar(t_frame, orient="vertical", command=self.gloss_tree.yview)
-        self.gloss_tree.configure(yscrollcommand=g_scroll.set)
-        self.gloss_tree.grid(row=0, column=0, sticky="nsew")
-        g_scroll.grid(row=0, column=1, sticky="ns")
-
-        # Sub-tab 2: Search Aliases (Official Codenames, Built-in Intents, User Aliases, Event Registry)
-        aliases_panel = build_glossary_aliases_panel(
-            self.glossary_subnotebook,
+        self._glossary_tab_ui = GlossaryTab(
+            self.notebook,
             resolve_intent_resolver=self._get_intent_resolver,
             on_edit_user_aliases=self._edit_user_aliases,
             on_open_alias_folder=self._open_alias_folder,
             on_reload_aliases=self._reload_aliases,
             bind_tooltip=self._bind_tooltip_provider,
-            border_color=COLORS["border"],
-            surface_color=COLORS["surface"],
+            colors=COLORS,
         )
-        self._glossary_aliases_widgets = aliases_panel
-        self.glossary_subnotebook.add(aliases_panel.container, text="Search Aliases")
-
-        def _on_glossary_subtab_changed(_event: Any = None) -> None:
-            try:
-                selected_id = str(self.glossary_subnotebook.select() or "")
-                if selected_id == str(aliases_panel.container):
-                    aliases_panel.ensure_populated()
-            except (tk.TclError, AttributeError):
-                pass
-
-        self.glossary_subnotebook.bind("<<NotebookTabChanged>>", _on_glossary_subtab_changed, add="+")
+        self._glossary_aliases_widgets = self._glossary_tab_ui.aliases_widgets
+        self.notebook.add(self._glossary_tab_ui.frame, text="Glossary")
 
     # ------------------------------------------------------------------
     # Tab 5: Retry Failed Downloads
@@ -5737,7 +5534,7 @@ class KyoukaAssetExplorerApp:
         self._loaded_manifests_version = None
         if getattr(self, "_loaded_manifests", None):
             self._loaded_manifests = []
-            self._filter_manifest_tree()
+            self._manifests_tab_ui.clear()
         explorer = getattr(self, "_explorer_tab_widgets", None)
         if explorer is not None:
             explorer.reset_tree("TruthVersion or output folder changed — click Load Manifests")
@@ -9988,7 +9785,7 @@ class KyoukaAssetExplorerApp:
             resolved_version, manifests = result
             self._loaded_manifests = manifests
             self._loaded_manifests_version = resolved_version
-            self._filter_manifest_tree()
+            self._manifests_tab_ui.set_manifests(manifests)
             effective = self._effective_truth_version()
             if effective is not None and resolved_version != effective:
                 self.stage_var.set(
@@ -10008,23 +9805,13 @@ class KyoukaAssetExplorerApp:
 
         self._run_in_background(_task, on_done=_done)
 
-    def _filter_manifest_tree(self) -> None:
-        kw = self.manifest_search_var.get().strip().lower()
-        for item in self.manifest_tree.get_children():
-            self.manifest_tree.delete(item)
-        shown = 0
-        for idx, m in enumerate(self._loaded_manifests):
-            desc = explain_manifest_name(m.name)
-            if kw and kw not in m.name.lower() and kw not in desc.lower():
-                continue
-            size_str = _format_bytes(m.size) if getattr(m, "size", 0) > 0 else "-"
-            self.manifest_tree.insert("", "end", iid=str(idx), values=(m.name, size_str, desc))
-            shown += 1
-        self.manifest_count_var.set(f"{shown} / {len(self._loaded_manifests)} manifests")
-
     def _get_selected_manifests(self) -> list[Any]:
-        sels = self.manifest_tree.selection()
-        return [self._loaded_manifests[int(i)] for i in sels if int(i) < len(self._loaded_manifests)]
+        indices = self._manifests_tab_ui.get_selected_indices()
+        return [
+            self._loaded_manifests[i]
+            for i in indices
+            if i < len(self._loaded_manifests)
+        ]
 
     def _review_is_current(self, source_version: int | None) -> bool:
         effective = self._effective_truth_version()
@@ -10061,179 +9848,30 @@ class KyoukaAssetExplorerApp:
             resolved_version, files = result
             inspect_version = source_version if source_version is not None else resolved_version
             self.stage_var.set(f"Contents of {manifest.name}: {len(files)} files.")
-            win = tk.Toplevel(self.root)
-            win.after_idle(lambda window=win: self._install_control_tooltips(window))
-            win.title(f"Manifest Contents: {manifest.name} ({len(files)} files)")
-            win.geometry("1240x600")
-            win.minsize(900, 460)
-            win.configure(bg=COLORS["bg"])
-            win.columnconfigure(0, weight=1)
-            win.rowconfigure(1, weight=1)
-            win.transient(self.root)
 
-            top = ttk.Frame(win, style="Card.TFrame", padding=8)
-            top.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
-            top.columnconfigure(1, weight=1)
-            ttk.Label(top, text="Search name or CDN path:", style="Card.TLabel").grid(
-                row=0, column=0, padx=(0, 6)
-            )
-            q_var = tk.StringVar()
-            q_entry = ttk.Entry(top, textvariable=q_var)
-            q_entry.grid(row=0, column=1, sticky="ew")
-            page_info_var = tk.StringVar(value="")
-            ttk.Label(top, textvariable=page_info_var, style="Muted.TLabel").grid(
-                row=0, column=2, padx=(8, 8)
-            )
-            previous_button = ttk.Button(top, text="Previous", state="disabled")
-            previous_button.grid(row=0, column=3, padx=(0, 4))
-            next_button = ttk.Button(top, text="Next", state="disabled")
-            next_button.grid(row=0, column=4)
-
-            tree = ttk.Treeview(
-                win, columns=("name", "cdn_path", "local_path", "size"), show="headings"
-            )
-            tree.heading("name", text="File Name / Bundle")
-            tree.heading("cdn_path", text="Original CDN Path")
-            tree.heading("local_path", text="Local Output Path")
-            tree.heading("size", text="Size")
-            tree.column("name", width=260, anchor="w")
-            tree.column("cdn_path", width=300, anchor="w")
-            tree.column("local_path", width=520, anchor="w")
-            tree.column("size", width=100, anchor="e", stretch=False)
-            sb = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
-            tree.configure(yscrollcommand=sb.set)
-            tree.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=4)
-            sb.grid(row=1, column=1, sticky="ns", pady=4, padx=(0, 8))
-
-            def _path_text(value: Any) -> str:
-                if value is None:
-                    return "Unavailable"
-                as_posix = getattr(value, "as_posix", None)
-                return str(as_posix() if callable(as_posix) else value)
-
-            def _local_relative(file_entry: Any) -> str:
-                local_value = getattr(file_entry, "path", None)
-                if local_value is None:
-                    return "Unavailable"
-                local_path = Path(local_value)
-                base_dir = getattr(manifest, "_base_dir", None)
-                try:
-                    return (
-                        local_path.relative_to(Path(base_dir)).as_posix()
-                        if base_dir is not None
-                        else local_path.as_posix()
-                    )
-                except (ValueError, OSError):
-                    return local_path.as_posix()
-
-            page_state = {"page": 0}
-
-            def _render_page() -> None:
-                indices, current_page, page_count, match_count = _delta_review_page_indices(
-                    files,
-                    q_var.get(),
-                    page_state["page"],
-                    DELTA_REVIEW_PAGE_SIZE,
-                )
-                page_state["page"] = current_page
-                old_rows = tree.get_children()
-                if old_rows:
-                    tree.delete(*old_rows)
-                for index in indices:
-                    file_entry = files[index]
-                    raw_path = getattr(file_entry, "raw_path", None)
-                    tree.insert(
-                        "", "end", iid=str(index),
-                        values=(
-                            file_entry.name,
-                            _path_text(raw_path) if raw_path is not None else "Unavailable",
-                            _local_relative(file_entry),
-                            _format_bytes(getattr(file_entry, "size", 0)),
-                        ),
-                    )
-                if match_count:
-                    first = current_page * DELTA_REVIEW_PAGE_SIZE + 1
-                    last = first + len(indices) - 1
-                    page_info_var.set(
-                        f"Showing {first:,}–{last:,} of {match_count:,} · "
-                        f"Page {current_page + 1}/{page_count}"
-                    )
-                else:
-                    page_info_var.set("No matching entries")
-                previous_button.configure(
-                    state="normal" if current_page > 0 else "disabled"
-                )
-                next_button.configure(
-                    state="normal" if current_page + 1 < page_count else "disabled"
-                )
-
-            def _change_page(offset: int) -> None:
-                page_state["page"] += offset
-                _render_page()
-
-            def _search_changed(*_: Any) -> None:
-                page_state["page"] = 0
-                _render_page()
-
-            def _use_as_target(event: Any) -> str | None:
-                row = tree.identify_row(event.y)
-                if not row:
-                    return None
-                file_entry = files[int(row)]
-                same_name_entries = [
-                    entry for entry in files
-                    if str(getattr(entry, "name", "")) == str(file_entry.name)
-                ]
-                if len(same_name_entries) > 1:
-                    messagebox.showwarning(
-                        "Filename Is Not Unique",
-                        "This manifest contains multiple entries with the same filename. "
-                        "The Download filename filter cannot distinguish their full paths, "
-                        "so the handoff was cancelled to prevent an unintended download.",
-                        parent=win,
-                    )
-                    return "break"
-                raw_path = getattr(file_entry, "raw_path", None)
-                if raw_path is None:
-                    messagebox.showwarning(
-                        "Original CDN Path Unavailable",
-                        "This entry has no preserved original CDN path. It cannot be safely handed off.",
-                        parent=win,
-                    )
-                    return "break"
-                as_posix = getattr(raw_path, "as_posix", None)
-                raw_path_text = str(as_posix() if callable(as_posix) else raw_path)
+            def _select_target(
+                manifest_name: str, file_name: str, raw_path_text: str
+            ) -> bool:
                 if not self._review_is_current(inspect_version):
-                    return "break"
-                if self._apply_exact_download_target(
-                    manifest.name,
-                    file_entry.name,
+                    return False
+                return self._apply_exact_download_target(
+                    manifest_name,
+                    file_name,
                     raw_cdn_path=raw_path_text,
                     source="Inspect Manifest",
                     source_version=inspect_version,
-                ):
-                    win.destroy()
-                return "break"
+                )
 
-            previous_button.configure(command=lambda: _change_page(-1))
-            next_button.configure(command=lambda: _change_page(1))
-            q_var.trace_add("write", _search_changed)
-            tree.bind("<Double-1>", _use_as_target)
-
-            footer = ttk.Frame(win, style="Card.TFrame", padding=8)
-            footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 8))
-            ttk.Label(
-                footer,
-                text=(
-                    "Double-click a unique entry to prepare its exact CDN-root filter. "
-                    "No download starts until Preview and Start Download."
-                ),
-                style="Muted.TLabel",
-            ).pack(side="left")
-
-            _render_page()
-            q_entry.focus_set()
-            win.bind("<Escape>", lambda _event: win.destroy())
+            ManifestInspectDialog(
+                self.root,
+                manifest_name=manifest.name,
+                files=files,
+                base_dir=getattr(manifest, "_base_dir", None),
+                format_bytes=_format_bytes,
+                on_select_target=_select_target,
+                on_install_tooltips=self._install_control_tooltips,
+                colors=COLORS,
+            )
 
         self._run_in_background(_task, on_done=_done)
 
@@ -10430,26 +10068,6 @@ class KyoukaAssetExplorerApp:
             )
 
         self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
-
-    # ------------------------------------------------------------------
-    # Actions: Glossary & Decoder
-    # ------------------------------------------------------------------
-    def _run_decoder(self) -> None:
-        target = self.decode_input_var.get().strip()
-        lines = explain_asset_name(target) if target else ["Enter an asset path or numeric ID."]
-        self.decode_output.configure(state="normal")
-        self.decode_output.delete("1.0", "end")
-        self.decode_output.insert("1.0", "\n".join(f"• {line}" for line in lines))
-        self.decode_output.configure(state="disabled")
-
-    def _populate_glossary_table(self, keyword: str) -> None:
-        for child in self.gloss_tree.get_children():
-            self.gloss_tree.delete(child)
-        terms = search_glossary(keyword) if keyword.strip() else ASSET_GLOSSARY
-        for term in terms:
-            self.gloss_tree.insert(
-                "", "end", values=(term.scope, term.code, term.meaning, term.notes)
-            )
 
     # ------------------------------------------------------------------
     # Actions: Retry Failed
