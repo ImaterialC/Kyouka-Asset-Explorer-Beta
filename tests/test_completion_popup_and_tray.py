@@ -205,12 +205,16 @@ class CompletionPopupAndTrayTests(unittest.TestCase):
             "import src.ui.glossary_tab; "
             "import src.ui.manifests_tab; "
             "import src.ui.manifest_inspect_dialog; "
+            "import src.ui.settings_tab; "
+            "import src.ui.metadata_tab; "
+            "import src.ui.metadata_dialogs; "
             "import src.ui.local_converter_tab; "
             "import src.ui.quick_guide_dialog; "
             "assert 'PIL' not in sys.modules; "
             "import src.ui.tray_controller; "
             "import src.ui.completion_dialog; "
             "assert 'pystray' not in sys.modules; "
+            "assert 'UnityPy' not in sys.modules; "
             "assert 'src.gui' not in sys.modules"
         )
         proc = subprocess.run(

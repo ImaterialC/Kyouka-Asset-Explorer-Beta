@@ -622,6 +622,7 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
     def test_tooltip_modules_stay_light_and_localized(self) -> None:
         ui_dir = Path(__file__).resolve().parents[1] / "src" / "ui"
+        forbidden_runtime_deps = {"gui", "config", "dataminer", "UnityPy"}
         for name in (
             "palette.py",
             "tooltips.py",
@@ -632,6 +633,9 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
             "glossary_tab.py",
             "manifests_tab.py",
             "manifest_inspect_dialog.py",
+            "settings_tab.py",
+            "metadata_tab.py",
+            "metadata_dialogs.py",
         ):
             with self.subTest(module=name):
                 source = (ui_dir / name).read_text(encoding="utf-8")
@@ -641,18 +645,19 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                 )
                 for node in ast.walk(ast.parse(source)):
                     if (
-                        name.endswith("_tab.py") or name == "manifest_inspect_dialog.py"
+                        name.endswith("_tab.py")
+                        or name in {"manifest_inspect_dialog.py", "metadata_dialogs.py"}
                     ) and isinstance(node, (ast.Import, ast.ImportFrom)):
                         modules = [alias.name for alias in node.names]
                         if isinstance(node, ast.ImportFrom):
                             modules.append(node.module or "")
                         for module in modules:
-                            self.assertFalse({"gui", "config", "dataminer"}.intersection(module.split(".")))
+                            self.assertFalse(forbidden_runtime_deps.intersection(module.split(".")))
                     if isinstance(node, ast.Import):
                         for alias in node.names:
-                            self.assertNotIn(alias.name.split(".")[0], {"PIL", "pystray"})
+                            self.assertNotIn(alias.name.split(".")[0], {"PIL", "pystray", "UnityPy"})
                     elif isinstance(node, ast.ImportFrom):
-                        self.assertNotIn((node.module or "").split(".")[0], {"PIL", "pystray"})
+                        self.assertNotIn((node.module or "").split(".")[0], {"PIL", "pystray", "UnityPy"})
 
     def test_ui_modules_do_not_import_gui_and_no_tuple_pady_on_tk_label(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]

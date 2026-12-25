@@ -104,6 +104,14 @@ Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/local_converter_tab.
 
 ---
 
+## M-09.7 Settings, Metadata, and Metadata Result Dialogs
+
+Modules: `src/ui/settings_tab.py`, `src/ui/metadata_tab.py`, and `src/ui/metadata_dialogs.py`; application orchestration remains in `src/gui.py`.
+
+- **Settings tab (`SettingsTab`):** owns Settings controls, provider and custom-URL state, TypeTree browse/clear controls, and registered tooltips. `src/gui.py` supplies application values and callbacks and retains settings persistence, codec detection, and reset behavior.
+- **Metadata tab (`MetadataTab`):** owns category/search controls, result and detail views, the alias banner, DB availability gating, and export menu. Result rows preserve source identity with `iid=str(index)`; when the Master DB is unavailable, DB-backed actions and export entries 0–3 are disabled while indexed Unity text export remains available.
+- **Metadata result dialogs (`MetadataUnityCrossRefDialog`, `MetadataAssetMatchesDialog`):** own cross-reference and supporting CDN match result windows. Selection changes, Escape, and window close dispatch no application action; explicit inspect, use-target, queue, and download controls invoke injected callbacks. Existing eligibility and callback-result close behavior remains in the dialogs.
+
 ## M-09.6 Glossary, Manifests, and Manifest Contents UI
 
 Modules: `src/ui/glossary_tab.py`, `src/ui/manifests_tab.py`, `src/ui/manifest_inspect_dialog.py`, with orchestration retained in `src/gui.py`.
