@@ -43,6 +43,27 @@ class GuiLocalizationContractTests(unittest.TestCase):
             self.assertIn("⌫", tab_source)
             self.assertIn("⇩", tab_source)
 
+        with self.subTest(module="glossary_tab"):
+            tab_source = (src_dir / "ui" / "glossary_tab.py").read_text(encoding="utf-8")
+            self.assertIn("Developer Codenames", tab_source)
+            self.assertIn("Search Aliases", tab_source)
+            self.assertIn("Search Terms:", tab_source)
+            self.assertIn("Decode", tab_source)
+
+        with self.subTest(module="manifests_tab"):
+            tab_source = (src_dir / "ui" / "manifests_tab.py").read_text(encoding="utf-8")
+            self.assertIn("Load Manifests", tab_source)
+            self.assertIn("Force Refresh", tab_source)
+            self.assertIn("Inspect Manifest", tab_source)
+            self.assertIn("Send to Download Tab (Edit Filters)", tab_source)
+            self.assertIn("Download Selected Manifests", tab_source)
+
+        with self.subTest(module="manifest_inspect_dialog"):
+            tab_source = (src_dir / "ui" / "manifest_inspect_dialog.py").read_text(encoding="utf-8")
+            self.assertIn("Search name or CDN path:", tab_source)
+            self.assertIn("Filename Is Not Unique", tab_source)
+            self.assertIn("Original CDN Path Unavailable", tab_source)
+
         legacy_labels = (
             "Thread Download Paralel",
             "Connect Timeout (detik)",

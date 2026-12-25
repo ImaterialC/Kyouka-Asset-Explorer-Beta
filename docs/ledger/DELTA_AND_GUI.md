@@ -104,6 +104,15 @@ Modules: `src/gui.py`, `src/progress_telemetry.py`, `src/ui/local_converter_tab.
 
 ---
 
+## M-09.6 Glossary, Manifests, and Manifest Contents UI
+
+Modules: `src/ui/glossary_tab.py`, `src/ui/manifests_tab.py`, `src/ui/manifest_inspect_dialog.py`, with orchestration retained in `src/gui.py`.
+
+- **Glossary tab (`GlossaryTab`):** owns the decoder controls and output, Developer Codenames search/table, and nested Search Aliases panel. Codenames populate in memory at construction; Search Aliases resolve lazily on first selection and refresh only after population. `dispose()` removes the search trace.
+- **Manifests tab (`ManifestsTab`):** owns load/refresh/search/count controls, manifest rows, and action buttons. Filtering preserves each source manifest index as `iid=str(index)`; `clear()` removes rows and reports `0 / 0 manifests`.
+- **Manifest Contents dialog (`ManifestInspectDialog`):** owns bounded 250-row pagination, name and original CDN path search, and guarded target dispatch. Missing paths render as unavailable. Escape, window close, and selection changes do not dispatch a target; only a validated unique double-click can hand off an exact raw path.
+- **Application boundary:** `src/gui.py` retains manifest provenance/version state, app job orchestration, and guarded callbacks, while the extracted `src/ui/` modules own their widgets and view behavior. The modules directly import none of `src.gui`, `src.config`, `src.dataminer`, `PIL`, `pystray`, or `UnityPy`; existing eager sibling imports in `src/ui/__init__.py` remain unchanged.
+
 ## GUI tooltips and beginner guidance
 
 - The GUI installs delayed hover tooltips recursively for buttons, checkboxes, radio buttons, entries, spinboxes, comboboxes, scales, tree views, notebooks, clickable labels, scrollbars, listboxes, and text widgets, plus an explicit per-widget registry (`_explicit_widget_tooltips`) checked first in `_tooltip_widget_text()` so every Settings tab control, CDB panel control (buttons, entries, comboboxes, 12 category checkboxes in a 4x3 grid, including `Talent / Knight` and `Abyss / Deep`, and Stage A banner), and Explorer control (`Clear Filter`, `Treeview`, toolbar/footer actions) receives a distinct, accurate English explanation (`Audio Codec:` / `Video Codec:` tooltips carry `vgmstream-cli` / `UsmToolkit` and ADX `vgmstream\test.exe` details while keeping visible labels clean), while the global `"Browse..."` fallback remains workspace-neutral.

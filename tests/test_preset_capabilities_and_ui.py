@@ -622,7 +622,17 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
 
     def test_tooltip_modules_stay_light_and_localized(self) -> None:
         ui_dir = Path(__file__).resolve().parents[1] / "src" / "ui"
-        for name in ("palette.py", "tooltips.py", "quick_guide_dialog.py", "failed_tab.py", "spine_tab.py", "log_tab.py"):
+        for name in (
+            "palette.py",
+            "tooltips.py",
+            "quick_guide_dialog.py",
+            "failed_tab.py",
+            "spine_tab.py",
+            "log_tab.py",
+            "glossary_tab.py",
+            "manifests_tab.py",
+            "manifest_inspect_dialog.py",
+        ):
             with self.subTest(module=name):
                 source = (ui_dir / name).read_text(encoding="utf-8")
                 self.assertNotRegex(
@@ -630,7 +640,9 @@ class PresetCapabilitiesAndUiTests(unittest.TestCase):
                     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]",
                 )
                 for node in ast.walk(ast.parse(source)):
-                    if name.endswith("_tab.py") and isinstance(node, (ast.Import, ast.ImportFrom)):
+                    if (
+                        name.endswith("_tab.py") or name == "manifest_inspect_dialog.py"
+                    ) and isinstance(node, (ast.Import, ast.ImportFrom)):
                         modules = [alias.name for alias in node.names]
                         if isinstance(node, ast.ImportFrom):
                             modules.append(node.module or "")

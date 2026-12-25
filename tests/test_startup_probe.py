@@ -390,10 +390,8 @@ assert app._automatic_probe.cancel.is_set()
         app = self.app
         app._loaded_manifests = []
         app._loaded_manifests_version = None
-        app.manifest_search_var = SimpleNamespace(get=lambda: "")
-        app.manifest_tree = Mock()
-        app.manifest_tree.get_children.return_value = ()
-        app.manifest_count_var = Mock()
+        app._manifests_tab_ui = Mock()
+        app._manifests_tab_ui.get_selected_indices.return_value = ()
         app.progress_pct_var = Mock()
         app._run_in_background = Mock()
         app._set_busy = lambda busy: setattr(app, "_busy", busy)
@@ -441,7 +439,7 @@ assert app._automatic_probe.cancel.is_set()
         # Reset cached _dm to prove _inspect_selected_manifest passes reviewed_version=10068510 directly
         # without re-running discovery or reading the None header.
         app._dm = None
-        app.manifest_tree.selection.return_value = ("0",)
+        app._manifests_tab_ui.get_selected_indices.return_value = (0,)
         app._run_in_background.reset_mock()
         with (
             patch.object(vf, "_discover_version", side_effect=AssertionError("must not re-discover")),
@@ -471,14 +469,14 @@ assert app._automatic_probe.cancel.is_set()
             return tree
 
         with (
-            patch("src.gui.tk.Toplevel", side_effect=fake_toplevel),
-            patch("src.gui.tk.StringVar", return_value=Mock(get=lambda: "")),
-            patch("src.gui.ttk.Frame", return_value=Mock()),
-            patch("src.gui.ttk.Label", return_value=Mock()),
-            patch("src.gui.ttk.Entry", return_value=Mock()),
-            patch("src.gui.ttk.Button", return_value=Mock()),
-            patch("src.gui.ttk.Treeview", side_effect=fake_treeview),
-            patch("src.gui.ttk.Scrollbar", return_value=Mock()),
+            patch("src.ui.manifest_inspect_dialog.tk.Toplevel", side_effect=fake_toplevel),
+            patch("src.ui.manifest_inspect_dialog.tk.StringVar", return_value=Mock(get=lambda: "")),
+            patch("src.ui.manifest_inspect_dialog.ttk.Frame", return_value=Mock()),
+            patch("src.ui.manifest_inspect_dialog.ttk.Label", return_value=Mock()),
+            patch("src.ui.manifest_inspect_dialog.ttk.Entry", return_value=Mock()),
+            patch("src.ui.manifest_inspect_dialog.ttk.Button", return_value=Mock()),
+            patch("src.ui.manifest_inspect_dialog.ttk.Treeview", side_effect=fake_treeview),
+            patch("src.ui.manifest_inspect_dialog.ttk.Scrollbar", return_value=Mock()),
         ):
             inspect_done((inspect_ver, inspect_files))
 
@@ -506,10 +504,8 @@ assert app._automatic_probe.cancel.is_set()
         app = self.app
         app._loaded_manifests = []
         app._loaded_manifests_version = None
-        app.manifest_search_var = SimpleNamespace(get=lambda: "")
-        app.manifest_tree = Mock()
-        app.manifest_tree.get_children.return_value = ()
-        app.manifest_count_var = Mock()
+        app._manifests_tab_ui = Mock()
+        app._manifests_tab_ui.get_selected_indices.return_value = ()
         app.progress_pct_var = Mock()
         app._run_in_background = Mock()
         app.literal_search_var = Mock()
@@ -567,7 +563,7 @@ assert app._automatic_probe.cancel.is_set()
         self.assertEqual(app._loaded_manifests_version, 150)
         self.assertEqual(app._effective_truth_version(), 200)
 
-        app.manifest_tree.selection.return_value = ("0",)
+        app._manifests_tab_ui.get_selected_indices.return_value = (0,)
         with patch("src.gui.messagebox.showwarning") as warn_box:
             app._send_manifest_to_download_tab()
             warn_box.assert_called_once()

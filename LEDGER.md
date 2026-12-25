@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.137
+**Ledger revision:** 1.0.138
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -24,6 +24,8 @@ The ledger records **current implementation contracts**: architecture, module bo
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
 
 ## Current revision
+
+**1.0.138 — M-09.6.** Glossary and Manifests tab widgets plus the paginated Manifest Contents dialog move to `src/ui/`; application provenance and dispatch remain in `src/gui.py`. See [Delta and GUI](docs/ledger/DELTA_AND_GUI.md#m-096-glossary-manifests-and-manifest-contents-ui).
 
 **1.0.137 — Delta Update G-07 isolation.** Delta discovery, state migration, selection, GUI dispatch and telemetry exclude CDB/signature targets. A clean Batch 1 may resolve explicitly satisfied targets if Batch 2 fails. See [Delta and GUI](docs/ledger/DELTA_AND_GUI.md).
 
