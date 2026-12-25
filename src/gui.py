@@ -120,6 +120,19 @@ from .ui.manifest_inspect_dialog import (
     delta_review_page_indices as _delta_review_page_indices,
 )
 from .ui.manifests_tab import ManifestsTab
+from .ui.metadata_dialogs import (
+    MetadataAssetMatchesDialog,
+    MetadataUnityCrossRefDialog,
+)
+from .ui.metadata_tab import (
+    MetadataTab,
+    apply_metadata_alias_banner,
+    apply_metadata_availability,
+    apply_metadata_category_controls,
+    populate_metadata_tree,
+    write_metadata_detail,
+)
+from .ui.settings_tab import SettingsTab, apply_master_db_custom_url_state
 from .ui.spine_tab import SpineTab
 from .ui.local_converter_tab import LocalConvertRequest, LocalConverterTab
 from .ui.palette import COLORS, DANGER_TOOLTIP_COLORS, is_danger_tooltip
@@ -136,7 +149,7 @@ from .ui import (
     DownloadRightPanelWidgets,
     ExplorerTabWidgets,
     GlossaryAliasesPanelWidgets,
-    MetadataFooterWidgets,
+    MetadataFooterWidgets,  # noqa: F401 - compatibility export
     ProgressTelemetryFooter,
     SubtreeScrollController,
     TRAY_ACTION_QUIT,
@@ -145,7 +158,7 @@ from .ui import (
     attach_subtree_mousewheel,
     build_download_right_panel,
     build_explorer_tab,
-    build_metadata_footer,
+    build_metadata_footer,  # noqa: F401 - compatibility export
     build_progress_telemetry_footer,
     cdb_export_scope_code,
     cdb_export_scope_label,
@@ -537,6 +550,8 @@ class KyoukaAssetExplorerApp:
         self._glossary_aliases_widgets: GlossaryAliasesPanelWidgets | None = None
         self._glossary_tab_ui: GlossaryTab | None = None
         self._manifests_tab_ui: ManifestsTab | None = None
+        self._settings_tab_ui: SettingsTab | None = None
+        self._metadata_tab_ui: MetadataTab | None = None
         self._local_converter_tab: LocalConverterTab | None = None
         self._support_dialog: SupportAuthorDialog | None = None
         self._completion_dialog: DownloadCompleteDialog | None = None
@@ -2329,469 +2344,88 @@ class KyoukaAssetExplorerApp:
     # Tab 7: Settings (kyouka_config.json)
     # ------------------------------------------------------------------
     def _build_tab_settings(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=(8, 6))
-        self.notebook.add(tab, text="Settings")
-        tab.columnconfigure(0, weight=1)
-        tab.columnconfigure(1, weight=1)
-
-        # Left: Paths & Stability
-        left = ttk.LabelFrame(tab, text="Output Folder, External Tools & Stability", padding=(8, 6))
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-        left.columnconfigure(1, weight=1)
-
-        self.set_output_dir = tk.StringVar()
-        self.set_vgm_path = tk.StringVar()
-        self.set_usm_path = tk.StringVar()
-        self.set_typetree_path = tk.StringVar()
-        self.set_workers = tk.IntVar(value=self.settings.max_workers)
-        self.set_convert_workers = tk.IntVar(value=self.settings.max_convert_workers)
-        self.set_conn_timeout = tk.IntVar(value=15)
-        self.set_read_timeout = tk.IntVar(value=45)
-        self.set_retries = tk.IntVar(value=4)
-        self.set_conv_timeout = tk.IntVar(value=180)
-        self.set_version = tk.StringVar(value="auto")
-        self.set_master_db_source = tk.StringVar(value="Official Direct CDN (0003.cdb)")
-        self.set_master_db_custom_url = tk.StringVar(value="")
-
-        out_dir_label = ttk.Label(left, text="Output Folder:", style="Card.TLabel")
-        out_dir_label.grid(row=0, column=0, sticky="w", pady=2)
-        self.set_output_dir_entry = ttk.Entry(left, textvariable=self.set_output_dir, width=14)
-        self.set_output_dir_entry.grid(row=0, column=1, sticky="ew", padx=6)
-        self.btn_browse_output_dir = ttk.Button(left, text="Browse...", command=self._browse_output_dir)
-        self.btn_browse_output_dir.grid(row=0, column=2)
-
-        ext_tools_box = ttk.LabelFrame(left, text="External Media Tools", padding=(6, 4))
-        ext_tools_box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(2, 4))
-        ext_tools_box.columnconfigure(1, weight=1)
-
-        self.audio_codec_label = ttk.Label(ext_tools_box, text="Audio Codec:", style="Card.TLabel")
-        self.audio_codec_label.grid(row=0, column=0, sticky="w", pady=2)
-        self.set_vgm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_vgm_path, width=14)
-        self.set_vgm_entry.grid(row=0, column=1, sticky="ew", padx=6, pady=2)
-        self.btn_browse_vgm = ttk.Button(
-            ext_tools_box,
-            text="Browse...",
-            command=lambda: self._browse_exe(self.set_vgm_path, "vgmstream-cli"),
+        effective_process_limit = min(MAX_CONVERSION_WORKERS, available_cpu_count())
+        self._settings_tab_ui = SettingsTab(
+            self.notebook,
+            download_modes=[m.value for m in DownloadMode],
+            default_download_mode=DownloadMode.SKIP.value,
+            image_formats=[".png", ".webp", ".jpg"],
+            master_db_provider_labels=tuple(
+                label for label, _ in MASTER_DB_PROVIDER_LABELS
+            ),
+            default_master_db_source="Official Direct CDN (0003.cdb)",
+            max_download_workers=MAX_DOWNLOAD_WORKERS,
+            effective_process_limit=effective_process_limit,
+            max_conversion_workers_cap=MAX_CONVERSION_WORKERS,
+            initial_max_workers=self.settings.max_workers,
+            initial_max_convert_workers=self.settings.max_convert_workers,
+            on_browse_output_dir=self._browse_output_dir,
+            on_browse_vgm=lambda: self._browse_exe(self.set_vgm_path, "vgmstream-cli"),
+            on_browse_usm=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit"),
+            on_auto_detect_codecs=self._auto_detect_codecs,
+            on_codec_entry_changed=self._on_codec_entry_changed,
+            on_browse_typetree_file=self._browse_typetree_file,
+            on_browse_typetree_folder=self._browse_typetree_folder,
+            on_clear_typetree_path=self._clear_typetree_path,
+            on_save_settings=self._save_settings_from_tab,
+            on_reset_settings=self._reset_settings_to_default,
+            register_tooltip=self._register_widget_tooltip,
         )
-        self.btn_browse_vgm.grid(row=0, column=2, pady=2)
-
-        self.video_codec_label = ttk.Label(ext_tools_box, text="Video Codec:", style="Card.TLabel")
-        self.video_codec_label.grid(row=1, column=0, sticky="w", pady=2)
-        self.set_usm_entry = ttk.Entry(ext_tools_box, textvariable=self.set_usm_path, width=14)
-        self.set_usm_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=2)
-        self.btn_browse_usm = ttk.Button(
-            ext_tools_box,
-            text="Browse...",
-            command=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit"),
-        )
-        self.btn_browse_usm.grid(row=1, column=2, pady=2)
-
-        self.btn_auto_detect_codecs = ttk.Button(
-            ext_tools_box,
-            text="Auto-Detect",
-            command=self._auto_detect_codecs,
-        )
-        self.btn_auto_detect_codecs.grid(row=2, column=0, sticky="w", pady=(4, 0))
-
+        ui = self._settings_tab_ui
+        self.notebook.add(ui.frame, text="Settings")
         if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
             self._auto_detected_codec_paths = {}
-        self.set_vgm_path.trace_add(
-            "write",
-            lambda *_: self._on_codec_entry_changed("audio", self.set_vgm_path),
-        )
-        self.set_usm_path.trace_add(
-            "write",
-            lambda *_: self._on_codec_entry_changed("video", self.set_usm_path),
-        )
 
-        effective_process_limit = min(MAX_CONVERSION_WORKERS, available_cpu_count())
-        spin_rows = [
-            (
-                "Parallel Download Threads (1-12):",
-                self.set_workers,
-                1,
-                MAX_DOWNLOAD_WORKERS,
-                (
-                    "Maximum concurrent HTTP download threads (1-12). Network I/O concurrency; "
-                    "does not affect CPU parsing/conversion worker count."
-                ),
-            ),
-            (
-                f"Parse / Convert Processes (1-{effective_process_limit}, max 8):",
-                self.set_convert_workers,
-                1,
-                effective_process_limit,
-                (
-                    f"Maximum separate Python worker processes for Unity bundle inspection and asset conversion "
-                    f"(1-{effective_process_limit}, application safety cap 8). Higher counts speed up CPU work but use more RAM."
-                ),
-            ),
-            (
-                "Connect Timeout (seconds):",
-                self.set_conn_timeout,
-                3,
-                120,
-                "Maximum seconds to wait when opening a CDN or Master DB TCP/TLS connection before retrying.",
-            ),
-            (
-                "Read Timeout (seconds):",
-                self.set_read_timeout,
-                5,
-                300,
-                "Maximum seconds to wait for the next response chunk while streaming a manifest, bundle, or media file.",
-            ),
-            (
-                "Maximum Auto-Retries:",
-                self.set_retries,
-                0,
-                10,
-                "Number of automatic retry attempts (0-10) for transient HTTP or network errors before recording a failed download.",
-            ),
-            (
-                "Converter Timeout (seconds):",
-                self.set_conv_timeout,
-                15,
-                900,
-                "Maximum seconds allowed per external audio/video converter invocation (vgmstream-cli or UsmToolkit) before cancellation.",
-            ),
-        ]
-        settings_widgets: list[tk.Misc] = [
-            out_dir_label,
-            self.set_output_dir_entry,
-            self.btn_browse_output_dir,
-            self.audio_codec_label,
-            self.set_vgm_entry,
-            self.btn_browse_vgm,
-            self.video_codec_label,
-            self.set_usm_entry,
-            self.btn_browse_usm,
-            self.btn_auto_detect_codecs,
-        ]
-        for idx, (label, var, lo, hi, tip) in enumerate(spin_rows, start=2):
-            spin_lbl = ttk.Label(left, text=label, style="Card.TLabel")
-            spin_lbl.grid(row=idx, column=0, sticky="w", pady=2)
-            spin_box = ttk.Spinbox(left, from_=lo, to=hi, textvariable=var, width=10)
-            spin_box.grid(row=idx, column=1, sticky="w", padx=6)
-            self._register_widget_tooltip(spin_lbl, tip)
-            self._register_widget_tooltip(spin_box, tip)
-            settings_widgets.extend((spin_lbl, spin_box))
+        self.set_output_dir = ui.set_output_dir
+        self.set_vgm_path = ui.set_vgm_path
+        self.set_usm_path = ui.set_usm_path
+        self.set_typetree_path = ui.set_typetree_path
+        self.set_workers = ui.set_workers
+        self.set_convert_workers = ui.set_convert_workers
+        self.set_conn_timeout = ui.set_conn_timeout
+        self.set_read_timeout = ui.set_read_timeout
+        self.set_retries = ui.set_retries
+        self.set_conv_timeout = ui.set_conv_timeout
+        self.set_version = ui.set_version
+        self.set_master_db_source = ui.set_master_db_source
+        self.set_master_db_custom_url = ui.set_master_db_custom_url
+        self.set_mode = ui.set_mode
+        self.set_img_fmt = ui.set_img_fmt
+        self.set_enable_conv = ui.set_enable_conv
+        self.set_conv_img = ui.set_conv_img
+        self.set_conv_story = ui.set_conv_story
+        self.set_conv_text = ui.set_conv_text
+        self.set_conv_spine = ui.set_conv_spine
+        self.set_conv_audio = ui.set_conv_audio
+        self.set_conv_video = ui.set_conv_video
+        self.set_minimize_to_tray_on_close = ui.set_minimize_to_tray_on_close
+        self.set_bring_to_front_on_finish = ui.set_bring_to_front_on_finish
 
-        version_lbl = ttk.Label(left, text="TruthVersion ('auto' / number):", style="Card.TLabel")
-        version_lbl.grid(row=8, column=0, sticky="w", pady=2)
-        self.set_version_entry = ttk.Entry(left, textvariable=self.set_version, width=16)
-        self.set_version_entry.grid(row=8, column=1, sticky="w", padx=6)
-
-        db_source_box = ttk.LabelFrame(left, text="Master DB Source", padding=(6, 4))
-        db_source_box.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(4, 0))
-        db_source_box.columnconfigure(1, weight=1)
-        db_provider_lbl = ttk.Label(db_source_box, text="Provider:", style="Card.TLabel")
-        db_provider_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
-        self.master_db_source_combo = ttk.Combobox(
-            db_source_box, textvariable=self.set_master_db_source,
-            values=tuple(label for label, _ in MASTER_DB_PROVIDER_LABELS),
-            state="readonly", width=24,
-        )
-        self.master_db_source_combo.grid(row=0, column=1, sticky="w", pady=2)
-        self.master_db_source_combo.bind(
-            "<<ComboboxSelected>>", self._on_master_db_source_changed
-        )
-        db_provider_tip = (
-            "Choose which provider supplies the Master DB. Official Direct CDN (0003.cdb) is the default "
-            "(derives a read-only SQLite cache in master_cdb_derived.db from the official JP CDN). "
-            "Third-Party Mirror and Custom URL store a separate master.db and remain selectable fallback providers. "
-            "Custom URL accepts a direct HTTPS download endpoint returning a valid SQLite Master DB."
-        )
-        db_url_lbl = ttk.Label(db_source_box, text="Custom HTTPS URL:", style="Card.TLabel")
-        db_url_lbl.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
-        self.master_db_custom_url_entry = ttk.Entry(
-            db_source_box, textvariable=self.set_master_db_custom_url, width=14
-        )
-        self.master_db_custom_url_entry.grid(
-            row=1, column=1, columnspan=2, sticky="ew", pady=3
-        )
-        db_url_tip = (
-            "Enabled only when Custom URL is selected. Enter a direct HTTPS URL that returns the SQLite database file itself, "
-            "not a web page or repository landing page. The updater checks HEAD headers before downloading, then validates SQLite integrity and required schema."
-        )
-        self._on_master_db_source_changed()
-
-        # Right: Default Conversion & Save
-        right = ttk.LabelFrame(tab, text="Default Conversion & Format", padding=(8, 6))
-        right.grid(row=0, column=1, sticky="nsew")
-        right.columnconfigure(1, weight=1)
-
-        self.set_mode = tk.StringVar(value=DownloadMode.SKIP.value)
-        self.set_img_fmt = tk.StringVar(value=".png")
-        self.set_enable_conv = tk.BooleanVar(value=False)
-        self.set_conv_img = tk.BooleanVar(value=True)
-        self.set_conv_story = tk.BooleanVar(value=True)
-        self.set_conv_text = tk.BooleanVar(value=True)
-        self.set_conv_spine = tk.BooleanVar(value=False)
-        self.set_conv_audio = tk.BooleanVar(value=False)
-        self.set_conv_video = tk.BooleanVar(value=False)
-        self.set_minimize_to_tray_on_close = tk.BooleanVar(value=False)
-        self.set_bring_to_front_on_finish = tk.BooleanVar(value=False)
-
-        mode_lbl = ttk.Label(right, text="Existing File Mode:", style="Card.TLabel")
-        mode_lbl.grid(row=0, column=0, sticky="w", pady=2)
-        self.set_mode_combo = ttk.Combobox(
-            right,
-            textvariable=self.set_mode,
-            state="readonly",
-            values=[m.value for m in DownloadMode],
-            width=16,
-        )
-        self.set_mode_combo.grid(row=0, column=1, sticky="w", padx=6)
-
-        img_fmt_lbl = ttk.Label(right, text="Image Format:", style="Card.TLabel")
-        img_fmt_lbl.grid(row=1, column=0, sticky="w", pady=2)
-        self.set_img_fmt_combo = ttk.Combobox(
-            right,
-            textvariable=self.set_img_fmt,
-            state="readonly",
-            values=[".png", ".webp", ".jpg"],
-            width=16,
-        )
-        self.set_img_fmt_combo.grid(row=1, column=1, sticky="w", padx=6)
-
-        toggles = [
-            (
-                "Enable automatic conversion after download",
-                self.set_enable_conv,
-                "Master conversion switch: run enabled extractors/converters after each raw file is verified. Disable to keep raw downloads only.",
-            ),
-            (
-                "Convert Unity Images (.unity3d -> png/webp)",
-                self.set_conv_img,
-                "Extract Texture2D and Sprite assets from Unity AssetBundles (plus NGUI UIAtlas .atlas.json metadata when present).",
-            ),
-            (
-                "Convert Storydata Dialog (.unity3d -> .json)",
-                self.set_conv_story,
-                "Deserialize Story dialogue scripts and Elements.SubtitleData movie subtitles into structured JSON alongside raw files.",
-            ),
-            (
-                "Extract TextAssets (.txt)",
-                self.set_conv_text,
-                "Export readable Unity TextAsset payloads (including consttext, .lipsync.json, .atlas, and .subtitle.json exports) without replacing raw bundles.",
-            ),
-            (
-                "Extract Spine (.cysp/.skel)",
-                self.set_conv_spine,
-                "Extract Spine skeleton files (.cysp, .skel, .skel.bytes) and companion assets from Unity AssetBundles.",
-            ),
-            (
-                "Convert Audio (.awb -> .wav, requires vgmstream)",
-                self.set_conv_audio,
-                "Decode Criware .awb audio archives to .wav using the configured or auto-detected Audio Codec (vgmstream-cli).",
-            ),
-            (
-                "Convert Video (.usm -> .mp4, requires UsmToolkit)",
-                self.set_conv_video,
-                "Remux Criware .usm cutscene videos to .mp4 using the configured or auto-detected Video Codec (UsmToolkit).",
-            ),
-        ]
-        self.set_conv_checks: list[ttk.Checkbutton] = []
-        for idx, (label, var, tip) in enumerate(toggles, start=2):
-            cb = ttk.Checkbutton(right, text=label, variable=var)
-            cb.grid(row=idx, column=0, columnspan=2, sticky="w", pady=1)
-            self._register_widget_tooltip(cb, tip)
-            self.set_conv_checks.append(cb)
-            settings_widgets.append(cb)
-
-        ttk.Separator(right, orient="horizontal").grid(
-            row=9, column=0, columnspan=2, sticky="ew", pady=(4, 4)
-        )
-        self.set_minimize_tray_check = ttk.Checkbutton(
-            right,
-            text="Minimize to tray when closing window (X)",
-            variable=self.set_minimize_to_tray_on_close,
-        )
-        self.set_minimize_tray_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=1)
-        minimize_tray_tip = (
-            "Opt-in: when enabled, clicking the window Close (X) button hides Kyouka to the system tray "
-            "instead of exiting. Use Options -> Exit Kyouka or the tray menu to quit."
-        )
-        self._register_widget_tooltip(self.set_minimize_tray_check, minimize_tray_tip)
-        settings_widgets.append(self.set_minimize_tray_check)
-
-        self.set_bring_front_check = ttk.Checkbutton(
-            right,
-            text="Bring window to front when datamine finishes",
-            variable=self.set_bring_to_front_on_finish,
-        )
-        self.set_bring_front_check.grid(row=11, column=0, columnspan=2, sticky="w", pady=1)
-        bring_front_tip = (
-            "Opt-in: when enabled, finishing a background datamine restores a minimized or tray-hidden "
-            "window to the front and raises the completion summary. When disabled (default), Kyouka sends "
-            "a tray toast and flashes the taskbar without stealing focus."
-        )
-        self._register_widget_tooltip(self.set_bring_front_check, bring_front_tip)
-        settings_widgets.append(self.set_bring_front_check)
-
-        ttk.Separator(right, orient="horizontal").grid(
-            row=12, column=0, columnspan=2, sticky="ew", pady=(4, 4)
-        )
-        typetree_box = ttk.Frame(right, style="Card.TFrame")
-        typetree_box.grid(row=13, column=0, columnspan=2, sticky="ew")
-        typetree_box.columnconfigure(1, weight=1)
-        self.typetree_label = ttk.Label(
-            typetree_box, text="TypeTree / DummyDll:", style="Card.TLabel"
-        )
-        self.typetree_label.grid(row=0, column=0, sticky="w", padx=(0, 6))
-        self.set_typetree_entry = ttk.Entry(
-            typetree_box, textvariable=self.set_typetree_path, width=18
-        )
-        self.set_typetree_entry.grid(row=0, column=1, sticky="ew")
-        typetree_btns = ttk.Frame(typetree_box, style="Card.TFrame")
-        typetree_btns.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.btn_browse_typetree_file = ttk.Button(
-            typetree_btns,
-            text="Browse File...",
-            width=12,
-            command=self._browse_typetree_file,
-        )
-        self.btn_browse_typetree_file.grid(row=0, column=0, sticky="w", padx=(0, 4))
-        self.btn_browse_typetree_folder = ttk.Button(
-            typetree_btns,
-            text="Browse Folder...",
-            width=14,
-            command=self._browse_typetree_folder,
-        )
-        self.btn_browse_typetree_folder.grid(row=0, column=1, sticky="w", padx=(0, 4))
-        self.btn_clear_typetree = ttk.Button(
-            typetree_btns,
-            text="Clear",
-            width=6,
-            command=self._clear_typetree_path,
-        )
-        self.btn_clear_typetree.grid(row=0, column=2, sticky="w")
-
-        btn_save_row = ttk.Frame(tab, style="Card.TFrame", padding=(6, 4))
-        btn_save_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        self.btn_save_settings = ttk.Button(
-            btn_save_row,
-            text="Save Settings to kyouka_config.json",
-            style="Primary.TButton",
-            command=self._save_settings_from_tab,
-        )
-        self.btn_save_settings.pack(side="left", padx=(0, 8))
-        self.btn_reset_settings = ttk.Button(
-            btn_save_row,
-            text="Reset to Defaults",
-            command=self._reset_settings_to_default,
-        )
-        self.btn_reset_settings.pack(side="left")
-
-        output_tip = (
-            "Root folder where downloaded raw CDN files, manifests, Delta state, and extracted/converted derivatives are stored."
-        )
-        audio_codec_tip = (
-            "Optional explicit path to the Audio Codec executable (vgmstream-cli) used to convert .awb audio to .wav. "
-            "Leave blank to auto-detect from PATH or the application directory."
-        )
-        video_codec_tip = (
-            "Optional explicit path to the Video Codec executable (UsmToolkit) used to convert .usm cutscenes to .mp4. "
-            "Leave blank to auto-detect from bundled usmtoolkit/ or PATH. "
-            "ADX-audio .usm files also require vgmstream\\test.exe beside UsmToolkit.exe "
-            "(copy vgmstream-cli.exe to vgmstream\\test.exe if missing)."
-        )
-        auto_detect_tip = (
-            "Probe bundled directories and system PATH for Audio Codec (vgmstream-cli) and Video Codec (UsmToolkit) "
-            "executable files (file presence check only), populating blank fields while preserving any valid custom override."
-        )
-        version_tip = (
-            "Pin a specific game TruthVersion number, or enter 'auto' to detect the latest published CDN TruthVersion at startup."
-        )
-        mode_tip = (
-            "⚠️ Default Existing File Mode for downloads: skip verifies size/MD5, skip_any trusts any non-empty local file, "
-            "and redownload always fetches and replaces."
-        )
-        img_fmt_tip = (
-            "Target image file format (.png, .webp, or .jpg) used when extracting Texture2D and Sprite images from AssetBundles."
-        )
-        save_settings_tip = (
-            "Validate paths, worker limits, and Master DB source, then persist all Settings tab values to kyouka_config.json."
-        )
-        reset_settings_tip = (
-            "⚠️ Restore default application settings and save them to kyouka_config.json. Downloaded assets on disk are not deleted."
-        )
-        typetree_tip = (
-            "Opt-in read-only TypeTree JSON file/folder or DummyDll folder/file for stripped Unity MonoBehaviours. "
-            "Leave blank to use default built-in inspection without TypeTree generation. Changing or clearing this path re-indexes cached bundle scans."
-        )
-        typetree_file_tip = (
-            "Browse for a canonical TypeTree .json file or a single DummyDll .dll file (read-only)."
-        )
-        typetree_folder_tip = (
-            "Browse for a folder containing canonical TypeTree .json files or non-recursive DummyDll .dll files (read-only)."
-        )
-        typetree_clear_tip = (
-            "Clear the TypeTree / DummyDll path to restore default built-in inspection on Save Settings."
-        )
-
-        explicit_pairs: list[tuple[tk.Misc, str]] = [
-            (out_dir_label, output_tip),
-            (self.set_output_dir_entry, output_tip),
-            (
-                self.btn_browse_output_dir,
-                "Choose the root Output Folder using a directory picker. Saved when you click Save Settings.",
-            ),
-            (self.audio_codec_label, audio_codec_tip),
-            (self.set_vgm_entry, audio_codec_tip),
-            (
-                self.btn_browse_vgm,
-                "Browse for a custom vgmstream-cli executable for Audio (.awb -> .wav) conversion.",
-            ),
-            (self.video_codec_label, video_codec_tip),
-            (self.set_usm_entry, video_codec_tip),
-            (
-                self.btn_browse_usm,
-                "Browse for a custom UsmToolkit executable for Video (.usm -> .mp4) conversion.",
-            ),
-            (self.btn_auto_detect_codecs, auto_detect_tip),
-            (version_lbl, version_tip),
-            (self.set_version_entry, version_tip),
-            (db_provider_lbl, db_provider_tip),
-            (self.master_db_source_combo, db_provider_tip),
-            (db_url_lbl, db_url_tip),
-            (self.master_db_custom_url_entry, db_url_tip),
-            (mode_lbl, mode_tip),
-            (self.set_mode_combo, mode_tip),
-            (img_fmt_lbl, img_fmt_tip),
-            (self.set_img_fmt_combo, img_fmt_tip),
-            (self.typetree_label, typetree_tip),
-            (self.set_typetree_entry, typetree_tip),
-            (self.btn_browse_typetree_file, typetree_file_tip),
-            (self.btn_browse_typetree_folder, typetree_folder_tip),
-            (self.btn_clear_typetree, typetree_clear_tip),
-            (self.btn_save_settings, save_settings_tip),
-            (self.btn_reset_settings, reset_settings_tip),
-        ]
-        for widget, tip in explicit_pairs:
-            self._register_widget_tooltip(widget, tip)
-        settings_widgets.extend(
-            [
-                version_lbl,
-                self.set_version_entry,
-                db_provider_lbl,
-                self.master_db_source_combo,
-                db_url_lbl,
-                self.master_db_custom_url_entry,
-                mode_lbl,
-                self.set_mode_combo,
-                img_fmt_lbl,
-                self.set_img_fmt_combo,
-                self.typetree_label,
-                self.set_typetree_entry,
-                self.btn_browse_typetree_file,
-                self.btn_browse_typetree_folder,
-                self.btn_clear_typetree,
-                self.btn_save_settings,
-                self.btn_reset_settings,
-            ]
-        )
-        self._settings_tab_widgets = settings_widgets
+        self.set_output_dir_entry = ui.set_output_dir_entry
+        self.btn_browse_output_dir = ui.btn_browse_output_dir
+        self.audio_codec_label = ui.audio_codec_label
+        self.set_vgm_entry = ui.set_vgm_entry
+        self.btn_browse_vgm = ui.btn_browse_vgm
+        self.video_codec_label = ui.video_codec_label
+        self.set_usm_entry = ui.set_usm_entry
+        self.btn_browse_usm = ui.btn_browse_usm
+        self.btn_auto_detect_codecs = ui.btn_auto_detect_codecs
+        self.set_version_entry = ui.set_version_entry
+        self.master_db_source_combo = ui.master_db_source_combo
+        self.master_db_custom_url_entry = ui.master_db_custom_url_entry
+        self.set_mode_combo = ui.set_mode_combo
+        self.set_img_fmt_combo = ui.set_img_fmt_combo
+        self.set_conv_checks = ui.set_conv_checks
+        self.set_minimize_tray_check = ui.set_minimize_tray_check
+        self.set_bring_front_check = ui.set_bring_front_check
+        self.typetree_label = ui.typetree_label
+        self.set_typetree_entry = ui.set_typetree_entry
+        self.btn_browse_typetree_file = ui.btn_browse_typetree_file
+        self.btn_browse_typetree_folder = ui.btn_browse_typetree_folder
+        self.btn_clear_typetree = ui.btn_clear_typetree
+        self.btn_save_settings = ui.btn_save_settings
+        self.btn_reset_settings = ui.btn_reset_settings
+        self._settings_tab_widgets = ui.widgets
         self._populate_codec_entries_from_settings()
 
     def _on_codec_entry_changed(self, kind: str, var: tk.StringVar) -> None:
@@ -3152,264 +2786,23 @@ class KyoukaAssetExplorerApp:
 
     def _build_tab_metadata(self) -> None:
         """Build a focused, schema-aware browser for metadata stored in master.db."""
-        tab = ttk.Frame(self.notebook, padding=10)
-        self.metadata_tab = tab
-        self.notebook.add(tab, text="Metadata")
-        tab.columnconfigure(0, weight=1)
-        tab.rowconfigure(1, weight=1)
-
-        intro = ttk.LabelFrame(tab, text="Master Database — Metadata Explorer", padding=10)
-        intro.grid(row=0, column=0, sticky="ew")
-        intro.columnconfigure(1, weight=1)
-        intro.columnconfigure(3, weight=1)
-        self.metadata_db_notice_var = tk.StringVar(value="")
-        self.metadata_db_notice_label = ttk.Label(
-            intro,
-            textvariable=self.metadata_db_notice_var,
-            style="MutedBg.TLabel",
-            wraplength=980,
-            justify="left",
-        )
-        self.metadata_db_notice_label.grid(
-            row=0, column=0, columnspan=5, sticky="ew", pady=(0, 6)
-        )
-
-        ttk.Label(intro, text="Category:", style="Card.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 6)
-        )
-        self.metadata_category_var = tk.StringVar(value="All metadata categories")
-        self.metadata_category_combo = ttk.Combobox(
-            intro,
-            textvariable=self.metadata_category_var,
-            state="readonly",
-            values=list(CATEGORY_TABLES),
-            width=29,
-        )
-        self.metadata_category_combo.grid(row=1, column=1, sticky="ew", padx=(0, 8))
-        self._metadata_category_tooltip = HoverTooltip(
-            self.metadata_category_combo,
-            lambda _event: (
-                "All Japanese text scans the actual text values in every database table, "
-                "including fields not named comment or description. Story ID prefixes: "
-                "0 system/other, 1 character, 2 main, 3 guild, 4 special, 5 event, "
-                "6 dear/intimacy, 7 Luna Tower, 9 anniversary/raid. Prefix 5 searches "
-                "both event_story_detail and seven_story_data. Unit Skills follows "
-                "unit_skill_data → skill_data → skill_action."
-            ),
-            delay_ms=90,
-        )
-        self.metadata_category_combo.bind(
-            "<<ComboboxSelected>>",
-            lambda _event: self._on_metadata_category_changed(),
-            add="+",
-        )
-
-        # This picker is populated from the active Master DB's unit_data table.
-        # It is never backed by a hard-coded list of character IDs.
-        self.metadata_unit_var = tk.StringVar(value="")
         self._metadata_units: list[dict[str, Any]] = []
         self._metadata_units_by_label: dict[str, int] = {}
         self._metadata_units_cache_signature: tuple[Any, ...] | None = None
         self._metadata_units_loading = False
         self._metadata_units_request_generation = 0
-        self.metadata_unit_label = ttk.Label(
-            intro, text="Unit:", style="Card.TLabel"
-        )
-        self.metadata_unit_label.grid(
-            row=1, column=2, sticky="w", padx=(8, 6)
-        )
-        self.metadata_unit_combo = ttk.Combobox(
-            intro,
-            textvariable=self.metadata_unit_var,
-            state="disabled",
-            values=(),
-            width=39,
-        )
-        self.metadata_unit_combo.grid(
-            row=1, column=3, columnspan=2, sticky="ew", padx=(0, 0)
-        )
-        self._metadata_unit_tooltip = HoverTooltip(
-            self.metadata_unit_combo,
-            lambda _event: (
-                "Choose a playable Unit from the current Master DB. The list is rebuilt "
-                "from unit_data after the database changes; each choice displays its "
-                "English/Japanese name and exact Unit ID."
-            ),
-            delay_ms=90,
-        )
-        self.metadata_unit_label.grid_remove()
-        self.metadata_unit_combo.grid_remove()
+        self._metadata_results: list[MetadataSearchResult] = []
 
-        self.metadata_query_label = ttk.Label(
-            intro, text="ID / Japanese / English text:", style="Card.TLabel"
-        )
-        self.metadata_query_label.grid(
-            row=2, column=0, sticky="w", padx=(0, 6), pady=(6, 0)
-        )
-        self.metadata_query_var = tk.StringVar()
-        self.metadata_query_entry = ttk.Entry(
-            intro, textvariable=self.metadata_query_var
-        )
-        self.metadata_query_entry.grid(
-            row=2, column=1, sticky="ew", padx=(0, 8), pady=(6, 0)
-        )
-        self.metadata_query_entry.bind(
-            "<Return>", lambda _event: self._start_metadata_search()
-        )
-
-        actions = ttk.Frame(intro, style="Card.TFrame")
-        actions.grid(row=2, column=2, columnspan=3, sticky="e", padx=(8, 0))
-        self.btn_metadata_search = ttk.Button(
-            actions,
-            text="Search Metadata",
-            style="Primary.TButton",
-            command=self._start_metadata_search,
-        )
-        self.btn_metadata_search.pack(side="left")
-        self._metadata_search_tooltip = HoverTooltip(
-            self.btn_metadata_search,
-            lambda _event: (
-                "Search the validated local master.db by ID, Japanese/English name, or text keyword. "
-                "Leave the query empty to browse the first 250 records in the selected category. "
-                "Choose Specific Unit (ID) to browse records linked to a Unit selected from the current unit_data table."
-            ),
-            delay_ms=90,
-        )
-
-        secondary_actions = ttk.Frame(intro, style="Card.TFrame")
-        secondary_actions.grid(row=3, column=0, columnspan=5, sticky="w", pady=(6, 0))
-        self.btn_metadata_audit = ttk.Button(
-            secondary_actions,
-            text="Audit Tables",
-            command=self._start_metadata_audit,
-        )
-        self.btn_metadata_audit.pack(side="left", padx=(0, 6))
-        self.btn_metadata_inventory = ttk.Button(
-            secondary_actions,
-            text="All DB Tables",
-            command=self._start_metadata_inventory,
-        )
-        self.btn_metadata_inventory.pack(side="left", padx=(0, 6))
-        self.btn_metadata_comment_fields = ttk.Button(
-            secondary_actions,
-            text="Find Comment Fields",
-            command=self._start_metadata_comment_inventory,
-        )
-        self.btn_metadata_comment_fields.pack(side="left")
-        self._metadata_action_tooltips = (
-            HoverTooltip(
-                self.btn_metadata_audit,
-                lambda _event: "Check whether expected metadata tables and lookup columns exist.",
-                delay_ms=90,
-            ),
-            HoverTooltip(
-                self.btn_metadata_inventory,
-                lambda _event: "Browse every SQLite table and its columns.",
-                delay_ms=90,
-            ),
-            HoverTooltip(
-                self.btn_metadata_comment_fields,
-                lambda _event: "Discover candidate comment/text fields across all database tables.",
-                delay_ms=90,
-            ),
-        )
-
-        skill_level_bar = ttk.Frame(intro, style="Card.TFrame")
-        skill_level_bar.grid(row=4, column=0, columnspan=5, sticky="w", pady=(6, 0))
-        self.metadata_skill_level_bar = skill_level_bar
-        ttk.Label(skill_level_bar, text="Skill Level:", style="Card.TLabel").pack(side="left")
-        self.metadata_skill_level_var = tk.StringVar(value="1")
-        self.metadata_skill_level_spinbox = ttk.Spinbox(
-            skill_level_bar,
-            from_=1,
-            to=999,
-            increment=1,
-            width=7,
-            textvariable=self.metadata_skill_level_var,
-        )
-        self.metadata_skill_level_spinbox.pack(side="left", padx=(6, 12))
-        self._skill_level_tooltip = HoverTooltip(
-            self.metadata_skill_level_spinbox,
-            lambda _event: (
-                "Unit Skills only. Known formula patterns are calculated; unsupported "
-                "action types retain their original raw parameters."
-            ),
-            delay_ms=90,
-        )
-        skill_level_bar.grid_remove()
-
-        body = ttk.Frame(tab)
-        body.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
-        body.columnconfigure(0, weight=3)
-        body.columnconfigure(1, weight=2)
-        body.rowconfigure(0, weight=1)
-
-        results_box = ttk.LabelFrame(body, text="Matching Database Records", padding=8)
-        results_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-        results_box.columnconfigure(0, weight=1)
-        results_box.rowconfigure(2, weight=1)
-
-        self.metadata_count_var = tk.StringVar(
-            value="No metadata search has been run yet."
-        )
-        self.metadata_count_label = ttk.Label(
-            results_box,
-            textvariable=self.metadata_count_var,
-            style="Muted.TLabel",
-            anchor="e",
-        )
-        self.metadata_count_label.grid(
-            row=0, column=0, sticky="e", pady=(0, 4)
-        )
-        self._metadata_count_tooltip = HoverTooltip(
-            self.metadata_count_label,
-            lambda _event: (
-                "Search status and result count for the current Master DB query. "
-                "A new search replaces the currently displayed records."
-            ),
-            delay_ms=90,
-        )
-
-        self.metadata_alias_banner_var = tk.StringVar(value="")
-        self.metadata_alias_banner_label = ttk.Label(
-            results_box,
-            textvariable=self.metadata_alias_banner_var,
-            style="MutedBg.TLabel",
-            anchor="w",
-            wraplength=760,
-            justify="left",
-        )
-        self.metadata_alias_banner_label.grid(
-            row=1, column=0, columnspan=2, sticky="ew", pady=(0, 6)
-        )
-        self.metadata_alias_banner_label.grid_remove()
-
-        self.metadata_tree = ttk.Treeview(
-            results_box,
-            columns=("table", "key", "title", "preview"),
-            show="headings",
-            selectmode="browse",
-        )
-        for name, label, width in (
-            ("table", "Source Table", 150),
-            ("key", "Record ID", 105),
-            ("title", "Title / Name", 190),
-            ("preview", "Text Preview", 310),
-        ):
-            self.metadata_tree.heading(name, text=label)
-            self.metadata_tree.column(
-                name, width=width, minwidth=70, anchor="w",
-                stretch=(name in ("title", "preview")),
-            )
-        meta_scroll = ttk.Scrollbar(
-            results_box, orient="vertical", command=self.metadata_tree.yview
-        )
-        self.metadata_tree.configure(yscrollcommand=meta_scroll.set)
-        self.metadata_tree.grid(row=2, column=0, sticky="nsew")
-        meta_scroll.grid(row=2, column=1, sticky="ns")
-
-        self._metadata_footer: MetadataFooterWidgets = build_metadata_footer(
-            results_box,
+        self._metadata_tab_ui = MetadataTab(
+            self.notebook,
+            categories=list(CATEGORY_TABLES),
+            on_category_changed=self._on_metadata_category_changed,
+            on_search=self._start_metadata_search,
+            on_audit=self._start_metadata_audit,
+            on_inventory=self._start_metadata_inventory,
+            on_comment_fields=self._start_metadata_comment_inventory,
+            on_record_selected=self._show_selected_metadata_record,
+            on_record_double_click=self._on_metadata_record_double_click,
             on_export_results=self._export_metadata_results,
             on_export_translation=self._export_translation_entries,
             on_export_all_japanese=self._export_all_japanese_text,
@@ -3417,60 +2810,45 @@ class KyoukaAssetExplorerApp:
             on_export_unity_text=self._export_indexed_unity_text,
             on_find_related_cdn=self._start_metadata_asset_search,
             on_cross_reference_unity=self._start_metadata_unity_cross_reference,
-            on_menu_hint=lambda hint: self.stage_var.set(hint) if hasattr(self, "stage_var") else None,
+            on_menu_hint=lambda hint: (
+                self.stage_var.set(hint) if hasattr(self, "stage_var") else None
+            ),
             bind_tooltip=self._bind_tooltip_provider,
+            colors=COLORS,
         )
-        self._metadata_footer.container.grid(
-            row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0)
-        )
-        self.btn_export_menu = self._metadata_footer.btn_export_menu
-        self.metadata_export_menu = self._metadata_footer.export_menu
-        self.btn_find_related_cdn = self._metadata_footer.btn_find_related_cdn
-        self.btn_cross_reference_unity = self._metadata_footer.btn_cross_reference_unity
+        ui = self._metadata_tab_ui
+        self.metadata_tab = ui.frame
+        self.notebook.add(ui.frame, text="Metadata")
 
-        self.metadata_tree.bind(
-            "<<TreeviewSelect>>", self._show_selected_metadata_record
-        )
-        self.metadata_tree.bind(
-            "<Double-1>", self._on_metadata_record_double_click
-        )
-        self._metadata_results: list[MetadataSearchResult] = []
-
-        detail_box = ttk.LabelFrame(body, text="Complete Record", padding=8)
-        detail_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-        detail_box.columnconfigure(0, weight=1)
-        detail_box.rowconfigure(0, weight=1)
-        self.metadata_detail_text = tk.Text(
-            detail_box,
-            wrap="word",
-            bg=COLORS["input_bg"],
-            fg=COLORS["text"],
-            insertbackground=COLORS["text"],
-            relief="flat",
-            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
-            state="disabled",
-        )
-        detail_scroll = ttk.Scrollbar(
-            detail_box, orient="vertical", command=self.metadata_detail_text.yview
-        )
-        self.metadata_detail_text.configure(yscrollcommand=detail_scroll.set)
-        self.metadata_detail_text.grid(row=0, column=0, sticky="nsew")
-        detail_scroll.grid(row=0, column=1, sticky="ns")
-
-        self._metadata_db_controls = [
-            self.metadata_category_combo,
-            self.metadata_query_entry,
-            self.btn_metadata_search,
-            self.btn_metadata_audit,
-            self.btn_metadata_inventory,
-            self.btn_metadata_comment_fields,
-            self.metadata_skill_level_spinbox,
-            self.btn_find_related_cdn,
-            self.btn_cross_reference_unity,
-        ]
-        self._set_metadata_detail(
-            "Select a matching database record to inspect its complete fields."
-        )
+        self.metadata_db_notice_var = ui.db_notice_var
+        self.metadata_db_notice_label = ui.db_notice_label
+        self.metadata_category_var = ui.category_var
+        self.metadata_category_combo = ui.category_combo
+        self.metadata_unit_var = ui.unit_var
+        self.metadata_unit_label = ui.unit_label
+        self.metadata_unit_combo = ui.unit_combo
+        self.metadata_query_label = ui.query_label
+        self.metadata_query_var = ui.query_var
+        self.metadata_query_entry = ui.query_entry
+        self.btn_metadata_search = ui.btn_search
+        self.btn_metadata_audit = ui.btn_audit
+        self.btn_metadata_inventory = ui.btn_inventory
+        self.btn_metadata_comment_fields = ui.btn_comment_fields
+        self.metadata_skill_level_bar = ui.skill_level_bar
+        self.metadata_skill_level_var = ui.skill_level_var
+        self.metadata_skill_level_spinbox = ui.skill_level_spinbox
+        self.metadata_count_var = ui.count_var
+        self.metadata_count_label = ui.count_label
+        self.metadata_alias_banner_var = ui.alias_banner_var
+        self.metadata_alias_banner_label = ui.alias_banner_label
+        self.metadata_tree = ui.tree
+        self._metadata_footer = ui.footer
+        self.btn_export_menu = ui.btn_export_menu
+        self.metadata_export_menu = ui.export_menu
+        self.btn_find_related_cdn = ui.btn_find_related_cdn
+        self.btn_cross_reference_unity = ui.btn_cross_reference_unity
+        self.metadata_detail_text = ui.detail_text
+        self._metadata_db_controls = ui.db_controls
 
     def _set_master_db_status(self, short_status: str, details: str) -> None:
         """Display compact provider status in the header; full detail remains in its tooltip."""
@@ -3488,71 +2866,32 @@ class KyoukaAssetExplorerApp:
 
     def _set_metadata_alias_banner(self, text: str) -> None:
         """Display or hide the dedicated alias-resolution banner outside metadata_tree."""
-        clean = str(text or "").strip()
-        if hasattr(self, "metadata_alias_banner_var"):
-            self.metadata_alias_banner_var.set(clean)
-        banner = getattr(self, "metadata_alias_banner_label", None)
-        if banner is not None:
-            try:
-                if clean:
-                    banner.grid()
-                else:
-                    banner.grid_remove()
-            except (tk.TclError, AttributeError):
-                pass
+        apply_metadata_alias_banner(
+            getattr(self, "metadata_alias_banner_var", None),
+            getattr(self, "metadata_alias_banner_label", None),
+            text,
+        )
 
     def _set_metadata_availability(self, available: bool) -> None:
         """Disable DB-dependent Metadata controls when the external database is missing."""
         self._master_db_available = bool(available)
-        notice = getattr(self, "metadata_db_notice_label", None)
-        if available:
-            if notice is not None:
-                notice.grid_remove()
-        else:
-            notice_var = getattr(self, "metadata_db_notice_var", None)
-            if notice_var is not None:
-                notice_var.set(
-                    "Master DB is not installed. Metadata search, database exports, and DB-to-Unity linking are disabled. "
-                    "Click the Master DB indicator in the header to check the selected source and install a validated copy. "
-                    "CDN downloads, manifests, and local Unity tools remain available."
-                )
-            if notice is not None:
-                notice.grid()
-        for widget in getattr(self, "_metadata_db_controls", []):
-            try:
-                widget.configure(state="normal" if available else "disabled")
-            except (tk.TclError, AttributeError):
-                continue
-        if hasattr(self, "_metadata_footer"):
-            self._metadata_footer.set_db_export_enabled(available)
-        if hasattr(self, "metadata_category_combo"):
-            self.metadata_category_combo.configure(
-                state="readonly" if available else "disabled"
-            )
-        if hasattr(self, "metadata_query_entry"):
-            self.metadata_query_entry.configure(
-                state="normal" if available else "disabled"
-            )
-        if hasattr(self, "metadata_unit_combo"):
-            unit_values = tuple(getattr(self, "_metadata_units_by_label", {}).keys())
-            self.metadata_unit_combo.configure(
-                state="readonly" if available and unit_values else "disabled",
-                values=unit_values if available else (),
-            )
-            if not available and hasattr(self, "metadata_unit_var"):
-                self.metadata_unit_var.set("")
-        if not available:
-            self._set_metadata_alias_banner("")
-            if hasattr(self, "metadata_count_var"):
-                self.metadata_count_var.set(
-                    "Master DB missing · install a database source to browse metadata."
-                )
-            if hasattr(self, "metadata_detail_text"):
-                self._set_metadata_detail(
-                    "The external Master DB is not installed.\n\n"
-                    "Choose a provider in Settings, then click the Master DB indicator in the top header. "
-                    "The updater validates the SQLite database before making it active."
-                )
+        unit_values = tuple(getattr(self, "_metadata_units_by_label", {}).keys())
+        apply_metadata_availability(
+            available,
+            notice_var=getattr(self, "metadata_db_notice_var", None),
+            notice_label=getattr(self, "metadata_db_notice_label", None),
+            db_controls=getattr(self, "_metadata_db_controls", ()),
+            footer=getattr(self, "_metadata_footer", None),
+            category_combo=getattr(self, "metadata_category_combo", None),
+            query_entry=getattr(self, "metadata_query_entry", None),
+            unit_combo=getattr(self, "metadata_unit_combo", None),
+            unit_var=getattr(self, "metadata_unit_var", None),
+            unit_values=unit_values,
+            banner_var=getattr(self, "metadata_alias_banner_var", None),
+            banner_label=getattr(self, "metadata_alias_banner_label", None),
+            count_var=getattr(self, "metadata_count_var", None),
+            detail_text=getattr(self, "metadata_detail_text", None),
+        )
 
     def _active_master_db_path(self) -> Path:
         """Return the isolated Master DB path for the currently configured provider."""
@@ -3889,24 +3228,13 @@ class KyoukaAssetExplorerApp:
 
         def _done(results: list[MetadataSearchResult]) -> None:
             self._metadata_results = results
-            existing_selection = self.metadata_tree.selection()
-            if existing_selection:
-                self.metadata_tree.selection_remove(*existing_selection)
-            existing_rows = self.metadata_tree.get_children()
-            if existing_rows:
-                self.metadata_tree.delete(*existing_rows)
-            for idx, result in enumerate(results):
-                self.metadata_tree.insert(
-                    "",
-                    "end",
-                    iid=str(idx),
-                    values=(
-                        result.table_name,
-                        result.key,
-                        result.title,
-                        result.preview,
-                    ),
-                )
+            populate_metadata_tree(
+                self.metadata_tree,
+                [
+                    (result.table_name, result.key, result.title, result.preview)
+                    for result in results
+                ],
+            )
             note = f"{len(results)} result(s) · category: {category}"
             if not query:
                 note += " · browse mode (first 250 results)"
@@ -3939,28 +3267,15 @@ class KyoukaAssetExplorerApp:
 
     def _on_metadata_category_changed(self) -> None:
         """Keep category-specific controls compact and load Unit IDs from the active DB."""
-        category = self.metadata_category_var.get()
-        if hasattr(self, "metadata_skill_level_bar"):
-            if category == "Unit skills":
-                self.metadata_skill_level_bar.grid()
-            else:
-                self.metadata_skill_level_bar.grid_remove()
-
-        if not hasattr(self, "metadata_unit_combo"):
-            return
-        if category == "Specific Unit (ID)":
-            self.metadata_unit_label.grid()
-            self.metadata_unit_combo.grid()
-            self.metadata_query_label.configure(
-                text="Optional Japanese / English filter:"
-            )
+        should_refresh_units = apply_metadata_category_controls(
+            self.metadata_category_var.get(),
+            skill_level_bar=getattr(self, "metadata_skill_level_bar", None),
+            unit_label=getattr(self, "metadata_unit_label", None),
+            unit_combo=getattr(self, "metadata_unit_combo", None),
+            query_label=getattr(self, "metadata_query_label", None),
+        )
+        if should_refresh_units:
             self._refresh_metadata_unit_choices()
-        else:
-            self.metadata_unit_label.grid_remove()
-            self.metadata_unit_combo.grid_remove()
-            self.metadata_query_label.configure(
-                text="ID / Japanese / English text:"
-            )
 
     def _metadata_db_signature(self) -> tuple[Any, ...]:
         """Identify the active Master DB snapshot so Unit choices can be refreshed."""
@@ -4474,533 +3789,164 @@ class KyoukaAssetExplorerApp:
             self.stage_var.set("Metadata ↔ Unity cross-reference cancelled.")
             return
 
-        entity_label = str(report.get("entity_label", "Selected metadata record"))
-        win = tk.Toplevel(self.root)
-        win.after_idle(lambda window=win: self._install_control_tooltips(window))
-        win.title(f"DB ↔ Unity Evidence — {entity_label}")
-        win.geometry("1280x760")
-        win.minsize(960, 560)
-        win.configure(bg=COLORS["bg"])
-        win.columnconfigure(0, weight=1)
-        win.rowconfigure(1, weight=3)
-        win.rowconfigure(2, weight=2)
-
-        reference_count = int(report.get("metadata_text_reference_count", 0) or 0)
-        exact_count = int(report.get("exact_text_match_count", 0) or 0)
-        object_identifier_count = int(report.get("object_identifier_match_count", 0) or 0)
-        candidate_count = int(report.get("cdn_candidate_count", 0) or 0)
-        link_count = int(report.get("link_count", 0) or 0)
         version = report.get("truth_version", "")
-        inventory_available = bool(report.get("inventory_available"))
-        summary_parts = [
-            f"TruthVersion {version}",
-            f"{reference_count} DB Japanese field(s)",
-            f"{exact_count} exact Unity field match(es)",
-            f"{object_identifier_count} Unity object ID token hit(s)",
-            f"{candidate_count} CDN candidate(s)",
-            f"{link_count} evidence row(s)",
-        ]
-        if not inventory_available:
-            summary_parts.append("Unity text inventory not built")
-        if report.get("metadata_text_references_truncated"):
-            summary_parts.append("DB text reference cap reached")
-        if report.get("cdn_error"):
-            summary_parts.append("CDN lookup failed; local text checks retained")
-        if report.get("cdn_lookup_skipped"):
-            summary_parts.append("No DB identifier; text-only local comparison")
-        if report.get("inventory_error"):
-            summary_parts.append("Unity inventory could not be searched")
-        inspection = report.get("inspection_summary")
-        if isinstance(inspection, dict):
-            summary_parts.append(
-                "Inspection: "
-                f"{inspection.get('downloaded', 0)} downloaded / "
-                f"{inspection.get('skipped', 0)} skipped / "
-                f"{inspection.get('failed_downloads', 0)} failed; "
-                f"{inspection.get('indexed_objects', 0)} Unity object(s) indexed"
-            )
-        ttk.Label(
-            win,
-            text=" · ".join(summary_parts),
-            style="Section.TLabel",
-            wraplength=1220,
-        ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
 
-        links = list(report.get("links", []) or [])
-        tree = ttk.Treeview(
-            win,
-            columns=("evidence", "asset", "manifest", "text_count", "object_ids", "matched_by", "path"),
-            show="headings",
-            selectmode="browse",
-        )
-        for key, label, width in (
-            ("evidence", "Evidence", 200),
-            ("asset", "CDN / Unity Bundle", 200),
-            ("manifest", "Manifest", 160),
-            ("text_count", "Exact Text Fields", 85),
-            ("object_ids", "Object ID Hits", 85),
-            ("matched_by", "CDN Matched By", 150),
-            ("path", "Manifest-relative Path", 280),
-        ):
-            tree.heading(key, text=label)
-            tree.column(key, width=width, minwidth=75, anchor="w")
-        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 6))
-        y_scroll = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
-        y_scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 6))
-        tree.configure(yscrollcommand=y_scroll.set)
-
-        for index, link in enumerate(links):
-            queries = [
-                f"{role}={query}"
-                for query, role in zip(
-                    link.get("matched_queries", []) or [],
-                    link.get("match_roles", []) or [],
-                )
-            ]
-            tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(
-                    link.get("evidence_label", link.get("evidence_level", "")),
-                    link.get("asset_name", ""),
-                    link.get("manifest_name", ""),
-                    link.get("matched_text_count", 0),
-                    link.get("matched_identifier_count", 0),
-                    ", ".join(queries),
-                    link.get("path", ""),
-                ),
-            )
-
-        detail = tk.Text(
-            win,
-            wrap="word",
-            bg=COLORS["input_bg"],
-            fg=COLORS["text"],
-            insertbackground=COLORS["text"],
-            relief="flat",
-            font=("Consolas", 9) if sys.platform == "win32" else ("Monospace", 9),
-            state="disabled",
-        )
-        detail.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 8))
-        detail_scroll = ttk.Scrollbar(win, orient="vertical", command=detail.yview)
-        detail_scroll.grid(row=2, column=1, sticky="ns", padx=(0, 12), pady=(0, 8))
-        detail.configure(yscrollcommand=detail_scroll.set)
-
-        def _set_detail(value: str) -> None:
-            detail.configure(state="normal")
-            detail.delete("1.0", "end")
-            detail.insert("1.0", value)
-            detail.configure(state="disabled")
-
-        def _show_link_detail(_event: Any = None) -> None:
-            selected_rows = tree.selection()
-            if not selected_rows:
-                return
-            link = links[int(selected_rows[0])]
-            lines = [
-                str(link.get("evidence_label", "")),
-                "",
-                str(link.get("evidence_note", "")),
-                "",
-                "CDN / bundle provenance:",
-                f"  Manifest: {link.get('manifest_name', '')}",
-                f"  CDN path: {link.get('path', '')}",
-                f"  CDN pool token: {link.get('pool_token', link.get('hash', ''))}",
-                f"  Manifest content MD5: {link.get('manifest_content_md5', '')}",
-                f"  Expected size: {link.get('expected_size') or link.get('cdn_size') or ''}",
-                f"  Actual local size: {link.get('actual_size') or ''}",
-                f"  Local MD5: {link.get('local_md5', '')}",
-                f"  Local SHA-256: {link.get('local_sha256', '')}",
-                f"  TruthVersion: {link.get('truth_version') or version}",
-                f"  Local path: {link.get('local_path', '')}",
-            ]
-            if link.get("matched_queries"):
-                lines.extend(["", "DB-derived CDN candidate evidence:"])
-                for query, role, evidence in zip(
-                    link.get("matched_queries", []) or [],
-                    link.get("match_roles", []) or [],
-                    link.get("match_evidence", []) or [],
-                ):
-                    lines.append(f"  {role}={query} — {evidence}")
-            if link.get("metadata_fields"):
-                lines.extend(["", "Exact master.db source fields:"])
-                for item in link["metadata_fields"][:20]:
-                    lines.extend([
-                        f"  {item.get('source_table')} · {item.get('record_key')}",
-                        f"  {item.get('field_path')}: {item.get('source_text')}",
-                    ])
-                if len(link["metadata_fields"]) > 20:
-                    lines.append(
-                        f"  … {len(link['metadata_fields']) - 20} more source field(s) omitted from this view"
-                    )
-            if link.get("unity_identifier_matches"):
-                lines.extend(["", "Typed Unity identifier token matches:"])
-                for item in link["unity_identifier_matches"][:30]:
-                    lines.extend([
-                        (
-                            f"  {item.get('match_role')}={item.get('matched_query')} · "
-                            f"{item.get('object_type')} · path_id={item.get('path_id')}"
-                        ),
-                        f"  Matched field: {item.get('matched_field')}",
-                        f"  Matched value: {item.get('matched_value')}",
-                        f"  Object name: {item.get('object_name')}",
-                        f"  Container: {item.get('container')}",
-                        f"  Script: {item.get('script_namespace') or ''}.{item.get('script_name') or '(not available)'}",
-                        f"  DB link note: {item.get('match_evidence')}",
-                    ])
-                    if item.get("content_parser"):
-                        lines.append(
-                            f"  Story payload parser: {item.get('content_parser')} · "
-                            f"status={item.get('content_parse_status') or 'unknown'}"
-                        )
-                    if item.get("content_parse_error"):
-                        lines.append(f"  Story parse note: {item.get('content_parse_error')}")
-                    story_fields = item.get("japanese_text_fields", ()) or ()
-                    if story_fields:
-                        lines.append("  Parsed Story Japanese source fields:")
-                        for field in story_fields[:20]:
-                            lines.append(
-                                f"    {field.get('field_path')}: {field.get('source_text')}"
-                            )
-                        if len(story_fields) > 20:
-                            lines.append(
-                                f"    … {len(story_fields) - 20} more Story field(s) omitted from this view"
-                            )
-                if len(link["unity_identifier_matches"]) > 30:
-                    lines.append(
-                        f"  … {len(link['unity_identifier_matches']) - 30} more object identifier match(es) omitted from this view"
-                    )
-            if link.get("unity_text_matches"):
-                lines.extend(["", "Serialized Unity text matches:"])
-                for item in link["unity_text_matches"][:20]:
-                    lines.extend([
-                        (
-                            f"  {item.get('object_type')} · path_id={item.get('path_id')} · "
-                            f"{item.get('object_name')}"
-                        ),
-                        f"  Script: {item.get('script_name') or '(not available)'}",
-                        f"  Unity field: {item.get('field_path')}",
-                        f"  Exact Japanese text: {item.get('source_text')}",
-                        f"  Container: {item.get('container')}",
-                    ])
-                    if item.get("content_parser"):
-                        lines.append(
-                            f"  Payload parser: {item.get('content_parser')} · "
-                            f"status={item.get('content_parse_status') or 'unknown'}"
-                        )
-                    if item.get("content_parse_error"):
-                        lines.append(f"  Parse note: {item.get('content_parse_error')}")
-                if len(link["unity_text_matches"]) > 20:
-                    lines.append(
-                        f"  … {len(link['unity_text_matches']) - 20} more Unity field match(es) omitted from this view"
-                    )
-            _set_detail("\n".join(lines))
-
-        tree.bind("<<TreeviewSelect>>", _show_link_detail)
-
-        footer = ttk.Frame(win, style="Card.TFrame", padding=8)
-        footer.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
-        footer.columnconfigure(0, weight=1)
-        status_messages = [
-            str(report.get("evidence_policy", "")),
-            "Japanese text matches use exact equality. Object IDs are complete tokens in object_name/container only; their typed DB role is not semantic proof.",
-        ]
-        if report.get("cdn_error"):
-            status_messages.append("CDN manifest lookup error: " + str(report["cdn_error"]))
-        if report.get("cdn_lookup_skipped"):
-            status_messages.append("No supported DB identifier was found; CDN filename lookup was skipped.")
-        if report.get("inventory_error"):
-            status_messages.append("Unity inventory error: " + str(report["inventory_error"]))
-        inspection = report.get("inspection_summary")
-        if isinstance(inspection, dict):
-            status_messages.append(
-                "Selected bundle inspection: "
-                f"{inspection.get('downloaded', 0)} downloaded, "
-                f"{inspection.get('skipped', 0)} skipped, "
-                f"{inspection.get('failed_downloads', 0)} failed; "
-                f"{inspection.get('indexed_bundles', 0)} bundle(s) and "
-                f"{inspection.get('indexed_objects', 0)} object(s) indexed."
-            )
-            if inspection.get("inventory_failures"):
-                status_messages.append(
-                    f"{inspection['inventory_failures']} inventory indexing warning(s)."
-                )
-        status_var = tk.StringVar(value=" ".join(item for item in status_messages if item))
-        ttk.Label(
-            footer,
-            textvariable=status_var,
-            style="Muted.TLabel",
-            wraplength=720,
-            justify="left",
-        ).grid(row=0, column=0, sticky="w")
-
-        def _export_report() -> None:
-            target = filedialog.asksaveasfilename(
-                parent=win,
-                title="Export DB to Unity Cross-reference Report",
-                defaultextension=".json",
-                filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-                initialfile="metadata_unity_cross_reference.json",
-            )
-            if not target:
-                return
-            output = Path(target)
-            temporary = output.with_name(output.name + ".tmp")
-            try:
-                with temporary.open("w", encoding="utf-8") as stream:
-                    json.dump(report, stream, ensure_ascii=False, indent=2, default=str)
-                    stream.write("\n")
-                os.replace(temporary, output)
-            except Exception as exc:
-                temporary.unlink(missing_ok=True)
-                messagebox.showerror(
-                    "Cross-reference Export Failed",
-                    str(exc),
-                    parent=win,
-                )
-                return
-            messagebox.showinfo(
-                "Cross-reference Exported",
-                f"Saved {link_count} evidence row(s) to:\n{output}",
-                parent=win,
-            )
-
-        inspect_button = ttk.Button(
-            footer,
-            text="Download & Inspect Selected Bundle",
-            style="Primary.TButton",
-            command=lambda: _inspect_selected_bundle(),
-            state="disabled",
-        )
-        inspect_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
-        HoverTooltip(
-            inspect_button,
-            lambda _event: (
-                "Download only the selected identifier-only Unity AssetBundle, inspect its serialized objects "
-                "with UnityPy, and refresh the DB ↔ Unity evidence report. Requires UnityPy; audio/video and "
-                "bundles already matched by exact Japanese text are not eligible."
-            ),
-            delay_ms=90,
-        )
-        ttk.Button(
-            footer,
-            text="Export Evidence Report (JSON)",
-            command=_export_report,
-        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
-
-        def _selected_evidence_link() -> dict[str, Any] | None:
-            selected_rows = tree.selection()
-            if not selected_rows:
-                return None
-            index = int(selected_rows[0])
-            return links[index] if 0 <= index < len(links) else None
-
-        def _update_inspect_button() -> None:
-            link = _selected_evidence_link()
-            eligible = (
-                HAS_UNITYPY
-                and metadata_result is not None
-                and link is not None
-                and str(link.get("evidence_level", "")) == "identifier_candidate"
-                and str(link.get("kind", "")) == "asset_bundle"
-                and bool(link.get("manifest_name"))
-                and bool(link.get("asset_name"))
-                and bool(link.get("path"))
-            )
-            inspect_button.configure(state="normal" if eligible else "disabled")
-            if not HAS_UNITYPY:
-                status_var.set(
-                    "UnityPy is unavailable; this application cannot inspect selected Unity bundles."
-                )
-
-        @self._guard_version()
-        def _inspect_selected_bundle() -> None:
-            if not self._review_is_current(version):
-                return
-            link = _selected_evidence_link()
-            if link is None:
-                messagebox.showinfo(
-                    "Select a Bundle Candidate",
-                    "Select one identifier-only Unity AssetBundle candidate first.",
-                    parent=win,
-                )
-                return
-            if not HAS_UNITYPY:
-                messagebox.showwarning(
-                    "UnityPy Unavailable",
-                    "UnityPy is required to inspect serialized AssetBundle contents.",
-                    parent=win,
-                )
-                return
-            if metadata_result is None:
-                messagebox.showwarning(
-                    "Metadata Context Unavailable",
-                    "The original Master DB result is no longer available to refresh the cross-reference.",
-                    parent=win,
-                )
-                return
-            try:
-                target = build_unity_inspection_target(link)
-            except ValueError as exc:
-                messagebox.showwarning(
-                    "Bundle Cannot Be Inspected",
-                    str(exc),
-                    parent=win,
-                )
-                return
-
-            size_text = _format_bytes(target.size) if target.size else "unknown size"
-            confirmed = messagebox.askyesno(
-                "Download & Inspect Selected Bundle",
-                (
-                    f"Download and inspect only this Unity AssetBundle?\n\n"
-                    f"File: {target.asset_name}\n"
-                    f"Manifest: {target.manifest_name}\n"
-                    f"Path: {target.path}\n"
-                    f"TruthVersion: {version}\n"
-                    f"Estimated size: {size_text}\n\n"
-                    "The application will revalidate the current manifest path/hash, download this one "
-                    "target if needed, parse it with UnityPy, update the local inventory, and refresh "
-                    "the evidence report. No other candidate will be downloaded."
-                ),
-                parent=win,
-            )
-            if not confirmed:
-                return
-            if self._busy:
-                messagebox.showinfo(
-                    "Task in Progress",
-                    "Finish or cancel the current task before inspecting another AssetBundle.",
-                    parent=win,
-                )
-                return
-
-            run_settings = replace(self.settings)
-            inspect_button.configure(state="disabled")
-            status_var.set(
-                f"Inspecting {target.asset_name}; downloading only this selected AssetBundle..."
-            )
-
-            def _task(
-                cb: DatamineCallbacks, cancel: threading.Event
-            ) -> tuple[DatamineSummary, dict[str, Any] | None]:
-                dm = self._get_dataminer(cb, cancel)
-                summary = dm.download_cdn_assets(
-                    [target],
-                    settings=run_settings,
-                    callbacks=cb,
-                    cancel_event=cancel,
-                )
-                if summary.cancelled or cancel.is_set():
-                    return summary, None
-                if cb.on_stage is not None:
-                    cb.on_stage("Refreshing exact Japanese text evidence after bundle inspection...")
-                refreshed = dm.cross_reference_metadata_with_indexed_unity_text(
-                    metadata_result,
-                    settings=run_settings,
-                    callbacks=cb,
-                    cancel_event=cancel,
-                )
-                if refreshed.get("cancelled"):
-                    return summary, None
-                refreshed["inspection_summary"] = {
-                    "downloaded": summary.downloaded,
-                    "skipped": summary.skipped,
-                    "failed_downloads": summary.failed_downloads,
-                    "indexed_bundles": summary.asset_inventory_indexed_bundles,
-                    "indexed_objects": summary.asset_inventory_indexed_objects,
-                    "inventory_failures": summary.asset_inventory_failures,
-                    "errors": list(summary.errors),
-                }
-                return summary, refreshed
-
-            def _report_window_open() -> bool:
-                try:
-                    return bool(win.winfo_exists())
-                except tk.TclError:
-                    return False
-
-            def _done(
-                outcome: tuple[DatamineSummary, dict[str, Any] | None]
-            ) -> None:
-                summary, refreshed = outcome
-                self._on_pipeline_finished(summary)
-                if refreshed is None:
-                    if _report_window_open():
-                        status_var.set(
-                            "Bundle inspection cancelled; the current evidence report is unchanged."
-                        )
-                        _update_inspect_button()
-                    else:
-                        self.stage_var.set("Selected bundle inspection was cancelled.")
+        def _inspect_selected_bundle(
+            dialog: MetadataUnityCrossRefDialog, link: dict[str, Any]
+        ) -> None:
+            with self._guard_version():
+                if not self._review_is_current(version):
                     return
-                if _report_window_open():
-                    win.destroy()
-                    self._show_metadata_unity_cross_reference(refreshed, metadata_result)
-                else:
-                    self.stage_var.set(
-                        "Selected AssetBundle inspection completed. Select the same Master DB record "
-                        "and rerun Cross-check DB ↔ Unity Text to view the refreshed evidence."
+                if not HAS_UNITYPY:
+                    messagebox.showwarning(
+                        "UnityPy Unavailable",
+                        "UnityPy is required to inspect serialized AssetBundle contents.",
+                        parent=dialog.win,
                     )
-
-            def _error(exc: Exception) -> None:
-                if _report_window_open():
-                    status_var.set(f"Bundle inspection failed: {type(exc).__name__}: {exc}")
-                    _update_inspect_button()
-                    messagebox.showerror(
-                        "Selected Bundle Inspection Failed",
+                    return
+                if metadata_result is None:
+                    messagebox.showwarning(
+                        "Metadata Context Unavailable",
+                        "The original Master DB result is no longer available to refresh the cross-reference.",
+                        parent=dialog.win,
+                    )
+                    return
+                try:
+                    target = build_unity_inspection_target(link)
+                except ValueError as exc:
+                    messagebox.showwarning(
+                        "Bundle Cannot Be Inspected",
                         str(exc),
-                        parent=win,
+                        parent=dialog.win,
                     )
-                else:
-                    self.stage_var.set(f"Selected bundle inspection failed: {type(exc).__name__}: {exc}")
+                    return
 
-            self._run_in_background(
-                _task,
-                on_done=_done,
-                on_error=_error,
-                show_log=True,
-                pipeline_mode=True,
-            )
-
-        def _on_link_selection_changed(_event: Any = None) -> None:
-            _show_link_detail()
-            _update_inspect_button()
-
-        tree.bind("<<TreeviewSelect>>", _on_link_selection_changed)
-        if links:
-            _update_inspect_button()
-
-        if links:
-            first = tree.get_children()[0]
-            tree.selection_set(first)
-            tree.focus(first)
-            _show_link_detail()
-            _update_inspect_button()
-        else:
-            note_parts = [
-                "No cross-reference row was found.",
-                f"DB Japanese source fields collected: {reference_count}.",
-                f"CDN filename candidates: {candidate_count}.",
-            ]
-            if report.get("cdn_error"):
-                note_parts.append("CDN manifest lookup failed: " + str(report["cdn_error"]))
-            if report.get("inventory_error"):
-                note_parts.append("Unity inventory search failed: " + str(report["inventory_error"]))
-            if not inventory_available:
-                note_parts.append(
-                    "Build the local Unity text inventory with a content-aware bundle inspection first."
+                size_text = _format_bytes(target.size) if target.size else "unknown size"
+                confirmed = messagebox.askyesno(
+                    "Download & Inspect Selected Bundle",
+                    (
+                        f"Download and inspect only this Unity AssetBundle?\n\n"
+                        f"File: {target.asset_name}\n"
+                        f"Manifest: {target.manifest_name}\n"
+                        f"Path: {target.path}\n"
+                        f"TruthVersion: {version}\n"
+                        f"Estimated size: {size_text}\n\n"
+                        "The application will revalidate the current manifest path/hash, download this one "
+                        "target if needed, parse it with UnityPy, update the local inventory, and refresh "
+                        "the evidence report. No other candidate will be downloaded."
+                    ),
+                    parent=dialog.win,
                 )
-            elif not reference_count:
-                note_parts.append(
-                    "The selected master.db row did not contain Japanese scalar text fields to compare."
+                if not confirmed:
+                    return
+                if self._busy:
+                    messagebox.showinfo(
+                        "Task in Progress",
+                        "Finish or cancel the current task before inspecting another AssetBundle.",
+                        parent=dialog.win,
+                    )
+                    return
+
+                run_settings = replace(self.settings)
+                dialog.set_inspect_enabled(False)
+                dialog.set_status(
+                    f"Inspecting {target.asset_name}; downloading only this selected AssetBundle..."
                 )
-            else:
-                note_parts.append(
-                    "No exact source-text string was found in the active TruthVersion inventory."
+
+                def _task(
+                    cb: DatamineCallbacks, cancel: threading.Event
+                ) -> tuple[DatamineSummary, dict[str, Any] | None]:
+                    dm = self._get_dataminer(cb, cancel)
+                    summary = dm.download_cdn_assets(
+                        [target],
+                        settings=run_settings,
+                        callbacks=cb,
+                        cancel_event=cancel,
+                    )
+                    if summary.cancelled or cancel.is_set():
+                        return summary, None
+                    if cb.on_stage is not None:
+                        cb.on_stage(
+                            "Refreshing exact Japanese text evidence after bundle inspection..."
+                        )
+                    refreshed = dm.cross_reference_metadata_with_indexed_unity_text(
+                        metadata_result,
+                        settings=run_settings,
+                        callbacks=cb,
+                        cancel_event=cancel,
+                    )
+                    if refreshed.get("cancelled"):
+                        return summary, None
+                    refreshed["inspection_summary"] = {
+                        "downloaded": summary.downloaded,
+                        "skipped": summary.skipped,
+                        "failed_downloads": summary.failed_downloads,
+                        "indexed_bundles": summary.asset_inventory_indexed_bundles,
+                        "indexed_objects": summary.asset_inventory_indexed_objects,
+                        "inventory_failures": summary.asset_inventory_failures,
+                        "errors": list(summary.errors),
+                    }
+                    return summary, refreshed
+
+                def _done(
+                    outcome: tuple[DatamineSummary, dict[str, Any] | None]
+                ) -> None:
+                    summary, refreshed = outcome
+                    self._on_pipeline_finished(summary)
+                    if refreshed is None:
+                        if dialog.is_open():
+                            dialog.set_status(
+                                "Bundle inspection cancelled; the current evidence report is unchanged."
+                            )
+                            dialog.update_inspect_button()
+                        else:
+                            self.stage_var.set("Selected bundle inspection was cancelled.")
+                        return
+                    if dialog.is_open():
+                        dialog.close()
+                        self._show_metadata_unity_cross_reference(
+                            refreshed, metadata_result
+                        )
+                    else:
+                        self.stage_var.set(
+                            "Selected AssetBundle inspection completed. Select the same Master DB record "
+                            "and rerun Cross-check DB ↔ Unity Text to view the refreshed evidence."
+                        )
+
+                def _error(exc: Exception) -> None:
+                    if dialog.is_open():
+                        dialog.set_status(
+                            f"Bundle inspection failed: {type(exc).__name__}: {exc}"
+                        )
+                        dialog.update_inspect_button()
+                        messagebox.showerror(
+                            "Selected Bundle Inspection Failed",
+                            str(exc),
+                            parent=dialog.win,
+                        )
+                    else:
+                        self.stage_var.set(
+                            f"Selected bundle inspection failed: {type(exc).__name__}: {exc}"
+                        )
+
+                self._run_in_background(
+                    _task,
+                    on_done=_done,
+                    on_error=_error,
+                    show_log=True,
+                    pipeline_mode=True,
                 )
-            _set_detail("\n".join(note_parts))
+
+        MetadataUnityCrossRefDialog(
+            self.root,
+            report=report,
+            has_unitypy=HAS_UNITYPY,
+            can_inspect=metadata_result is not None,
+            on_inspect_bundle=_inspect_selected_bundle,
+            on_install_tooltips=self._install_control_tooltips,
+            bind_tooltip=self._bind_tooltip_provider,
+            colors=COLORS,
+        )
 
     def _start_metadata_asset_search(self) -> None:
         if not self._require_master_db():
@@ -5108,118 +4054,17 @@ class KyoukaAssetExplorerApp:
             )
             return
 
-        object_count = len(indexed_objects or [])
-        if indexed_objects is None:
-            object_tab_label = "Indexed Unity objects (not built)"
-        else:
-            object_tab_label = f"Indexed Unity objects ({object_count})"
+        dialog_ref: list[MetadataAssetMatchesDialog] = []
 
-        win = tk.Toplevel(self.root)
-        win.after_idle(lambda window=win: self._install_control_tooltips(window))
-        win.title(f"Resource References — {plan.entity_label}")
-        win.geometry("1220x680")
-        win.minsize(900, 520)
-        win.configure(bg=COLORS["bg"])
-        win.columnconfigure(0, weight=1)
-        win.rowconfigure(0, weight=1)
-
-        tabs = ttk.Notebook(win)
-        tabs.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
-        cdn_tab = ttk.Frame(tabs, style="Card.TFrame")
-        object_tab = ttk.Frame(tabs, style="Card.TFrame")
-        tabs.add(cdn_tab, text=f"CDN filename matches ({len(matches)})")
-        tabs.add(object_tab, text=object_tab_label)
-
-        # CDN manifest filename matches remain exact, downloadable manifest targets.
-        cdn_tab.columnconfigure(0, weight=1)
-        cdn_tab.rowconfigure(1, weight=1)
-        ttk.Label(
-            cdn_tab,
-            text=(
-                f"{len(matches)} CDN filename match(es) for the selected identifiers. "
-                "These entries are verified against the active TruthVersion manifests."
-                if matches
-                else "No matching filename was found in the active CDN manifests."
-            ),
-            style="Section.TLabel",
-            wraplength=1050,
-        ).grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=12)
-
-        tree = ttk.Treeview(
-            cdn_tab,
-            columns=("manifest", "asset", "matched_by", "path", "kind", "size"),
-            show="headings",
-            selectmode="extended",
-        )
-        for key, label, width in (
-            ("manifest", "CDN Manifest", 160),
-            ("asset", "Target File", 260),
-            ("matched_by", "Matched By", 190),
-            ("path", "Manifest-relative Path", 330),
-            ("kind", "Type", 85),
-            ("size", "Size", 90),
-        ):
-            tree.heading(key, text=label)
-            tree.column(key, width=width, minwidth=70, anchor="w")
-        scroll = ttk.Scrollbar(cdn_tab, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scroll.set)
-        tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 8))
-        scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 8))
-        for index, match in enumerate(matches):
-            tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(
-                    match.manifest_name,
-                    match.asset_name,
-                    ", ".join(
-                        f"{role}={query}"
-                        for query, role in zip(match.matched_queries, match.match_roles)
-                    ),
-                    match.path,
-                    match.kind,
-                    _format_bytes(match.size),
-                ),
-            )
-
-        footer = ttk.Frame(cdn_tab, style="Card.TFrame", padding=8)
-        footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
-        status_var = tk.StringVar(
-            value=(
-                "Double-click a match to queue that exact manifest path/hash for Download. "
-                "Use the filename handoff only when a regex filter is needed."
-                if matches
-                else "There are no CDN targets to queue or download."
-            )
-        )
-        ttk.Label(footer, textvariable=status_var, style="Muted.TLabel", wraplength=1120).pack(side="left")
-
-        def _on_candidate_select(_event: Any = None) -> None:
-            selected_ids = tree.selection()
-            if not selected_ids:
-                return
-            match = matches[int(selected_ids[0])]
-            matched_by = ", ".join(
-                f"{role}={query}"
-                for query, role in zip(match.matched_queries, match.match_roles)
-            ) or "unclassified identifier"
-            evidence = " ".join(dict.fromkeys(match.match_evidence))
-            status_var.set(
-                f"Matched by {matched_by}. {evidence} "
-                "A filename match is a candidate, not proof of semantic ownership."
-            )
-
-        tree.bind("<<TreeviewSelect>>", _on_candidate_select)
-
-        def _use_target_index(index: int) -> None:
+        def _use_target_index(index: int) -> bool:
             if not self._review_is_current(source_truth_version):
-                return
+                return False
             if not 0 <= index < len(matches):
-                return
+                return False
             match = matches[index]
             same_name_matches = [
-                item for item in matches
+                item
+                for item in matches
                 if item.kind == match.kind
                 and item.manifest_name == match.manifest_name
                 and item.asset_name == match.asset_name
@@ -5231,249 +4076,93 @@ class KyoukaAssetExplorerApp:
                     "but different paths or hashes. A filename-only Download filter would "
                     "select more than one item. Use Download Selected CDN Files instead; "
                     "that action verifies the selected manifest path and hash.",
-                    parent=win,
+                    parent=dialog_ref[0].win if dialog_ref else self.root,
                 )
-                return
-            if self._apply_exact_download_target(
-                match.manifest_name,
-                match.asset_name,
-                source="Master DB Metadata",
-                source_version=source_truth_version,
-            ):
-                win.destroy()
-
-        def _use_selected_target() -> None:
-            selected_ids = tree.selection()
-            if not selected_ids:
-                messagebox.showinfo(
-                    "Select a CDN Match",
-                    "Select one metadata-related CDN match first.",
-                    parent=win,
+                return False
+            return bool(
+                self._apply_exact_download_target(
+                    match.manifest_name,
+                    match.asset_name,
+                    source="Master DB Metadata",
+                    source_version=source_truth_version,
                 )
-                return
-            _use_target_index(int(selected_ids[0]))
+            )
 
-        def _on_candidate_double_click(event: Any) -> str | None:
-            row = tree.identify_row(event.y)
-            if not row:
-                return None
+        def _queue_selected(indices: tuple[int, ...]) -> bool:
             if self._busy:
-                return "break"
-            self._queue_metadata_targets([matches[int(row)]], source_truth_version=source_truth_version)
-            win.destroy()
-            return "break"
-
-        tree.bind("<Double-1>", _on_candidate_double_click)
-
-        def _queue_selected() -> None:
-            if self._busy:
-                return
-            selected_ids = tree.selection()
-            if not selected_ids:
-                messagebox.showinfo(
-                    "Select CDN Files",
-                    "Select one or more related CDN files first.",
-                    parent=win,
+                return False
+            chosen = [matches[idx] for idx in indices if 0 <= idx < len(matches)]
+            if not chosen:
+                return False
+            added = self._queue_metadata_targets(
+                chosen, source_truth_version=source_truth_version
+            )
+            if dialog_ref:
+                dialog_ref[0].set_status(
+                    f"Queued {added} new exact target(s). The queue is available in the Download tab."
                 )
-                return
-            chosen = [matches[int(item)] for item in selected_ids]
-            added = self._queue_metadata_targets(chosen, source_truth_version=source_truth_version)
-            status_var.set(
-                f"Queued {added} new exact target(s). The queue is available in the Download tab."
-            )
-            win.destroy()
+            return True
 
-        @self._guard_version()
-        def _download_selected() -> None:
-            if not self._review_is_current(source_truth_version):
-                return
-            selected_ids = tree.selection()
-            if not selected_ids:
-                messagebox.showinfo(
-                    "Select CDN Files",
-                    "Select at least one CDN file from the list.",
-                    parent=win,
-                )
-                return
-            chosen = [matches[int(item)] for item in selected_ids]
-            estimate = sum(match.size for match in chosen)
-            if not messagebox.askyesno(
-                "Confirm Targeted CDN Download",
-                f"Download {len(chosen)} selected file(s)?\nEstimated total: {_format_bytes(estimate)}",
-                parent=win,
-            ):
-                return
-            run_settings = replace(self.settings)
+        def _download_selected(indices: tuple[int, ...]) -> bool:
+            with self._guard_version():
+                if not self._review_is_current(source_truth_version):
+                    return False
+                chosen = [matches[idx] for idx in indices if 0 <= idx < len(matches)]
+                if not chosen:
+                    return False
+                estimate = sum(match.size for match in chosen)
+                if not messagebox.askyesno(
+                    "Confirm Targeted CDN Download",
+                    f"Download {len(chosen)} selected file(s)?\nEstimated total: {_format_bytes(estimate)}",
+                    parent=dialog_ref[0].win if dialog_ref else self.root,
+                ):
+                    return False
+                run_settings = replace(self.settings)
 
-            def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
-                dm = self._get_dataminer(cb, cancel, reviewed_version=source_truth_version)
-                return dm.download_cdn_assets(
-                    chosen, settings=run_settings, callbacks=cb, cancel_event=cancel,
-                )
-
-            def _done(summary: DatamineSummary) -> None:
-                status_var.set(
-                    f"Finished · downloaded {summary.downloaded}, skipped {summary.skipped}, "
-                    f"failed {summary.failed_downloads}, converted {summary.converted}"
-                )
-                self._on_pipeline_finished(summary)
-
-            self._run_in_background(_task, on_done=_done, show_log=True, pipeline_mode=True)
-
-        if matches:
-            ttk.Button(
-                footer,
-                text="Download Selected CDN Files",
-                style="Primary.TButton",
-                command=_download_selected,
-            ).pack(side="right")
-            ttk.Button(
-                footer,
-                text="Add Selected to Download Queue",
-                style="Primary.TButton",
-                command=_queue_selected,
-            ).pack(side="right", padx=(0, 8))
-            ttk.Button(
-                footer,
-                text="Use as Download Target",
-                command=_use_selected_target,
-            ).pack(side="right", padx=(0, 8))
-
-        # Local Unity hits are a separate, explicitly heuristic/candidate view.
-        object_tab.columnconfigure(0, weight=1)
-        object_tab.rowconfigure(1, weight=1)
-        if indexed_objects is None:
-            note = (
-                "The local object inventory has not been generated. Run a content-aware "
-                "preview/download using a profile other than All to inspect local bundles. "
-                "This inventory is optional and is stored in the selected output folder."
-            )
-            ttk.Label(
-                object_tab,
-                text=note,
-                style="Muted.TLabel",
-                wraplength=1050,
-                justify="left",
-            ).grid(row=0, column=0, sticky="ew", padx=14, pady=16)
-        elif not indexed_objects:
-            ttk.Label(
-                object_tab,
-                text=(
-                    "The local inventory exists, but no indexed object name, container path, "
-                    "or bundle filename contained the selected identifiers."
-                ),
-                style="Muted.TLabel",
-                wraplength=1050,
-                justify="left",
-            ).grid(row=0, column=0, sticky="ew", padx=14, pady=16)
-        else:
-            ttk.Label(
-                object_tab,
-                text=(
-                    f"{len(indexed_objects)} local object candidate(s). These are literal "
-                    "identifier/name/path matches only; they are not proof of a semantic "
-                    "Master DB relationship. Inspect the bundle before treating a match as verified."
-                ),
-                style="Section.TLabel",
-                wraplength=1050,
-            ).grid(row=0, column=0, sticky="ew", padx=12, pady=12)
-
-            object_tree = ttk.Treeview(
-                object_tab,
-                columns=(
-                    "matched", "object", "type", "script", "japanese_fields",
-                    "path_id", "truth_version", "bundle", "manifest", "cdn_path",
-                    "container", "local_path",
-                ),
-                show="headings",
-                selectmode="browse",
-            )
-            object_columns = (
-                ("matched", "Matched IDs", 125),
-                ("object", "Unity Object Name", 190),
-                ("type", "Unity Type", 115),
-                ("script", "Script Class", 180),
-                ("japanese_fields", "Japanese Fields", 95),
-                ("path_id", "Path ID", 85),
-                ("truth_version", "TruthVersion", 100),
-                ("bundle", "Original Bundle Filename", 230),
-                ("manifest", "Manifest", 190),
-                ("cdn_path", "CDN-relative Path", 270),
-                ("container", "Unity Container", 330),
-                ("local_path", "Local Bundle Path", 330),
-            )
-            for key, label, width in object_columns:
-                object_tree.heading(key, text=label)
-                object_tree.column(key, width=width, minwidth=70, anchor="w")
-            y_scroll = ttk.Scrollbar(object_tab, orient="vertical", command=object_tree.yview)
-            x_scroll = ttk.Scrollbar(object_tab, orient="horizontal", command=object_tree.xview)
-            object_tree.configure(
-                yscrollcommand=y_scroll.set,
-                xscrollcommand=x_scroll.set,
-            )
-            object_tree.grid(row=1, column=0, sticky="nsew", padx=(12, 0), pady=(0, 0))
-            y_scroll.grid(row=1, column=1, sticky="ns", padx=(0, 12), pady=(0, 0))
-            x_scroll.grid(row=2, column=0, sticky="ew", padx=(12, 0), pady=(0, 8))
-            object_status = tk.StringVar(
-                value="Select a candidate and copy its local bundle path for inspection."
-            )
-            object_footer = ttk.Frame(object_tab, style="Card.TFrame", padding=8)
-            object_footer.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
-            ttk.Label(
-                object_footer, textvariable=object_status, style="Muted.TLabel"
-            ).pack(side="left")
-
-            def _copy_selected_local_path() -> None:
-                selected_ids = object_tree.selection()
-                if not selected_ids:
-                    messagebox.showinfo(
-                        "Select a Unity Object",
-                        "Select an indexed object first.",
-                        parent=win,
+                def _task(
+                    cb: DatamineCallbacks, cancel: threading.Event
+                ) -> DatamineSummary:
+                    dm = self._get_dataminer(
+                        cb, cancel, reviewed_version=source_truth_version
                     )
-                    return
-                row = indexed_objects[int(selected_ids[0])]
-                local_path = str(row.get("local_path", "") or "")
-                if not local_path:
-                    object_status.set("No local path was recorded for this inventory row.")
-                    return
-                self.root.clipboard_clear()
-                self.root.clipboard_append(local_path)
-                object_status.set("Copied local bundle path.")
+                    return dm.download_cdn_assets(
+                        chosen,
+                        settings=run_settings,
+                        callbacks=cb,
+                        cancel_event=cancel,
+                    )
 
-            ttk.Button(
-                object_footer,
-                text="Copy Local Bundle Path",
-                command=_copy_selected_local_path,
-            ).pack(side="right")
-            for index, row in enumerate(indexed_objects):
-                matched_queries = row.get("matched_queries", ())
-                object_tree.insert(
-                    "",
-                    "end",
-                    iid=str(index),
-                    values=(
-                        ", ".join(str(item) for item in matched_queries)
-                        if isinstance(matched_queries, (list, tuple))
-                        else str(matched_queries),
-                        row.get("object_name") or "(name unavailable)",
-                        row.get("object_type", ""),
-                        ".".join(
-                            item for item in (
-                                str(row.get("script_namespace", "") or ""),
-                                str(row.get("script_name", "") or ""),
-                            ) if item
-                        ),
-                        row.get("japanese_text_count", 0),
-                        row.get("path_id", ""),
-                        row.get("truth_version", ""),
-                        row.get("original_name", ""),
-                        row.get("manifest_name", ""),
-                        row.get("raw_path", ""),
-                        row.get("container", ""),
-                        row.get("local_path", ""),
-                    ),
+                def _done(summary: DatamineSummary) -> None:
+                    if dialog_ref:
+                        dialog_ref[0].set_status(
+                            f"Finished · downloaded {summary.downloaded}, skipped {summary.skipped}, "
+                            f"failed {summary.failed_downloads}, converted {summary.converted}"
+                        )
+                    self._on_pipeline_finished(summary)
+
+                self._run_in_background(
+                    _task, on_done=_done, show_log=True, pipeline_mode=True
                 )
+                return False
+
+        def _copy_local_path(local_path: str) -> None:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(local_path)
+
+        dialog = MetadataAssetMatchesDialog(
+            self.root,
+            entity_label=plan.entity_label,
+            matches=matches,
+            indexed_objects=indexed_objects,
+            format_bytes=_format_bytes,
+            on_use_target=_use_target_index,
+            on_queue_selected=_queue_selected,
+            on_download_selected=_download_selected,
+            on_install_tooltips=self._install_control_tooltips,
+            on_copy_text=_copy_local_path,
+            colors=COLORS,
+        )
+        dialog_ref.append(dialog)
 
     _metadata_match_identity = staticmethod(queue_item_identity)
 
@@ -5676,10 +4365,7 @@ class KyoukaAssetExplorerApp:
         self._set_metadata_detail("\n".join(lines))
 
     def _set_metadata_detail(self, content: str) -> None:
-        self.metadata_detail_text.configure(state="normal")
-        self.metadata_detail_text.delete("1.0", "end")
-        self.metadata_detail_text.insert("1.0", content)
-        self.metadata_detail_text.configure(state="disabled")
+        write_metadata_detail(self.metadata_detail_text, content)
 
     def _start_metadata_audit(self) -> None:
         if not self._require_master_db():
@@ -5940,8 +4626,8 @@ class KyoukaAssetExplorerApp:
     def _on_master_db_source_changed(self, _event: Any = None) -> None:
         """Enable the custom HTTPS URL entry only when Custom URL is selected."""
         if hasattr(self, "master_db_custom_url_entry"):
-            self.master_db_custom_url_entry.configure(
-                state="normal" if self.set_master_db_source.get() == "Custom URL" else "disabled"
+            apply_master_db_custom_url_state(
+                self.master_db_custom_url_entry, self.set_master_db_source.get()
             )
 
     def _save_settings_from_tab(self) -> None:

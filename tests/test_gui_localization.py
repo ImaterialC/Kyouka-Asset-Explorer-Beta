@@ -14,20 +14,56 @@ class GuiLocalizationContractTests(unittest.TestCase):
         expected_labels = (
             "Browse in Explorer",
             "Download Queue",
-            "Audio Codec:",
-            "Video Codec:",
-            "Auto-Detect",
-            "Parallel Download Threads (1-12):",
-            "Connect Timeout (seconds):",
-            "Read Timeout (seconds):",
-            "Maximum Auto-Retries:",
-            "Converter Timeout (seconds):",
             "=== SUMMARY (",
         )
         for label in expected_labels:
             with self.subTest(label=label):
                 self.assertIn(label, source)
         self.assertIn("Advanced Filters", guide)
+
+        with self.subTest(module="settings_tab"):
+            tab_source = (src_dir / "ui" / "settings_tab.py").read_text(encoding="utf-8")
+            for label in (
+                "Audio Codec:",
+                "Video Codec:",
+                "Auto-Detect",
+                "Parallel Download Threads (1-",
+                "Connect Timeout (seconds):",
+                "Read Timeout (seconds):",
+                "Maximum Auto-Retries:",
+                "Converter Timeout (seconds):",
+                "Third-Party Mirror",
+                "TypeTree / DummyDll:",
+                "Save Settings to kyouka_config.json",
+                "Reset to Defaults",
+            ):
+                self.assertIn(label, tab_source)
+            self.assertNotIn("Robo Ninon", tab_source)
+
+        with self.subTest(module="metadata_tab"):
+            tab_source = (src_dir / "ui" / "metadata_tab.py").read_text(encoding="utf-8")
+            for label in (
+                "Master Database",
+                "Search Metadata",
+                "Audit Tables",
+                "All DB Tables",
+                "Find Comment Fields",
+                "Skill Level:",
+                "Complete Record",
+            ):
+                self.assertIn(label, tab_source)
+
+        with self.subTest(module="metadata_dialogs"):
+            tab_source = (src_dir / "ui" / "metadata_dialogs.py").read_text(encoding="utf-8")
+            for label in (
+                "Download & Inspect Selected Bundle",
+                "Export Evidence Report (JSON)",
+                "Download Selected CDN Files",
+                "Add Selected to Download Queue",
+                "Use as Download Target",
+                "Copy Local Bundle Path",
+            ):
+                self.assertIn(label, tab_source)
 
         with self.subTest(module="spine_tab"):
             tab_source = (src_dir / "ui" / "spine_tab.py").read_text(encoding="utf-8")
