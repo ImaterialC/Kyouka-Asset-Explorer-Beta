@@ -2,19 +2,18 @@ from __future__ import annotations
 
 import gc
 import inspect
-import multiprocessing
 import threading
 from collections import deque
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from collections.abc import Callable, Mapping
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
 from . import version_finder
-from .raw_cleanup import RawCleanup, capture_outputs
+from .raw_cleanup import RawCleanup
 from .abc.abstract_manifest_file import AbstractManifestFile
 from .asset_bundle import AssetBundle
 from .asset_inventory import (
@@ -29,7 +28,6 @@ from .config import (
     DownloadMode,
     HAS_UNITYPY,
     MASTER_DB_SOURCE_OFFICIAL_CDB,
-    MAX_CONVERSION_WORKERS,
     MAX_DOWNLOAD_WORKERS,
     available_cpu_count,
     RuntimeSettings,
@@ -37,6 +35,23 @@ from .config import (
     runtime_state_path,
 )
 from .cysp2skel import Cysp2Skel
+from .dataminer_workers import (
+    MAX_BUNDLE_INSPECTION_WORKERS,
+    _IN_PROCESS_UNITYPY_LOCK,  # noqa: F401
+    _ORIG_CONVERT_TARGET_WORKER,  # noqa: F401
+    _ORIG_INSPECT_BUNDLE_CONTENT_WORKER,  # noqa: F401
+    _StreamingStagePool,
+    _bundle_inspection_worker_count as _bundle_inspection_worker_count_impl,
+    _conversion_worker_count as _conversion_worker_count_impl,
+    _convert_file,  # noqa: F401
+    _convert_target_worker,
+    _get_process_pool_cancel_event,  # noqa: F401
+    _initialize_process_pool_cancel_event,  # noqa: F401
+    _inspect_bundle_content_worker,
+    _is_external_process_cancelled,
+    _iter_worker_results as _iter_worker_results_impl,
+    _run_thread_convert_worker,  # noqa: F401
+)
 from .db_updater import DatabaseUpdater, MASTER_DB_PATH, bundled_database_candidates
 from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
 from .download_handoff import is_cdb_or_sig_path, queue_item_identity, validate_queue_match
@@ -245,226 +260,6 @@ def _inventory_needs_reindex(inventory_contains: bool, text_scan_current: bool) 
 
 
 
-_IN_PROCESS_UNITYPY_LOCK = threading.RLock()
-
-_PROCESS_POOL_CANCEL_EVENT: Any | None = None
-_THREAD_POOL_CANCEL_LOCAL = threading.local()
-
-
-def _initialize_process_pool_cancel_event(cancel_event: Any | None) -> None:
-    """Expose a shared cancellation event to spawned conversion workers."""
-    global _PROCESS_POOL_CANCEL_EVENT
-    _PROCESS_POOL_CANCEL_EVENT = cancel_event
-
-
-def _get_process_pool_cancel_event() -> Any | None:
-    """Return the shared cancellation event installed for the current worker."""
-    local_event = getattr(_THREAD_POOL_CANCEL_LOCAL, "event", None)
-    if local_event is not None:
-        return local_event
-    return _PROCESS_POOL_CANCEL_EVENT
-
-
-
-def _inspect_bundle_content_worker(
-    payload: tuple[str, str, str, str, int, str, int | None]
-    | tuple[str, str, str, str, int, str, int | None, str],
-    *,
-    cancel_event: Any | None = None,
-) -> tuple[BundleContentSummary, list[dict[str, object]]]:
-    """Inspect one bundle and return plain metadata safe for the parent process."""
-    active_cancel = (
-        cancel_event
-        if cancel_event is not None
-        else _get_process_pool_cancel_event()
-    )
-    if len(payload) == 7:
-        (
-            local_path,
-            base_dir,
-            raw_path,
-            content_hash,
-            expected_size,
-            manifest_name,
-            truth_version,
-        ) = payload
-        typetree_path = ""
-    elif len(payload) == 8:
-        (
-            local_path,
-            base_dir,
-            raw_path,
-            content_hash,
-            expected_size,
-            manifest_name,
-            truth_version,
-            typetree_path,
-        ) = payload
-    else:
-        raise ValueError(
-            f"Unsupported bundle inspection worker payload length: {len(payload)}"
-        )
-    bundle = AssetBundle(
-        raw_path,
-        content_hash,
-        expected_size,
-        base_dir=Path(base_dir),
-        local_path=Path(local_path),
-        manifest_name=manifest_name,
-        truth_version=truth_version,
-    )
-    try:
-        summary, records = bundle.inspect_bundle_details(
-            typetree_path=typetree_path,
-            cancel_event=active_cancel,
-        )
-        return summary, [
-            {
-                "path_id": record.path_id,
-                "object_type": record.object_type,
-                "object_name": record.object_name,
-                "container": record.container,
-                "name_error": record.name_error,
-                "script_name": record.script_name,
-                "script_namespace": record.script_namespace,
-                "script_assembly": record.script_assembly,
-                "content_parser": record.content_parser,
-                "content_parse_status": record.content_parse_status,
-                "content_parse_error": record.content_parse_error,
-                "text_truncated": record.text_truncated,
-                "text_truncation_reason": record.text_truncation_reason,
-                "payload_kind": record.payload_kind,
-                "japanese_texts": [
-                    {
-                        "field_path": item.field_path,
-                        "source_text": item.source_text,
-                    }
-                    for item in record.japanese_texts
-                ],
-            }
-            for record in records
-        ]
-    finally:
-        bundle.release()
-        gc.collect()
-
-
-def _convert_target_worker(
-    payload: tuple[Any, ...],
-    *,
-    cancel_event: Any | None = None,
-) -> dict[str, Any]:
-    if len(payload) == 8 and payload[-1] is True:
-        with capture_outputs() as written:
-            result = _convert_file(payload[:-1], cancel_event=cancel_event)
-            result["written_outputs"] = written
-            return result
-    return _convert_file(payload, cancel_event=cancel_event)
-
-
-def _convert_file(
-    payload: tuple[str, str, str, RuntimeSettings, str, bool, str],
-    *,
-    cancel_event: Any | None,
-) -> dict[str, Any]:
-    """Convert one file in an isolated worker; only plain data crosses process boundaries."""
-    kind, raw_path, base_dir, settings, file_filter, literal, content_profile = payload
-    active_cancel_event = (
-        cancel_event
-        if cancel_event is not None
-        else _get_process_pool_cancel_event()
-    )
-    path = Path(raw_path)
-    logs: list[tuple[str, str]] = []
-
-    def on_log(level: str, message: str) -> None:
-        logs.append((str(level), str(message)))
-
-    converted = 0
-    skipped = 0
-    errors: list[str] = []
-    try:
-        if kind == "asset_bundle":
-            if not settings.should_extract_unity:
-                skipped += 1
-            else:
-                bundle = AssetBundle.from_local(path, base_dir=Path(base_dir))
-                try:
-                    extracted, ignored, failures = bundle.extract_matching(
-                        file_filter,
-                        literal=literal,
-                        settings=settings,
-                        content_profile=content_profile,
-                        on_log=on_log,
-                        cancel_event=active_cancel_event,
-                    )
-                    converted += extracted
-                    skipped += ignored
-                    errors.extend(failures)
-                finally:
-                    # UnityPy resources must be released even when extraction fails.
-                    bundle.release()
-        elif kind == "sound":
-            status = SoundFile.from_local(path, base_dir=Path(base_dir)).convert(
-                settings=settings,
-                on_log=on_log,
-                cancel_event=active_cancel_event,
-            )
-            if status == "converted":
-                converted += 1
-            else:
-                skipped += 1
-        elif kind == "movie":
-            status = MovieFile.from_local(path, base_dir=Path(base_dir)).convert(
-                settings=settings,
-                on_log=on_log,
-                cancel_event=active_cancel_event,
-            )
-            if status == "converted":
-                converted += 1
-            else:
-                skipped += 1
-        else:
-            raise ValueError(f"Unsupported conversion target kind: {kind}")
-    except Exception as exc:
-        errors.append(f"Conversion failed for {path.name}: {type(exc).__name__}: {exc}")
-    finally:
-        gc.collect()
-
-    return {
-        "converted": converted,
-        "skipped": skipped,
-        "errors": errors,
-        "logs": logs,
-    }
-
-
-_ORIG_INSPECT_BUNDLE_CONTENT_WORKER = _inspect_bundle_content_worker
-_ORIG_CONVERT_TARGET_WORKER = _convert_target_worker
-
-
-def _run_thread_convert_worker(
-    worker_fn: Callable[..., Any],
-    payload: Any,
-    thread_cancel_event: Any | None,
-    *,
-    acquire_unitypy_lock: bool = False,
-) -> Any:
-    """Invoke a stage worker on a thread with scoped cancellation and optional UnityPy lock."""
-    _THREAD_POOL_CANCEL_LOCAL.event = thread_cancel_event
-    try:
-        lock_ctx = _IN_PROCESS_UNITYPY_LOCK if acquire_unitypy_lock else nullcontext()
-        with lock_ctx:
-            if (
-                worker_fn is _ORIG_CONVERT_TARGET_WORKER
-                or worker_fn is _ORIG_INSPECT_BUNDLE_CONTENT_WORKER
-            ):
-                return worker_fn(payload, cancel_event=thread_cancel_event)
-            return worker_fn(payload)
-    finally:
-        _THREAD_POOL_CANCEL_LOCAL.event = None
-
-
 def _iter_worker_results(
     worker: Callable[[Any], Any],
     jobs: list[Any],
@@ -472,197 +267,36 @@ def _iter_worker_results(
     max_workers: int,
     cancel_event: threading.Event | None = None,
 ):
-    """Yield bounded process-pool results without queueing the entire asset library."""
-    worker_count = (
-        1
-        if Config.disable_multiprocessing
-        else max(
-            1,
-            min(
-                MAX_CONVERSION_WORKERS,
-                available_cpu_count(),
-                int(max_workers),
-                len(jobs) or 1,
-            ),
-        )
+    """Yield bounded process-pool results while preserving src.dataminer monkeypatch seams."""
+    yield from _iter_worker_results_impl(
+        worker,
+        jobs,
+        max_workers=max_workers,
+        cancel_event=cancel_event,
+        cpu_count_fn=available_cpu_count,
     )
-    if worker_count == 1:
-        for index, payload in enumerate(jobs):
-            if cancel_event is not None and cancel_event.is_set():
-                break
-            try:
-                if (
-                    worker is _ORIG_CONVERT_TARGET_WORKER
-                    or worker is _ORIG_INSPECT_BUNDLE_CONTENT_WORKER
-                ):
-                    result = worker(payload, cancel_event=cancel_event)
-                else:
-                    result = worker(payload)
-                yield index, result, None
-            except Exception as exc:
-                yield index, None, exc
-        return
-
-    pending: dict[Any, int] = {}
-    next_index = 0
-    stopped = False
-    process_context = multiprocessing.get_context("spawn")
-    process_cancel_event = (
-        process_context.Event() if cancel_event is not None else None
-    )
-    with ProcessPoolExecutor(
-        max_workers=worker_count,
-        mp_context=process_context,
-        initializer=_initialize_process_pool_cancel_event,
-        initargs=(process_cancel_event,),
-    ) as pool:
-        while pending or not stopped:
-            if cancel_event is not None and cancel_event.is_set():
-                stopped = True
-                if process_cancel_event is not None:
-                    process_cancel_event.set()
-                for future in tuple(pending):
-                    future.cancel()
-
-            while not stopped and next_index < len(jobs) and len(pending) < worker_count * 2:
-                if cancel_event is not None and cancel_event.is_set():
-                    stopped = True
-                    break
-                future = pool.submit(worker, jobs[next_index])
-                pending[future] = next_index
-                next_index += 1
-
-            if not pending:
-                break
-
-            completed, _ = wait(
-                tuple(pending),
-                timeout=0.2,
-                return_when=FIRST_COMPLETED,
-            )
-            for future in completed:
-                index = pending.pop(future)
-                if future.cancelled():
-                    continue
-                try:
-                    yield index, future.result(), None
-                except Exception as exc:
-                    yield index, None, exc
 
 
 _DEFAULT_ITER_WORKER_RESULTS = _iter_worker_results
-
-
-class _StreamingStagePool:
-    """Lazy, bounded executor for one streaming pipeline consumer stage."""
-
-    def __init__(
-        self,
-        worker_fn: Callable[..., Any],
-        *,
-        max_workers: int,
-        cancel_event: Any | None = None,
-        pass_cancel_event: bool = False,
-    ) -> None:
-        self._worker_fn = worker_fn
-        self._max_workers = max(1, int(max_workers))
-        self._cancel_event = cancel_event
-        self._pass_cancel_event = pass_cancel_event
-        self._use_process_pool = (
-            self._max_workers > 1 and not Config.disable_multiprocessing
-        )
-        self._pool: ThreadPoolExecutor | ProcessPoolExecutor | None = None
-        self._process_cancel_event: Any | None = None
-
-    @property
-    def process_cancel_event(self) -> Any | None:
-        return self._process_cancel_event
-
-    def _ensure_pool(self) -> ThreadPoolExecutor | ProcessPoolExecutor:
-        if self._pool is not None:
-            return self._pool
-        if not self._use_process_pool:
-            self._pool = ThreadPoolExecutor(max_workers=1)
-            return self._pool
-        process_context = multiprocessing.get_context("spawn")
-        if self._pass_cancel_event:
-            self._process_cancel_event = process_context.Event()
-            if self._cancel_event is not None and self._cancel_event.is_set():
-                self._process_cancel_event.set()
-            self._pool = ProcessPoolExecutor(
-                max_workers=self._max_workers,
-                mp_context=process_context,
-                initializer=_initialize_process_pool_cancel_event,
-                initargs=(self._process_cancel_event,),
-            )
-        else:
-            self._pool = ProcessPoolExecutor(
-                max_workers=self._max_workers,
-                mp_context=process_context,
-            )
-        return self._pool
-
-    def signal_cancel(self) -> None:
-        if self._process_cancel_event is not None:
-            self._process_cancel_event.set()
-
-    def submit(self, payload: Any) -> Any:
-        pool = self._ensure_pool()
-        if not self._use_process_pool:
-            needs_unitypy_lock = (
-                self._worker_fn is _inspect_bundle_content_worker
-                or self._worker_fn is _ORIG_INSPECT_BUNDLE_CONTENT_WORKER
-                or (
-                    (
-                        self._worker_fn is _convert_target_worker
-                        or self._worker_fn is _ORIG_CONVERT_TARGET_WORKER
-                    )
-                    and isinstance(payload, (tuple, list))
-                    and len(payload) > 0
-                    and payload[0] == "asset_bundle"
-                )
-            )
-            if self._pass_cancel_event or needs_unitypy_lock:
-                return pool.submit(
-                    _run_thread_convert_worker,
-                    self._worker_fn,
-                    payload,
-                    self._cancel_event if self._pass_cancel_event else None,
-                    acquire_unitypy_lock=needs_unitypy_lock,
-                )
-        return pool.submit(self._worker_fn, payload)
-
-    def shutdown(self, *, wait: bool = True, cancel_futures: bool = True) -> None:
-        if self._pool is not None:
-            pool = self._pool
-            self._pool = None
-            pool.shutdown(wait=wait, cancel_futures=cancel_futures)
-
-
-MAX_BUNDLE_INSPECTION_WORKERS = 2
 
 
 def _bundle_inspection_worker_count(
     settings: RuntimeSettings, task_count: int
 ) -> int:
     """Bound concurrent per-bundle inspection independently from download/conversion."""
-    return min(
-        MAX_BUNDLE_INSPECTION_WORKERS,
-        _conversion_worker_count(settings, task_count),
+    return _bundle_inspection_worker_count_impl(
+        settings,
+        task_count,
+        conversion_worker_count_fn=_conversion_worker_count,
+        max_inspection_workers=MAX_BUNDLE_INSPECTION_WORKERS,
     )
 
 
 def _conversion_worker_count(settings: RuntimeSettings, task_count: int) -> int:
-    if task_count <= 1 or Config.disable_multiprocessing:
-        return 1
-    return max(
-        1,
-        min(
-            MAX_CONVERSION_WORKERS,
-            available_cpu_count(),
-            int(settings.max_convert_workers),
-            task_count,
-        ),
+    return _conversion_worker_count_impl(
+        settings,
+        task_count,
+        cpu_count_fn=available_cpu_count,
     )
 
 
@@ -714,21 +348,6 @@ def _download_accepts_target_id(download_fn: Any) -> bool:
         if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "target_id":
             return True
     return False
-
-
-def _is_external_process_cancelled(
-    error: BaseException | None,
-    worker_errors: Sequence[str],
-) -> bool:
-    """Return True when a conversion worker failed strictly due to cancellation."""
-    if error is not None:
-        return (
-            isinstance(error, ExternalProcessCancelledError)
-            or "ExternalProcessCancelledError" in f"{type(error).__name__}: {error}"
-        )
-    return bool(worker_errors) and all(
-        "ExternalProcessCancelledError" in err for err in worker_errors
-    )
 
 
 class Dataminer:
@@ -3060,12 +2679,14 @@ class Dataminer:
             max_workers=inspect_workers,
             cancel_event=effective_cancel_event,
             pass_cancel_event=True,
+            unitypy_lock_mode="always",
         )
         convert_pool = _StreamingStagePool(
             _convert_target_worker,
             max_workers=convert_workers,
             cancel_event=effective_cancel_event,
             pass_cancel_event=True,
+            unitypy_lock_mode="asset_bundle",
         )
 
         _emit_stage(
