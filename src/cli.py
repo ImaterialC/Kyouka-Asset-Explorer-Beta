@@ -12,6 +12,7 @@ and failed-download retries.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 
 from . import __version__
@@ -935,6 +936,33 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=20,
         help="Maximum Japanese text samples to include in the JSON report (default: 20; capped at 100)",
     )
+    parser.add_argument(
+        "--update-master-db",
+        action="store_true",
+        help="Check CDN/provider freshness and update the active Master DB headlessly, then exit",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit exactly one UTF-8 JSON result object on stdout (requires --update-master-db)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Force Master DB re-fetch or local rebuild even if already current (requires --update-master-db)",
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Check Master DB freshness without downloading or modifying local files (requires --update-master-db)",
+    )
+    parser.add_argument(
+        "--lock-timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Max seconds to wait for the Master DB update lock (default: 30; requires --update-master-db)",
+    )
     return parser
 
 
@@ -947,7 +975,161 @@ def _summary_exit_code(summary: DatamineSummary) -> int:
     return 0
 
 
+def _run_update_master_db(args: argparse.Namespace, settings: RuntimeSettings) -> int:
+    import contextlib
+    import json
+    from pathlib import Path
+
+    from .config import MASTER_DB_SOURCE_OFFICIAL_CDB, get_master_db_path
+    from .db_updater import (
+        DatabaseUpdateCancelledError,
+        DatabaseUpdateError,
+        DatabaseUpdater,
+        MasterDbUpdateResult,
+        bundled_database_candidates,
+    )
+
+    emit_json = bool(getattr(args, "json", False))
+    force = bool(getattr(args, "force", False))
+    check_only = bool(getattr(args, "check_only", False))
+    raw_timeout = getattr(args, "lock_timeout", None)
+    lock_timeout = 30.0 if raw_timeout is None else float(raw_timeout)
+
+    if emit_json and hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    def _on_log(level: str, message: str) -> None:
+        print(f"[{str(level).upper()}] {message}", file=sys.stderr)
+
+    active_source = str(
+        getattr(settings, "master_db_source", MASTER_DB_SOURCE_OFFICIAL_CDB)
+        or MASTER_DB_SOURCE_OFFICIAL_CDB
+    )
+    active_db = get_master_db_path(settings).expanduser().resolve()
+
+    legacy_candidates: tuple[Path, ...] = ()
+    if not check_only and active_source != MASTER_DB_SOURCE_OFFICIAL_CDB:
+        legacy_candidates = (
+            settings.resolve_output_dir() / "master.db",
+            Path.cwd() / "master.db",
+            *bundled_database_candidates(),
+        )
+
+    updater: DatabaseUpdater | None = None
+    result: MasterDbUpdateResult
+    exit_code = 0
+
+    def _fallback_snapshot() -> dict[str, object]:
+        if updater is not None:
+            try:
+                return updater._snapshot_local_db_state()
+            except Exception:  # noqa: BLE001, S110
+                pass
+        return {
+            "truth_version": None,
+            "sha256": None,
+            "adapter_schema_version": None,
+            "adapter_contract_sha256": None,
+            "table_count": None,
+            "rsa_signature_status": None,
+            "aes_gcm_status": None,
+        }
+
+    redirect_ctx = (
+        contextlib.redirect_stdout(sys.stderr)
+        if emit_json
+        else contextlib.nullcontext()
+    )
+    with redirect_ctx:
+        try:
+            updater = DatabaseUpdater.for_settings(settings, db_path=active_db)
+            result = updater.ensure_latest_detailed(
+                on_log=_on_log,
+                legacy_candidates=legacy_candidates,
+                force=force,
+                check_only=check_only,
+                lock_timeout=lock_timeout,
+            )
+            exit_code = 0
+        except (KeyboardInterrupt, DatabaseUpdateCancelledError) as exc:
+            snap = _fallback_snapshot()
+            err_text = (str(exc).strip() or "Master DB update cancelled.")[:500]
+            result = MasterDbUpdateResult(
+                status="cancelled",
+                updated=False,
+                provider=updater.provider if updater is not None else active_source,
+                db_path=updater.db_path if updater is not None else active_db,
+                previous_truth_version=snap["truth_version"],
+                truth_version=snap["truth_version"],
+                previous_sha256=snap["sha256"],
+                sha256=snap["sha256"],
+                adapter_schema_version=snap["adapter_schema_version"],
+                adapter_contract_sha256=snap["adapter_contract_sha256"],
+                table_count=snap["table_count"],
+                rsa_signature_status=snap["rsa_signature_status"],
+                aes_gcm_status=snap["aes_gcm_status"],
+                warnings=(),
+                error=err_text,
+            )
+            exit_code = 130
+        except Exception as exc:  # noqa: BLE001
+            snap = _fallback_snapshot()
+            err_text = (
+                str(exc)
+                if isinstance(exc, DatabaseUpdateError)
+                else f"{type(exc).__name__}: {exc}"
+            )[:500]
+            result = MasterDbUpdateResult(
+                status="error",
+                updated=False,
+                provider=updater.provider if updater is not None else active_source,
+                db_path=updater.db_path if updater is not None else active_db,
+                previous_truth_version=snap["truth_version"],
+                truth_version=snap["truth_version"],
+                previous_sha256=snap["sha256"],
+                sha256=snap["sha256"],
+                adapter_schema_version=snap["adapter_schema_version"],
+                adapter_contract_sha256=snap["adapter_contract_sha256"],
+                table_count=snap["table_count"],
+                rsa_signature_status=snap["rsa_signature_status"],
+                aes_gcm_status=snap["aes_gcm_status"],
+                warnings=(),
+                error=err_text,
+            )
+            exit_code = 1
+
+    if emit_json:
+        print(
+            json.dumps(
+                result.to_json_dict(application_version=__version__),
+                ensure_ascii=False,
+            )
+        )
+    else:
+        print(f"Master DB status  : {result.status} (updated={result.updated})")
+        print(f"Provider          : {result.provider}")
+        print(f"DB path           : {result.db_path}")
+        print(
+            f"TruthVersion      : {result.previous_truth_version or 'none'} -> "
+            f"{result.truth_version or 'none'}"
+        )
+        if result.table_count is not None:
+            print(f"Tables            : {result.table_count}")
+        for warning in result.warnings:
+            print(f"[WARNING] {warning}")
+        if result.error:
+            print(f"[ERROR] {result.error}")
+
+    return exit_code
+
+
 def _run_noninteractive(args: argparse.Namespace, settings: RuntimeSettings) -> int:
+    if getattr(args, "update_master_db", False):
+        return _run_update_master_db(args, settings)
+
     export_unity_target = getattr(args, "export_unity_text", None)
     if export_unity_target:
         from .unity_text_export import (
@@ -1177,6 +1359,7 @@ def _print_cli_help() -> None:
     print("  python kyouka_asset_explorer.py --inspect-cdb path/to/masterdata_master_0003.cdb --cdb-cert cert.bin --cdb-output decoded.sqlite")
     print("  python kyouka_asset_explorer.py --export-cdb-text path/to/masterdata_master_0003.cdb --export-dir out_text --export-format csv --cdb-cert cert.bin")
     print("  python kyouka_asset_explorer.py --export-unity-text path/to/bundles_or_file.unity3d --export-dir out_unity --export-format all")
+    print("  python kyouka_asset_explorer.py --update-master-db --json")
     print("  Add --export-scope tier1_plus_residual or --export-scope full_jp for schema-agnostic full JP extraction + cdb_jp_coverage.json.")
     print("  Add --expected-size N --expected-md5 HEX --expected-sha256 HEX to check manifest identity.")
     print("  Add --report-json report.json (or --report report.json) to save the staged diagnostic.")
@@ -1275,6 +1458,7 @@ def main(argv: list[str] | None = None) -> None:
     has_export_cdb = bool(args.export_cdb_text)
     has_export_unity = bool(args.export_unity_text)
     has_resolve_alias = args.resolve_alias is not None
+    has_update_master_db = bool(args.update_master_db)
     selected_ops = sum(
         bool(x)
         for x in (
@@ -1283,12 +1467,51 @@ def main(argv: list[str] | None = None) -> None:
             args.export_cdb_text,
             args.export_unity_text,
             has_resolve_alias,
+            has_update_master_db,
         )
     )
     if selected_ops > 1:
         parser.error(
             "Use only one of --validate-sample, --inspect-cdb, --export-cdb-text, "
-            "--export-unity-text, or --resolve-alias"
+            "--export-unity-text, --resolve-alias, or --update-master-db"
+        )
+    if not has_update_master_db and (
+        args.json or args.force or args.check_only or args.lock_timeout is not None
+    ):
+        parser.error(
+            "--json, --force, --check-only, and --lock-timeout require --update-master-db"
+        )
+    if args.check_only and args.force:
+        parser.error("--check-only cannot be combined with --force")
+    if args.lock_timeout is not None and (
+        not math.isfinite(args.lock_timeout) or args.lock_timeout <= 0
+    ):
+        parser.error("--lock-timeout must be a positive finite number of seconds")
+    if has_update_master_db and any(
+        (
+            args.gui,
+            args.cli,
+            args.manifest is not None,
+            args.retry_failed,
+            bool(args.explain),
+            bool(args.bundle),
+            bool(args.file),
+            bool(args.except_filter),
+            args.literal,
+            args.mode is not None,
+            args.convert,
+            args.no_convert,
+            args.workers is not None,
+            args.convert_workers is not None,
+            args.version is not None,
+            args.output is not None,
+            args.content_profile is not None,
+            args.skip_unindexed_content_bundles,
+            bool(getattr(args, "typetree_path", None)),
+        )
+    ):
+        parser.error(
+            "--update-master-db cannot be combined with download, interactive, or filter options"
         )
     if args.alias_db and not has_resolve_alias:
         parser.error("--alias-db requires --resolve-alias")
@@ -1371,6 +1594,13 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--max-objects requires --validate-sample, --inspect-cdb, or --export-unity-text")
     if not has_sample_cmd and args.max_text_samples != 20:
         parser.error("--max-text-samples requires --validate-sample or --inspect-cdb")
+
+    if has_update_master_db:
+        # Read-only load of active user settings (provider, timeouts, output_dir);
+        # never writes kyouka_config.json.
+        settings = RuntimeSettings.load()
+        code = _run_noninteractive(args, settings)
+        sys.exit(code)
 
     if has_sample_cmd or has_export_cdb or has_export_unity or has_resolve_alias:
         # The local Parser Lab / CDB inspector / CDB text exporter / alias resolver

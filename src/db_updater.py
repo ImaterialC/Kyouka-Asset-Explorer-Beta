@@ -4,6 +4,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -12,7 +13,7 @@ import sqlite3
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from http.client import HTTPSConnection
 from pathlib import Path, PurePosixPath
@@ -296,21 +297,102 @@ def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
 
 _MASTER_DB_UPDATE_THREAD_LOCK = threading.RLock()
 
+MASTER_DB_UPDATE_SCHEMA_VERSION = 1
+
+
+def _validate_lock_timeout(timeout: float | None) -> float | None:
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError("Master DB lock timeout must be a positive finite number.")  # noqa: TRY004
+    value = float(timeout)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Master DB lock timeout must be a positive finite number.")
+    return value
+
+
+def _dedupe_warnings(messages: Any) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw in messages or ():
+        text = str(raw or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            ordered.append(text)
+    return tuple(ordered)
+
+
+@dataclass(frozen=True)
+class MasterDbUpdateResult:
+    """Structured outcome returned by ``DatabaseUpdater.ensure_latest_detailed()``."""
+
+    status: str
+    updated: bool
+    provider: str
+    db_path: Path
+    previous_truth_version: str | None = None
+    truth_version: str | None = None
+    previous_sha256: str | None = None
+    sha256: str | None = None
+    adapter_schema_version: int | None = None
+    adapter_contract_sha256: str | None = None
+    table_count: int | None = None
+    rsa_signature_status: str | None = None
+    aes_gcm_status: str | None = None
+    warnings: tuple[str, ...] = ()
+    error: str | None = None
+
+    def to_json_dict(self, *, application_version: str) -> dict[str, Any]:
+        return {
+            "schema_version": MASTER_DB_UPDATE_SCHEMA_VERSION,
+            "application_version": str(application_version),
+            "status": self.status,
+            "updated": bool(self.updated),
+            "provider": self.provider,
+            "db_path": str(self.db_path),
+            "previous_truth_version": self.previous_truth_version,
+            "truth_version": self.truth_version,
+            "previous_sha256": self.previous_sha256,
+            "sha256": self.sha256,
+            "adapter_schema_version": self.adapter_schema_version,
+            "adapter_contract_sha256": self.adapter_contract_sha256,
+            "table_count": self.table_count,
+            "rsa_signature_status": self.rsa_signature_status,
+            "aes_gcm_status": self.aes_gcm_status,
+            "warnings": list(self.warnings),
+            "error": self.error,
+        }
+
 
 @contextmanager
 def _master_db_update_lock(
     db_path: Path | str,
     cancel_event: threading.Event | None = None,
+    *,
+    timeout: float | None = None,
 ) -> Iterator[None]:
     """Serialize one canonical Master DB update across threads and processes."""
+    timeout_val = _validate_lock_timeout(timeout)
+    deadline = (time.monotonic() + timeout_val) if timeout_val is not None else None
     canonical_path = Path(db_path).expanduser().resolve()
     lock_path = canonical_path.with_name(f".{canonical_path.name}.update.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
 
     # File locks alone have platform-specific thread semantics. Keep one local
     # RLock as well, while still using an OS lock for independent app processes.
-    while not _MASTER_DB_UPDATE_THREAD_LOCK.acquire(timeout=0.05):
+    while True:
         _raise_if_cancelled(cancel_event)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DatabaseUpdateError(
+                    f"Timed out after {timeout_val:g}s waiting for Master DB update lock ({lock_path.name})."
+                )
+            wait_s = min(0.05, remaining)
+        else:
+            wait_s = 0.05
+        if _MASTER_DB_UPDATE_THREAD_LOCK.acquire(timeout=wait_s):
+            break
     try:
         with lock_path.open("a+b") as lock_file:
             acquired = False
@@ -326,7 +408,16 @@ def _master_db_update_lock(
                     except OSError as exc:
                         if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                             raise
-                        time.sleep(0.05)
+                        _raise_if_cancelled(cancel_event)
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise DatabaseUpdateError(
+                                    f"Timed out after {timeout_val:g}s waiting for Master DB update lock ({lock_path.name})."
+                                ) from exc
+                            time.sleep(min(0.05, max(0.005, remaining)))
+                        else:
+                            time.sleep(0.05)
             else:
                 import fcntl
 
@@ -338,12 +429,30 @@ def _master_db_update_lock(
                             fcntl.LOCK_EX | fcntl.LOCK_NB,
                         )
                         acquired = True
-                    except BlockingIOError:
-                        time.sleep(0.05)
+                    except BlockingIOError as exc:
+                        _raise_if_cancelled(cancel_event)
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise DatabaseUpdateError(
+                                    f"Timed out after {timeout_val:g}s waiting for Master DB update lock ({lock_path.name})."
+                                ) from exc
+                            time.sleep(min(0.05, max(0.005, remaining)))
+                        else:
+                            time.sleep(0.05)
                     except OSError as exc:
                         if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                             raise
-                        time.sleep(0.05)
+                        _raise_if_cancelled(cancel_event)
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise DatabaseUpdateError(
+                                    f"Timed out after {timeout_val:g}s waiting for Master DB update lock ({lock_path.name})."
+                                ) from exc
+                            time.sleep(min(0.05, max(0.005, remaining)))
+                        else:
+                            time.sleep(0.05)
             try:
                 _raise_if_cancelled(cancel_event)
                 yield
@@ -1048,6 +1157,136 @@ class DatabaseUpdater:
         # A valid but untracked legacy DB should be refreshed once from Robo Ninon.
         return not metadata
 
+    def _snapshot_local_db_state(
+        self,
+        validation: DatabaseValidation | None = None,
+    ) -> dict[str, Any]:
+        """Collect normalized local Master DB version, digest, and provenance fields."""
+        db_exists = self.db_path.is_file()
+        meta = self.get_local_metadata() if db_exists else {}
+        is_official_cdb = self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB
+        prov = (
+            (self._read_official_cdb_provenance() or {})
+            if (is_official_cdb and db_exists)
+            else {}
+        )
+
+        truth_version = (
+            str(meta.get("version") or prov.get("truth_version") or "").strip() or None
+        )
+
+        raw_sha = (
+            str(meta.get("sha256") or prov.get("derived_db_sha256") or "")
+            .strip()
+            .casefold()
+        )
+        sha256: str | None = raw_sha if self._is_valid_hex(raw_sha, 64) else None
+        if sha256 is None and db_exists and (validation is None or validation.valid):
+            try:
+                sha256 = self._file_sha256(self.db_path)
+            except OSError:
+                sha256 = None
+
+        adapter_schema_version: int | None = None
+        adapter_contract_sha256: str | None = None
+        rsa_signature_status: str | None = None
+        aes_gcm_status: str | None = None
+        if is_official_cdb:
+            for candidate in (
+                prov.get("adapter_schema_version"),
+                meta.get("adapter_schema_version"),
+            ):
+                if isinstance(candidate, int) and not isinstance(candidate, bool):
+                    adapter_schema_version = candidate
+                    break
+            for candidate in (
+                prov.get("adapter_contract_sha256"),
+                meta.get("adapter_contract_sha256"),
+            ):
+                norm = str(candidate or "").strip().casefold()
+                if self._is_valid_hex(norm, 64):
+                    adapter_contract_sha256 = norm
+                    break
+            rsa_signature_status = (
+                str(
+                    meta.get("rsa_signature_status")
+                    or prov.get("rsa_signature_status")
+                    or ""
+                ).strip()
+                or None
+            )
+            aes_gcm_status = (
+                str(
+                    meta.get("aes_gcm_status") or prov.get("aes_gcm_status") or ""
+                ).strip()
+                or None
+            )
+
+        table_count: int | None = None
+        if validation is not None:
+            table_count = int(validation.table_count) if validation.valid else None
+        elif db_exists:
+            for candidate in (meta.get("table_count"), prov.get("table_count")):
+                if (
+                    isinstance(candidate, int)
+                    and not isinstance(candidate, bool)
+                    and candidate > 0
+                ):
+                    table_count = candidate
+                    break
+
+        return {
+            "truth_version": truth_version,
+            "sha256": sha256,
+            "adapter_schema_version": adapter_schema_version,
+            "adapter_contract_sha256": adapter_contract_sha256,
+            "table_count": table_count,
+            "rsa_signature_status": rsa_signature_status,
+            "aes_gcm_status": aes_gcm_status,
+        }
+
+    def ensure_latest_detailed(
+        self,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        legacy_candidates: tuple[Path | str, ...] = (),
+        force: bool = False,
+        check_only: bool = False,
+        cancel_event: threading.Event | None = None,
+        lock_timeout: float | None = None,
+    ) -> MasterDbUpdateResult:
+        """Check freshness and optionally update the Master DB, returning structured status.
+
+        When ``check_only=True``, never modifies the target Master DB, ``.meta.json``,
+        ``cdb_master_provenance.json``, or ``.bak`` sidecars.
+        """
+        if force and check_only:
+            raise ValueError("force and check_only cannot be combined.")
+        validated_timeout = _validate_lock_timeout(lock_timeout)
+
+        if check_only:
+            lock_path = self.db_path.with_name(f".{self.db_path.name}.update.lock")
+            lock_ctx = (
+                _master_db_update_lock(
+                    self.db_path, cancel_event, timeout=validated_timeout
+                )
+                if lock_path.exists()
+                else nullcontext()
+            )
+        else:
+            lock_ctx = _master_db_update_lock(
+                self.db_path, cancel_event, timeout=validated_timeout
+            )
+
+        with lock_ctx:
+            return self._ensure_latest_detailed_locked(
+                on_log=on_log,
+                legacy_candidates=legacy_candidates,
+                force=force,
+                check_only=check_only,
+                cancel_event=cancel_event,
+            )
+
     def ensure_latest(
         self,
         *,
@@ -1073,15 +1312,35 @@ class DatabaseUpdater:
         force: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> Path:
+        """Backward-compatible Path wrapper around ``_ensure_latest_detailed_locked``."""
+        return self._ensure_latest_detailed_locked(
+            on_log=on_log,
+            legacy_candidates=legacy_candidates,
+            force=force,
+            check_only=False,
+            cancel_event=cancel_event,
+        ).db_path
+
+    def _ensure_latest_detailed_locked(
+        self,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        legacy_candidates: tuple[Path | str, ...] = (),
+        force: bool = False,
+        check_only: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> MasterDbUpdateResult:
         """
-        Ensure an up-to-date database is available.
+        Ensure an up-to-date database is available and return a structured result.
 
         Valid local candidates are adopted when the canonical file is missing
-        or invalid. The selected provider is checked when reachable, and the
-        local copy is refreshed when its version or transfer metadata differs.
+        or invalid (unless ``check_only=True``). The selected provider is checked
+        when reachable, and the local copy is refreshed when its version or
+        transfer metadata differs.
         """
         _raise_if_cancelled(cancel_event)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if not check_only:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         required_min_tables = (
             MIN_DERIVED_TABLES
             if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB
@@ -1090,8 +1349,17 @@ class DatabaseUpdater:
         local_validation = self.validate_database_file(
             self.db_path, min_tables=required_min_tables
         )
+        pre_state = self._snapshot_local_db_state(local_validation)
+        previous_truth_version = pre_state["truth_version"]
+        previous_sha256 = pre_state["sha256"]
+        current_state = pre_state
+        adopted_legacy = False
 
-        if not local_validation.valid and self.provider != MASTER_DB_SOURCE_OFFICIAL_CDB:
+        if (
+            not check_only
+            and not local_validation.valid
+            and self.provider != MASTER_DB_SOURCE_OFFICIAL_CDB
+        ):
             for candidate in legacy_candidates:
                 _raise_if_cancelled(cancel_event)
                 legacy_path = Path(candidate).expanduser()
@@ -1125,6 +1393,7 @@ class DatabaseUpdater:
                     _raise_if_cancelled(cancel_event)
                     os.replace(adopting_path, self.db_path)
                     local_validation = staged_validation
+                    adopted_legacy = True
                     try:
                         self._record_adopted_database(legacy_path, staged_validation)
                     except OSError as exc:
@@ -1134,6 +1403,7 @@ class DatabaseUpdater:
                             f"Database snapshot was adopted, but its sidecar metadata "
                             f"could not be saved: {exc}",
                         )
+                    current_state = self._snapshot_local_db_state(local_validation)
                     self._log(
                         on_log,
                         "info",
@@ -1153,24 +1423,63 @@ class DatabaseUpdater:
                 raise DatabaseUpdateCancelledError("Master DB update cancelled.") from exc
             if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
                 if self._is_local_official_cdb_contract_current(local_validation):
-                    self._log(
-                        on_log,
-                        "warn",
-                        f"{self.source_name} could not be checked; using the validated local database. {exc}",
+                    warn_msg = (
+                        f"{self.source_name} could not be checked; "
+                        f"using the validated local database. {exc}"
                     )
-                    return self.db_path
+                    self._log(on_log, "warn", warn_msg)
+                    return MasterDbUpdateResult(
+                        status="offline_fallback",
+                        updated=False,
+                        provider=self.provider,
+                        db_path=self.db_path,
+                        previous_truth_version=previous_truth_version,
+                        truth_version=current_state["truth_version"],
+                        previous_sha256=previous_sha256,
+                        sha256=current_state["sha256"],
+                        adapter_schema_version=current_state["adapter_schema_version"],
+                        adapter_contract_sha256=current_state["adapter_contract_sha256"],
+                        table_count=current_state["table_count"],
+                        rsa_signature_status=current_state["rsa_signature_status"],
+                        aes_gcm_status=current_state["aes_gcm_status"],
+                        warnings=(warn_msg,),
+                        error=None,
+                    )
                 offline_match = self._find_verified_local_cdb_for_offline_rebuild(
                     cancel_event=cancel_event
                 )
                 if offline_match is not None:
                     local_cdb_path, offline_remote, expected_source_sha256 = offline_match
-                    self._log(
-                        on_log,
-                        "warn",
+                    if check_only:
+                        warn_msg = (
+                            f"{self.source_name} could not be checked; a verified local "
+                            f"{local_cdb_path.name} is available to rebuild {self.db_path.name} "
+                            f"to match the current adapter contract. {exc}"
+                        )
+                        self._log(on_log, "warn", warn_msg)
+                        return MasterDbUpdateResult(
+                            status="update_available",
+                            updated=False,
+                            provider=self.provider,
+                            db_path=self.db_path,
+                            previous_truth_version=previous_truth_version,
+                            truth_version=(offline_remote.version or previous_truth_version),
+                            previous_sha256=previous_sha256,
+                            sha256=current_state["sha256"],
+                            adapter_schema_version=current_state["adapter_schema_version"],
+                            adapter_contract_sha256=current_state["adapter_contract_sha256"],
+                            table_count=current_state["table_count"],
+                            rsa_signature_status=current_state["rsa_signature_status"],
+                            aes_gcm_status=current_state["aes_gcm_status"],
+                            warnings=(warn_msg,),
+                            error=None,
+                        )
+                    warn_msg = (
                         f"{self.source_name} could not be checked; rebuilding {self.db_path.name} "
-                        f"locally from verified {local_cdb_path.name} to match the current adapter contract. {exc}",
+                        f"locally from verified {local_cdb_path.name} to match the current adapter contract. {exc}"
                     )
-                    return self._install_official_cdb_from_local_locked(
+                    self._log(on_log, "warn", warn_msg)
+                    _, derived = self._install_official_cdb_from_local_with_outcome_locked(
                         local_cdb_path,
                         offline_remote,
                         expected_sha256=expected_source_sha256,
@@ -1178,18 +1487,59 @@ class DatabaseUpdater:
                         force=True,
                         cancel_event=cancel_event,
                     )
+                    post_val = self.validate_database_file(
+                        self.db_path, min_tables=MIN_DERIVED_TABLES
+                    )
+                    post_state = self._snapshot_local_db_state(post_val)
+                    warnings = _dedupe_warnings(
+                        (warn_msg, *getattr(derived, "warnings", ()))
+                    )
+                    return MasterDbUpdateResult(
+                        status="rebuilt_local",
+                        updated=True,
+                        provider=self.provider,
+                        db_path=self.db_path,
+                        previous_truth_version=previous_truth_version,
+                        truth_version=post_state["truth_version"]
+                        or (offline_remote.version or None),
+                        previous_sha256=previous_sha256,
+                        sha256=post_state["sha256"],
+                        adapter_schema_version=post_state["adapter_schema_version"],
+                        adapter_contract_sha256=post_state["adapter_contract_sha256"],
+                        table_count=post_state["table_count"],
+                        rsa_signature_status=post_state["rsa_signature_status"],
+                        aes_gcm_status=post_state["aes_gcm_status"],
+                        warnings=warnings,
+                        error=None,
+                    )
                 raise DatabaseUpdateError(
                     f"Local {self.db_path.name} does not match the current Official CDB adapter contract, "
                     f"no verified local masterdata_master_0003.cdb is available to rebuild it, "
                     f"and {self.source_name} is unreachable. {exc}"
                 ) from exc
             if local_validation.valid:
-                self._log(
-                    on_log,
-                    "warn",
-                    f"{self.source_name} could not be checked; using the validated local database. {exc}",
+                warn_msg = (
+                    f"{self.source_name} could not be checked; "
+                    f"using the validated local database. {exc}"
                 )
-                return self.db_path
+                self._log(on_log, "warn", warn_msg)
+                return MasterDbUpdateResult(
+                    status="rebuilt_local" if adopted_legacy else "offline_fallback",
+                    updated=adopted_legacy,
+                    provider=self.provider,
+                    db_path=self.db_path,
+                    previous_truth_version=previous_truth_version,
+                    truth_version=current_state["truth_version"],
+                    previous_sha256=previous_sha256,
+                    sha256=current_state["sha256"],
+                    adapter_schema_version=current_state["adapter_schema_version"],
+                    adapter_contract_sha256=current_state["adapter_contract_sha256"],
+                    table_count=current_state["table_count"],
+                    rsa_signature_status=current_state["rsa_signature_status"],
+                    aes_gcm_status=current_state["aes_gcm_status"],
+                    warnings=(warn_msg,),
+                    error=None,
+                )
             raise DatabaseUpdateError(
                 f"No valid local {self.db_path.name} is available and {self.source_name} is unreachable. {exc}"
             ) from exc
@@ -1201,7 +1551,47 @@ class DatabaseUpdater:
                 f"{self.db_path.name} is current (version {remote.version or 'unknown'}; "
                 f"{local_validation.table_count} tables).",
             )
-            return self.db_path
+            return MasterDbUpdateResult(
+                status="rebuilt_local" if adopted_legacy else "up_to_date",
+                updated=adopted_legacy,
+                provider=self.provider,
+                db_path=self.db_path,
+                previous_truth_version=previous_truth_version,
+                truth_version=current_state["truth_version"] or (remote.version or None),
+                previous_sha256=previous_sha256,
+                sha256=current_state["sha256"],
+                adapter_schema_version=current_state["adapter_schema_version"],
+                adapter_contract_sha256=current_state["adapter_contract_sha256"],
+                table_count=local_validation.table_count,
+                rsa_signature_status=current_state["rsa_signature_status"],
+                aes_gcm_status=current_state["aes_gcm_status"],
+                warnings=(),
+                error=None,
+            )
+
+        if check_only:
+            self._log(
+                on_log,
+                "info",
+                f"Update available for {self.db_path.name} (version {remote.version or 'unknown'}).",
+            )
+            return MasterDbUpdateResult(
+                status="update_available",
+                updated=False,
+                provider=self.provider,
+                db_path=self.db_path,
+                previous_truth_version=previous_truth_version,
+                truth_version=(remote.version or previous_truth_version),
+                previous_sha256=previous_sha256,
+                sha256=current_state["sha256"],
+                adapter_schema_version=current_state["adapter_schema_version"],
+                adapter_contract_sha256=current_state["adapter_contract_sha256"],
+                table_count=current_state["table_count"],
+                rsa_signature_status=current_state["rsa_signature_status"],
+                aes_gcm_status=current_state["aes_gcm_status"],
+                warnings=(),
+                error=None,
+            )
 
         reason = (
             "installing the initial database"
@@ -1214,14 +1604,59 @@ class DatabaseUpdater:
             f"Downloading {self.source_name} {self.db_path.name} ({reason})...",
         )
         if self.provider == MASTER_DB_SOURCE_OFFICIAL_CDB:
-            return self._download_and_install_official_cdb_locked(
-                remote,
-                on_log=on_log,
-                force=force,
-                cancel_event=cancel_event,
+            _, downloaded_from_cdn, derived = (
+                self._download_and_install_official_cdb_with_outcome_locked(
+                    remote,
+                    on_log=on_log,
+                    force=force,
+                    cancel_event=cancel_event,
+                )
             )
+            post_val = self.validate_database_file(
+                self.db_path, min_tables=MIN_DERIVED_TABLES
+            )
+            post_state = self._snapshot_local_db_state(post_val)
+            warnings = _dedupe_warnings(getattr(derived, "warnings", ()))
+            return MasterDbUpdateResult(
+                status="updated" if downloaded_from_cdn else "rebuilt_local",
+                updated=True,
+                provider=self.provider,
+                db_path=self.db_path,
+                previous_truth_version=previous_truth_version,
+                truth_version=post_state["truth_version"] or (remote.version or None),
+                previous_sha256=previous_sha256,
+                sha256=post_state["sha256"],
+                adapter_schema_version=post_state["adapter_schema_version"],
+                adapter_contract_sha256=post_state["adapter_contract_sha256"],
+                table_count=post_state["table_count"],
+                rsa_signature_status=post_state["rsa_signature_status"],
+                aes_gcm_status=post_state["aes_gcm_status"],
+                warnings=warnings,
+                error=None,
+            )
+
         self._download_and_install_locked(remote, on_log=on_log, cancel_event=cancel_event)
-        return self.db_path
+        post_val = self.validate_database_file(
+            self.db_path, min_tables=MIN_EXPECTED_TABLES
+        )
+        post_state = self._snapshot_local_db_state(post_val)
+        return MasterDbUpdateResult(
+            status="updated",
+            updated=True,
+            provider=self.provider,
+            db_path=self.db_path,
+            previous_truth_version=previous_truth_version,
+            truth_version=post_state["truth_version"] or (remote.version or None),
+            previous_sha256=previous_sha256,
+            sha256=post_state["sha256"],
+            adapter_schema_version=None,
+            adapter_contract_sha256=None,
+            table_count=post_state["table_count"],
+            rsa_signature_status=None,
+            aes_gcm_status=None,
+            warnings=(),
+            error=None,
+        )
 
     def _download_and_install_official_cdb_locked(
         self,
@@ -1231,6 +1666,22 @@ class DatabaseUpdater:
         force: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> Path:
+        db_path, _, _ = self._download_and_install_official_cdb_with_outcome_locked(
+            remote,
+            on_log=on_log,
+            force=force,
+            cancel_event=cancel_event,
+        )
+        return db_path
+
+    def _download_and_install_official_cdb_with_outcome_locked(
+        self,
+        remote: RemoteDatabaseInfo | None = None,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Path, bool, Any]:
         from .downloader import DownloadCancelledError, RobustDownloader
         from .files import CdbFile
 
@@ -1241,6 +1692,7 @@ class DatabaseUpdater:
         _enforce_master_db_download_limit(remote.size_bytes, source="Official CDB manifest")
 
         raw_cdb_path = self._find_verified_local_cdb(remote.size_bytes, remote.content_md5)
+        downloaded_from_cdn = False
         if raw_cdb_path is not None:
             self._log(
                 on_log,
@@ -1287,14 +1739,16 @@ class DatabaseUpdater:
             finally:
                 dl.close()
             raw_cdb_path = cdb_item.path
+            downloaded_from_cdn = True
 
-        return self._install_official_cdb_from_local_locked(
+        db_path, derived = self._install_official_cdb_from_local_with_outcome_locked(
             raw_cdb_path,
             remote,
             on_log=on_log,
             force=force,
             cancel_event=cancel_event,
         )
+        return db_path, downloaded_from_cdn, derived
 
     def _install_official_cdb_from_local_locked(
         self,
@@ -1306,6 +1760,26 @@ class DatabaseUpdater:
         force: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> Path:
+        db_path, _ = self._install_official_cdb_from_local_with_outcome_locked(
+            raw_cdb_path,
+            remote,
+            expected_sha256=expected_sha256,
+            on_log=on_log,
+            force=force,
+            cancel_event=cancel_event,
+        )
+        return db_path
+
+    def _install_official_cdb_from_local_with_outcome_locked(
+        self,
+        raw_cdb_path: Path,
+        remote: RemoteDatabaseInfo,
+        *,
+        expected_sha256: str | None = None,
+        on_log: Callable[[str, str], None] | None = None,
+        force: bool = False,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Path, Any]:
         from .cdb_master_adapter import (
             MASTER_CDB_PROVENANCE_FILENAME,
             CdbMasterAdapterError,
@@ -1455,7 +1929,7 @@ class DatabaseUpdater:
             f"Installed {self.source_name} {self.db_path.name} version "
             f"{remote.version or 'unknown'} ({derived.table_count} tables, {prov_note}).",
         )
-        return self.db_path
+        return self.db_path, derived
 
     def download_and_install(
         self,
