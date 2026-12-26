@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import ast
+import errno
+import hashlib
 import json
+import multiprocessing
+import os
 import re
 import tempfile
 import unittest
@@ -48,7 +52,52 @@ from src.retry_planner import (
 )
 
 
+def _save_failure(queue, barrier, name):
+    barrier.wait(timeout=20)
+    save_failed_records(queue, [{"kind": "sound", "raw_path": name}])
+
+
 class FailedTaskStoreTests(unittest.TestCase):
+    def test_spawned_writers_merge_and_clean_staging(self):
+        ctx = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as td:
+            queue = Path(td) / "failed_tasks.json"
+            barrier = ctx.Barrier(2)
+            names = ["v/a.awb", "v/b.awb"]
+            workers = [ctx.Process(target=_save_failure, args=(queue, barrier, n)) for n in names]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(30)
+                if worker.is_alive():
+                    worker.kill()
+                    worker.join()
+                self.assertEqual(worker.exitcode, 0)
+            self.assertCountEqual([r["raw_path"] for r in load_failed_records(queue)], names)
+            with patch("tempfile.mkstemp", wraps=tempfile.mkstemp) as stage:
+                save_failed_records(queue, [])
+                stage.assert_called_once_with(prefix=".failed_tasks.json.", suffix=".tmp", dir=queue.parent)
+            self.assertFalse(list(queue.parent.glob("*.tmp")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte-range locks")
+    def test_only_lock_contention_is_retried(self):
+        import msvcrt
+
+        with tempfile.TemporaryDirectory() as td, patch("src.config.time.sleep") as sleep:
+            path = Path(td) / "queue"
+            errors = [OSError(code, "busy") for code in (errno.EACCES, errno.EAGAIN, errno.EDEADLK)]
+            with patch.object(msvcrt, "locking", side_effect=[*errors, None, None]) as lock:
+                with failed_tasks_process_lock(path):
+                    self.assertEqual(sleep.call_count, 3)
+                self.assertEqual([c.args[1] for c in lock.call_args_list],
+                                 [msvcrt.LK_NBLCK] * 4 + [msvcrt.LK_UNLCK])
+            with (
+                patch.object(msvcrt, "locking", side_effect=OSError(errno.EBADF, "bad fd")),
+                self.assertRaisesRegex(OSError, "bad fd"),
+                failed_tasks_process_lock(path),
+            ):
+                self.fail("unexpected lock acquisition")
+
     def test_save_merge_resolve_and_clear_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             queue = Path(temp_dir) / "failed_tasks.json"
@@ -264,6 +313,7 @@ class RetryPlannerTests(unittest.TestCase):
                 "f1",
                 True,
                 BundleContentProfile.TEXT_ONLY.value,
+                "", "", "",
             ),
         )
         # Persisted failure identity always defaults missing profile to "all".
@@ -310,6 +360,7 @@ class RetryPlannerTests(unittest.TestCase):
             for bad_cdb in (
                 {"kind": "cdb", "raw_path": "a/masterdata_master_0003.cdb", "hash": "h", "size": True},
                 {"kind": "cdb", "raw_path": "a/masterdata_master_0003.cdb", "hash": "h", "size": 0},
+                {"kind": "cdb", "raw_path": "a/masterdata_master_0003.cdb", "hash": "h", "size": -1},
                 {
                     "kind": "cdb",
                     "raw_path": "a/masterdata_master_0003.cdb",
@@ -328,6 +379,38 @@ class RetryPlannerTests(unittest.TestCase):
                     base_dir=base,
                     fallback_version=100,
                 )
+
+    def test_bundle_pairing_and_same_size_digest_recovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            settings = RuntimeSettings(output_dir=td, enable_convert=True, convert_images=True)
+            record = {
+                "source": "cdn",
+                "failure_stage": "conversion",
+                "kind": "asset_bundle",
+                "raw_path": "a/test.unity3d",
+                "hash": "pool",
+                "size": 4,
+                "truth_version": 101,
+                "manifest_name": "test",
+                "content_md5": hashlib.md5(b"good", usedforsecurity=False).hexdigest(),
+            }
+            options = {"base_dir": base, "fallback_version": 101}
+            _, item = build_retry_target(record, **options)
+            item.path.parent.mkdir(parents=True, exist_ok=True)
+            groups = plan_retry_groups([record], active_settings=settings)
+            for data, missing in ((b"oops", 1), (b"good", 0)):
+                item.path.write_bytes(data)
+                targets, proc = build_retry_telemetry_plan(groups, active_settings=settings, **options)
+                self.assertEqual((len(targets), len(proc)), (missing, 1))
+                for change in ({"content_md5": "a" * 32}, {"manifest_name": "other"}, {"truth_version": 100}):
+                    download = dict(record, failure_stage="download", **change)
+                    plan = plan_cdn_conversion_retry_group(
+                        [record], active_settings=settings, conversion_settings=settings,
+                        download_task_keys={retry_task_key(download, settings.asset_content_profile)},
+                        **options,
+                    )
+                    self.assertEqual((len(plan.missing_bundles), len(plan.ready_targets)), (missing, 1 - missing))
 
     def test_plan_groups_conversion_classification_and_telemetry_plan(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

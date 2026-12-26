@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .bundle_content_index import BundleContentProfile
+from .config import process_file_lock, staged_path
 
 if TYPE_CHECKING:
     from .asset_bundle import AssetBundle
@@ -27,33 +28,8 @@ FAILED_TASKS_LOCK = threading.RLock()
 @contextmanager
 def failed_tasks_process_lock(path: Path) -> Iterator[None]:
     """Serialize failed-task queue mutations across independent app processes."""
-    lock_path = path.with_name(f".{path.name}.lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as lock_file:
-        if os.name == "nt":
-            # msvcrt.locking locks a byte range at the current file position.
-            import msvcrt
-
-            # Lock byte zero directly. Windows byte-range locks may extend
-            # beyond EOF, so no sentinel write is required. Avoiding a shared
-            # first-write removes a race when several processes create/open the
-            # sidecar for the first time at the same time.
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            # flock releases automatically when the process/file descriptor exits.
-            import fcntl
-
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    with process_file_lock(path.with_name(f".{path.name}.lock")):
+        yield
 
 
 def failed_record_identity(
@@ -177,18 +153,12 @@ def save_failed_records(
             merged[failed_record_identity(record)] = dict(record)
 
         if merged:
-            queue_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = queue_path.with_name(
-                f".{queue_path.name}.{threading.get_ident()}.tmp"
-            )
-            try:
+            with staged_path(queue_path) as temporary:
                 temporary.write_text(
                     json.dumps(list(merged.values()), indent=2, ensure_ascii=False),
                     encoding="utf-8",
                 )
-                temporary.replace(queue_path)
-            finally:
-                temporary.unlink(missing_ok=True)
+                os.replace(temporary, queue_path)
         elif queue_path.exists():
             queue_path.unlink()
 

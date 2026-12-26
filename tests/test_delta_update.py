@@ -533,6 +533,17 @@ class ManifestDeltaTests(unittest.TestCase):
             self.assertEqual(payload["entry_count"], 0)
             self.assertEqual(payload["entries"], [])
 
+            original = output.read_bytes()
+            with patch("src.delta_update.os.replace", side_effect=OSError("busy")) as replace:
+                self.assertEqual(export_changed_master_translation_entries(database, records, output),
+                                 (0, None))
+            staged, target = replace.call_args.args
+            self.assertEqual((staged.parent, target), (output.parent, output))
+            self.assertTrue(staged.name.startswith(f".{output.name}."))
+            self.assertEqual(staged.suffix, ".tmp")
+            self.assertFalse(list(output.parent.glob("*.tmp")))
+            self.assertEqual(output.read_bytes(), original)
+
             missing = [
                 ChangedMasterRecord(
                     table="unit_data",

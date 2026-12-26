@@ -6,12 +6,12 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from threading import Condition, Lock, get_ident, local
+from threading import Condition, Lock, local
 from typing import Callable, Literal
 
 import requests
 
-from .config import ManifestType, PricoHost, runtime_state_path
+from .config import ManifestType, PricoHost, process_file_lock, runtime_state_path, staged_path
 
 
 MAX_CONCURRENT_DISCOVERY_PROBES = 10
@@ -424,30 +424,26 @@ def _publish_version(
     with _VERSION_CACHE_LOCK:
         _check_cancel(cancel_event)
         path = runtime_state_path("versions.json")
-        temporary = path.with_name(f".{path.name}.{get_ident()}.tmp")
         try:
-            versions = _load_version_cache(path, writing=True)
-            current = versions.get(host.value)
-            stale = result.sequence <= _published.get(host, 0)
-            if current is not None and (current > result.version or (stale and current != result.version)):
-                return replace(result, version=current, source="cache",
-                               diagnostic="A newer cache publication took precedence.")
-            if not result.confirmed or stale:
-                return result
-            if current != result.version:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                versions[host.value] = result.version
-                temporary.write_text(json.dumps(versions, indent=2), encoding="utf-8")
+            with process_file_lock(path.with_name(f".{path.name}.lock")):
                 _check_cancel(cancel_event)
-                temporary.replace(path)
-            _published[host] = result.sequence
+                versions = _load_version_cache(path, writing=True)
+                current = versions.get(host.value)
+                stale = result.sequence <= _published.get(host, 0)
+                if current is not None and (current > result.version or (stale and current != result.version)):
+                    return replace(result, version=current, source="cache",
+                                   diagnostic="A newer cache publication took precedence.")
+                if not result.confirmed or stale:
+                    return result
+                if current != result.version:
+                    versions[host.value] = result.version
+                    with staged_path(path) as temporary:
+                        temporary.write_text(json.dumps(versions, indent=2), encoding="utf-8")
+                        _check_cancel(cancel_event)
+                        temporary.replace(path)
+                _published[host] = result.sequence
         except OSError as exc:
             return replace(result, diagnostic=f"Version cache update failed ({type(exc).__name__}).")
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
     return result
 
 

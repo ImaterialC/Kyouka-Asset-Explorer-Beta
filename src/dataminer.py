@@ -4,9 +4,10 @@ import gc
 import inspect
 import threading
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2606,30 +2607,6 @@ class Dataminer:
         convert_inflight_cap = max(2, convert_workers * 2)
         convert_queue_cap = max(4, convert_workers * 2)
 
-        dl = RobustDownloader(
-            settings,
-            cancel_event=effective_cancel_event,
-            on_log=callbacks.on_log if callbacks else None,
-            telemetry=getattr(callbacks, "transfer_mailbox", None),
-        )
-        _emit_telemetry(
-            callbacks,
-            {
-                "kind": "batch_start",
-                "dl_targets": [
-                    (
-                        item_canonical_telemetry_id(k, it),
-                        max(0, int(getattr(it, "size", 0) or 0)),
-                    )
-                    for k, it in targets
-                ],
-                "proc_ids": compute_proc_eligible(
-                    targets, settings=settings, needs_stage2=needs_stage2
-                ),
-                "stage2_enabled": needs_stage2,
-            },
-        )
-
         cdb_attempt_records: list[tuple[CdbFile, str, str, str]] = []
         cdb_satisfied_keys: list[tuple[str, str, str]] = []
         scan_failed_item_ids: set[int] = set()
@@ -2673,37 +2650,6 @@ class Dataminer:
         convert_broken_reason = ""
 
         use_patched_iter = _iter_worker_results is not _DEFAULT_ITER_WORKER_RESULTS
-        download_pool = ThreadPoolExecutor(max_workers=download_workers)
-        inspect_pool = _StreamingStagePool(
-            _inspect_bundle_content_worker,
-            max_workers=inspect_workers,
-            cancel_event=effective_cancel_event,
-            pass_cancel_event=True,
-            unitypy_lock_mode="always",
-        )
-        convert_pool = _StreamingStagePool(
-            _convert_target_worker,
-            max_workers=convert_workers,
-            cancel_event=effective_cancel_event,
-            pass_cancel_event=True,
-            unitypy_lock_mode="asset_bundle",
-        )
-
-        _emit_stage(
-            callbacks,
-            f"Streaming Pipeline: {summary.total_targets} target(s) "
-            f"(DL={download_workers}, Inspect={inspect_workers if needs_stage2 else 0}, "
-            f"Conv={convert_workers if settings.enable_convert else 0})...",
-        )
-        _emit_log(
-            callbacks,
-            "info",
-            f"[Pipeline] Streaming {summary.total_targets} target(s) "
-            f"(mode={settings.mode.value}, dl_workers={download_workers}, "
-            f"inspect_workers={inspect_workers if needs_stage2 else 0}, "
-            f"convert_workers={convert_workers if settings.enable_convert else 0})...",
-        )
-
         def _flush_failed_records(*, force: bool = False) -> None:
             if not pending_failed_records and not pending_resolved_records:
                 return
@@ -3419,7 +3365,66 @@ class Dataminer:
                     if fut.cancel():
                         convert_in_flight.pop(fut, None)
 
+        dl: RobustDownloader | None = None
+        download_pool: ThreadPoolExecutor | None = None
+        inspect_pool: _StreamingStagePool | None = None
+        convert_pool: _StreamingStagePool | None = None
         try:
+            dl = RobustDownloader(
+                settings,
+                cancel_event=effective_cancel_event,
+                on_log=callbacks.on_log if callbacks else None,
+                telemetry=getattr(callbacks, "transfer_mailbox", None),
+            )
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "batch_start",
+                    "dl_targets": [
+                        (
+                            item_canonical_telemetry_id(k, it),
+                            max(0, int(getattr(it, "size", 0) or 0)),
+                        )
+                        for k, it in targets
+                    ],
+                    "proc_ids": compute_proc_eligible(
+                        targets, settings=settings, needs_stage2=needs_stage2
+                    ),
+                    "stage2_enabled": needs_stage2,
+                },
+            )
+
+            download_pool = ThreadPoolExecutor(max_workers=download_workers)
+            inspect_pool = _StreamingStagePool(
+                _inspect_bundle_content_worker,
+                max_workers=inspect_workers,
+                cancel_event=effective_cancel_event,
+                pass_cancel_event=True,
+                unitypy_lock_mode="always",
+            )
+            convert_pool = _StreamingStagePool(
+                _convert_target_worker,
+                max_workers=convert_workers,
+                cancel_event=effective_cancel_event,
+                pass_cancel_event=True,
+                unitypy_lock_mode="asset_bundle",
+            )
+
+            _emit_stage(
+                callbacks,
+                f"Streaming Pipeline: {summary.total_targets} target(s) "
+                f"(DL={download_workers}, Inspect={inspect_workers if needs_stage2 else 0}, "
+                f"Conv={convert_workers if settings.enable_convert else 0})...",
+            )
+            _emit_log(
+                callbacks,
+                "info",
+                f"[Pipeline] Streaming {summary.total_targets} target(s) "
+                f"(mode={settings.mode.value}, dl_workers={download_workers}, "
+                f"inspect_workers={inspect_workers if needs_stage2 else 0}, "
+                f"convert_workers={convert_workers if settings.enable_convert else 0})...",
+            )
+
             next_target_idx = 0
             gc_counter = 0
             while (
@@ -3663,6 +3668,8 @@ class Dataminer:
                     gc_counter = 0
                     gc.collect()
         except KeyboardInterrupt:
+            if convert_pool is None:
+                raise
             _initiate_cancel()
             _emit_log(
                 callbacks,
@@ -3670,13 +3677,17 @@ class Dataminer:
                 "[!] Pipeline cancelled by user (Ctrl+C). Temporary (.part) files were cleaned up.",
             )
         finally:
+            shutdown_errors = []
             for pool in (download_pool, inspect_pool, convert_pool):
+                if pool is None:
+                    continue
                 try:
                     pool.shutdown(wait=True, cancel_futures=True)
                 except Exception as exc:
                     cleanup = None
-                    _emit_log(callbacks, "warn", f"Worker shutdown failed: {exc}")
-            dl.close()
+                    shutdown_errors.append(str(exc))
+            if dl is not None:
+                dl.close()
             if content_index is not None and content_index.dirty:
                 try:
                     content_index.save()
@@ -3688,6 +3699,8 @@ class Dataminer:
                         f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
                     )
             _flush_failed_records(force=True)
+            for error in shutdown_errors:
+                _emit_log(callbacks, "warn", f"Worker shutdown failed: {error}")
 
         if cdb_attempt_records:
             try:
@@ -3731,9 +3744,16 @@ class Dataminer:
 
                 try:
                     queue = runtime_state_path("failed_tasks.json")
-                    with _FAILED_TASKS_LOCK, _failed_tasks_process_lock(queue):
-                        pending = self.load_failed_records(path=queue)
-                        cleanup.remove_verified(pending, warn, effective_cancel_event)
+
+                    @contextmanager
+                    def locked_failures() -> Iterator[list[dict[str, Any]]]:
+                        with _FAILED_TASKS_LOCK, _failed_tasks_process_lock(queue):
+                            yield self.load_failed_records(path=queue)
+
+                    pending = self.load_failed_records(path=queue)
+                    cleanup.remove_verified(
+                        pending, warn, effective_cancel_event, locked_failures=locked_failures,
+                    )
                 except (OSError, RuntimeError, ValueError) as exc:
                     warn(f"Raw cleanup stopped: {exc}")
 
