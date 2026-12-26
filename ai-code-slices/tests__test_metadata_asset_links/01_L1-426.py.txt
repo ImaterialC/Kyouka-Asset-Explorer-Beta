@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src.asset_bundle import AssetBundle as RealAssetBundle
+from src.asset_inventory import AssetInventory, INVENTORY_FILENAME, UnityObjectRecord
+from src.bundle_content_index import BundleContentProfile, BundleContentSummary
+from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary, Dataminer
+from src.metadata_asset_links import (
+    MetadataAssetMatch,
+    MetadataAssetQuery,
+    build_exact_regex,
+    build_metadata_search_plan,
+    iter_manifest_asset_matches,
+)
+
+
+class _File:
+    def __init__(
+        self,
+        name: str,
+        size: int = 128,
+        path: Path | str | None = None,
+        hash_: str = "",
+        raw_path: str = "",
+    ) -> None:
+        self.name = name
+        self.size = size
+        self.path = Path(path if path is not None else name)
+        self.hash = hash_
+        self.raw_path = raw_path
+
+
+class AssetBundle(_File):
+    pass
+
+
+class SoundFile(_File):
+    pass
+
+
+class MovieFile(_File):
+    pass
+
+
+class Manifest:
+    name = 'unit2_assetmanifest'
+
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [AssetBundle('unit_chara_serif_100101.unity3d', 2048)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
+        self.last_query = query
+        self.last_literal = literal
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
+
+
+class SoundManifest:
+    name = 'soundmanifest'
+
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [SoundFile('vo_cmn_100101.awb', 4096)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
+        self.last_query = query
+        self.last_literal = literal
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
+
+
+class MovieManifest:
+    name = 'movie2manifest'
+
+    def __init__(self, files=None, base_dir: Path | None = None) -> None:
+        self._files = list(files or [MovieFile('movie_100101.usm', 8192)])
+        self._base_dir = base_dir or Path(".")
+
+    def get_files(self, query: str = "", *, literal: bool = False):
+        if not query:
+            return list(self._files)
+        if literal:
+            return [item for item in self._files if query in item.name]
+        pattern = re.compile(query)
+        return [item for item in self._files if pattern.search(item.name)]
+
+
+class MetadataAssetLinkTests(unittest.TestCase):
+    def test_homescreen_dialogue_uses_unit_id_and_voice_pattern(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_comments',
+            values={'unit_id': 100101, 'voice_id': 1, 'id': 1001001},
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.query, '100101')
+        self.assertIn('vo_cmn_100101', plan.explanation)
+        self.assertIn('already stored in master.db', plan.explanation)
+
+    def test_homescreen_voice_lookup_is_scoped_to_sound_manifest(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="unit_comments",
+                values={"unit_id": 100101},
+            )
+        )
+        voice = next(
+            item for item in plan.typed_queries
+            if item.role == "homescreen_voice_filename"
+        )
+        self.assertEqual(voice.value, "vo_cmn_100101")
+        self.assertEqual(voice.manifest_kinds, ("sound",))
+        matches = iter_manifest_asset_matches(
+            [Manifest(), SoundManifest(), MovieManifest()],
+            voice.value,
+            query_role=voice.role,
+            query_evidence=voice.evidence,
+            allowed_kinds=voice.manifest_kinds,
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].kind, "sound")
+        self.assertEqual(matches[0].matched_queries, ("vo_cmn_100101",))
+        self.assertEqual(matches[0].match_roles, ("homescreen_voice_filename",))
+        self.assertIn("Known homescreen voice filename convention", matches[0].match_evidence[0])
+
+    def test_homescreen_dialogue_also_searches_related_prefab_id(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_comments',
+            values={'unit_id': 905801, 'voice_id': 1},
+            derived={
+                'Related unit data for CDN search': {
+                    'unit_id': 905801, 'prefab_id': 105801, 'prefab_id_battle': 0
+                }
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('905801', '105801'))
+        self.assertIn('105801', plan.explanation)
+
+    def test_homescreen_plan_includes_database_linked_background_and_my_page_stills(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_comments',
+            values={'unit_id': 100101},
+            derived={
+                'Related unit data for CDN search': {
+                    'unit_id': 100101, 'prefab_id': 100101, 'prefab_id_battle': 0
+                },
+                'Related homepage background for CDN search': {
+                    'unit_id': 100101, 'bg_name': 'Guildhouse', 'bg_id': 500040
+                },
+                'My Page still assets for CDN search': [
+                    {'story_id': 1001001, 'still_id': 100100101, 'my_page_flag': 1, 'unit_id_1': 100111}
+                ],
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('100101', '500040', '100100101', '100111'))
+        self.assertIn('homepage background bg_id=500040', plan.explanation)
+        self.assertIn('My Page still ID(s): 100100101', plan.explanation)
+        self.assertIn('My Page still character ID(s): 100111', plan.explanation)
+
+    def test_unit_data_search_uses_prefab_aliases(self) -> None:
+        result = SimpleNamespace(
+            table_name='unit_data',
+            values={'unit_id': 115801, 'prefab_id': 115801, 'prefab_id_battle': 116101},
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.search_queries, ('115801', '116101'))
+
+    def test_guildhouse_dialogue_uses_room_voice_convention(self) -> None:
+        result = SimpleNamespace(
+            table_name='room_unit_comments', values={'unit_id': 100101, 'voice_id': 2}
+        )
+        plan = build_metadata_search_plan(result)
+        self.assertEqual(plan.query, '100101')
+        self.assertIn('vo_room_100101', plan.explanation)
+        self.assertIn('chirp text itself is already stored in master.db', plan.explanation)
+        self.assertIn('supporting audio, not the text source', plan.explanation)
+        voice_query = next(
+            item for item in plan.typed_queries
+            if item.role == "guildhouse_voice_filename"
+        )
+        self.assertEqual(voice_query.manifest_kinds, ("sound",))
+        self.assertIn("not the DB chirp text", voice_query.evidence)
+
+    def test_character_story_search_includes_requirement_and_linked_character_assets(self) -> None:
+        result = SimpleNamespace(
+            table_name="story_detail",
+            values={"story_id": 1001012, "requirement_id": 100101},
+            derived={
+                "Related unit data for CDN search": {
+                    "unit_id": 100101,
+                    "prefab_id": 100101,
+                    "prefab_id_battle": 100111,
+                },
+                "Related homepage background for CDN search": {"bg_id": 500040},
+                "My Page still assets for CDN search": [
+                    {"still_id": 100101201, "unit_id_1": 100111}
+                ],
+            },
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(
+            plan.search_queries,
+            ("1001012", "100101", "100111", "500040", "100101201"),
+        )
+        self.assertIn("character-story requirement Unit ID", plan.explanation)
+        story_query = next(query for query in plan.typed_queries if query.role == "story_id")
+        requirement_query = next(
+            query for query in plan.typed_queries if query.role == "requirement_unit_id"
+        )
+        self.assertEqual(story_query.manifest_names, ("storydata2_assetmanifest",))
+        self.assertEqual(requirement_query.manifest_names, ())
+
+    def test_non_character_story_does_not_treat_requirement_as_unit_id(self) -> None:
+        result = SimpleNamespace(
+            table_name="story_detail",
+            values={"story_id": 2001001, "requirement_id": 100101},
+            derived={},
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(plan.query, "2001001")
+        self.assertEqual(plan.alternate_queries, ())
+        self.assertEqual(plan.typed_queries[0].manifest_names, ("storydata2_assetmanifest",))
+
+    def test_skill_id_collision_is_explicitly_unverified_not_a_story_link(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="unit_skill_data → skill_data → skill_action",
+                title="New Year Illya skill",
+                values={
+                    "unit_data": {"unit_id": 120901, "prefab_id": 120901},
+                    "active_skill_data": {"skill_id": 1209003},
+                    "base_skill_data": {"skill_id": 1209003},
+                    "skill_action_records": [{"action_id": 120900301}],
+                },
+            )
+        )
+        skill_query = next(
+            item for item in plan.typed_queries if item.role == "skill_id"
+        )
+        self.assertEqual(skill_query.value, "1209003")
+        self.assertEqual(skill_query.manifest_kinds, ("asset_bundle",))
+        self.assertIn("also a story_id", skill_query.evidence)
+        story_plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="story_detail",
+                values={"story_id": 1209003},
+            )
+        )
+        self.assertEqual(story_plan.typed_queries[0].role, "story_id")
+        self.assertEqual(story_plan.typed_queries[0].manifest_kinds, ("asset_bundle",))
+        self.assertIn("story_id", story_plan.typed_queries[0].evidence)
+
+    def test_monster_description_search_includes_db_linked_prefab_id(self) -> None:
+        plan = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="unit_enemy_data",
+                values={"unit_id": 200100, "prefab_id": 200500, "comment": "怪物の説明"},
+            )
+        )
+        self.assertEqual(plan.query, "200100")
+        self.assertEqual(plan.search_queries, ("200100", "200500"))
+        self.assertEqual(
+            [(item.value, item.role) for item in plan.typed_queries],
+            [("200100", "enemy_unit_id"), ("200500", "enemy_prefab_id")],
+        )
+        self.assertIn("already in master.db", plan.typed_queries[0].evidence)
+
+    def test_unit_skill_results_use_nested_unit_skill_and_action_ids(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            title="Hiyori Rush",
+            values={
+                "unit_data": {
+                    "unit_id": 100101,
+                    "prefab_id": 100101,
+                    "prefab_id_battle": 100111,
+                },
+                "active_skill_data": {"skill_id": 1001001, "icon_type": 1001},
+                "base_skill_data": {"skill_id": 1001001, "icon_type": 1001},
+                "skill_action_records": [
+                    {"action_id": 100100101},
+                    {"action_id": 100100102},
+                ],
+            },
+        )
+
+        plan = build_metadata_search_plan(result)
+
+        self.assertEqual(
+            plan.search_queries,
+            ("100101", "100111", "1001001", "100100101", "100100102"),
+        )
+        self.assertIn("Hiyori Rush", plan.entity_label)
+        self.assertIn("owning Unit ID", plan.explanation)
+        icon_queries = [
+            item for item in plan.typed_queries
+            if item.role == "skill_icon_filename"
+        ]
+        self.assertEqual(len(icon_queries), 1)
+        self.assertEqual(icon_queries[0].value, "icon_skill_1001")
+        self.assertEqual(icon_queries[0].manifest_names, ("icon2_assetmanifest",))
+        self.assertIn("supporting icon asset", icon_queries[0].evidence)
+
+    def test_skill_icon_lookup_is_scoped_to_the_icon_manifest(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            title="Hiyori Rush",
+            values={
+                "unit_data": {"unit_id": 100101},
+                "active_skill_data": {"skill_id": 1001002, "icon_type": 1002},
+                "base_skill_data": {"skill_id": 1001001, "icon_type": 1001},
+                "skill_action_records": [],
+            },
+        )
+        plan = build_metadata_search_plan(result)
+        icon_queries = [
+            item for item in plan.typed_queries
+            if item.role == "skill_icon_filename"
+        ]
+        self.assertEqual(
+            [item.value for item in icon_queries],
+            ["icon_skill_1002", "icon_skill_1001"],
+        )
+        self.assertTrue(
+            all(item.manifest_names == ("icon2_assetmanifest",) for item in icon_queries)
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            icon_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "icon_icon_skill_1001.unity3d",
+                        2048,
+                        root / "a/icon/assetbundle/icon_icon_skill_1001.unity3d",
+                        "icon-pool-1001",
+                    ),
+                    AssetBundle(
+                        "icon_icon_skill_1002.unity3d",
+                        2048,
+                        root / "a/icon/assetbundle/icon_icon_skill_1002.unity3d",
+                        "icon-pool-1002",
+                    ),
+                ],
+                root,
+            )
+            icon_manifest.name = "icon2_assetmanifest"
+            unrelated_manifest = Manifest(
+                [
+                    AssetBundle(
+                        "unit_icon_skill_1001.unity3d",
+                        2048,
+                        root / "a/unit/assetbundle/unit_icon_skill_1001.unity3d",
+                        "unrelated-pool",
+                    )
+                ],
+                root,
+            )
+            unrelated_manifest.name = "unit2_assetmanifest"
+
+            miner = Dataminer.__new__(Dataminer)
+            with (
+                patch.object(
+                    Dataminer,
+                    "get_manifests",
+                    return_value=[unrelated_manifest, icon_manifest],
+                ),
+                patch("src.dataminer.RobustDownloader") as downloader_cls,
+            ):
+                matches = miner.find_cdn_asset_queries(
+                    icon_queries,
+                    limit=20,
+                    settings=RuntimeSettings(output_dir=str(root)),
+                )
+
+            downloader_cls.return_value.close.assert_called_once()
+            self.assertEqual(
+                {item.asset_name for item in matches},
+                {"icon_icon_skill_1001.unity3d", "icon_icon_skill_1002.unity3d"},
+            )
+            self.assertEqual(
+                {item.manifest_name for item in matches},
+                {"icon2_assetmanifest"},
+            )
+            self.assertTrue(
+                all(item.match_roles == ("skill_icon_filename",) for item in matches)
+            )
+
+    def test_voice_group_metadata_uses_its_actual_primary_key_columns(self) -> None:
+        group = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="voice_group",
+                values={"group_id": 100101001, "group_id_comment": "Twinkle Wish"},
+            )
+        )
+        character = build_metadata_search_plan(
+            SimpleNamespace(
+                table_name="voice_group_chara",
+                values={"group_unit_id": 100101001, "group_unit_id_comment": "Hiyori"},
+            )
+        )
+
+        self.assertEqual(group.query, "100101001")
+        self.assertEqual(character.query, "100101001")
+

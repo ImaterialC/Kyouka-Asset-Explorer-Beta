@@ -1,0 +1,476 @@
+    def _audio_codec_badge_tooltip(self) -> str:
+        vgm_path = self.settings.resolve_vgmstream_path()
+        if vgm_path is None:
+            return (
+                "Audio conversion backend: vgmstream / vgmstream-cli (not found). "
+                "Configure Audio Codec in Settings to convert .awb audio to .wav. "
+                "Click this indicator to open the upstream project."
+            )
+        return (
+            f"Audio conversion backend: vgmstream-cli executable file found at {vgm_path} "
+            "(file presence check only; binary execution is not tested here). "
+            "It decodes supported game audio such as .awb files. "
+            "Click this indicator to open the upstream project."
+        )
+
+    def _video_codec_badge_tooltip(self) -> str:
+        usm_path = self.settings.resolve_usmtoolkit_path()
+        if usm_path is None:
+            return (
+                "Video conversion backend: UsmToolkit (not found). "
+                "Configure Video Codec in Settings to convert .usm videos to .mp4. "
+                "Click this indicator to open the upstream project."
+            )
+        expected_test_exe = usmtoolkit_adx_test_exe_path(usm_path)
+        if not expected_test_exe.is_file():
+            return (
+                f"Video conversion backend: UsmToolkit executable file found at {usm_path} "
+                f"(file presence check only), but {expected_test_exe} is missing. "
+                "Non-ADX .usm videos may convert, but ADX-audio .usm videos (such as character_*.usm) "
+                "will fail until vgmstream-cli.exe is copied to vgmstream\\test.exe. "
+                "Click this indicator to open the upstream project."
+            )
+        return (
+            f"Video conversion backend: UsmToolkit executable file found at {usm_path} and "
+            f"{expected_test_exe} is present on disk (file presence check only; binary execution is not tested here). "
+            "It processes supported .usm game video containers. "
+            "Click this indicator to open the upstream project."
+        )
+
+    def _refresh_tool_badges(self) -> None:
+        vgm_ok = self.settings.resolve_vgmstream_path() is not None
+        usm_path = self.settings.resolve_usmtoolkit_path()
+        usm_adx_ok = (
+            usm_path is not None
+            and self.settings.resolve_usmtoolkit_adx_vgmstream_path(usm_path) is not None
+        )
+
+        def _style_badge(lbl: tk.Label, name: str, ok: bool) -> None:
+            if ok:
+                lbl.configure(text=f"{name}: OK", bg="#E3F2E9", fg=COLORS["success"])
+            else:
+                lbl.configure(text=f"{name}: Not Found", bg="#F7ECD3", fg=COLORS["warn"])
+
+        _style_badge(self.badge_unity, "UnityPy", HAS_UNITYPY)
+        _style_badge(self.badge_vgm, "Audio codec", vgm_ok)
+        if usm_path is None:
+            _style_badge(self.badge_usm, "Video codec", False)
+        elif not usm_adx_ok:
+            self.badge_usm.configure(
+                text="Video codec: Missing vgmstream\\test.exe",
+                bg="#F7ECD3",
+                fg=COLORS["warn"],
+            )
+        else:
+            _style_badge(self.badge_usm, "Video codec", True)
+
+    def _open_vgmstream_repository(self) -> None:
+        """Open the upstream vgmstream audio conversion repository."""
+        webbrowser.open_new_tab("https://github.com/vgmstream/vgmstream")
+
+    def _open_usmtoolkit_repository(self) -> None:
+        """Open the upstream UsmToolkit source repository."""
+        webbrowser.open_new_tab("https://github.com/Rikux3/UsmToolkit")
+
+    def _show_download_targets_tab(self) -> None:
+        """Return to the single Download workspace."""
+        self.notebook.select(self.download_tab)
+
+    def _clear_preset_selection(self, *, mark_manual_edit: bool = False) -> None:
+        """Clear any active preset row selection and disable Delete Preset."""
+        if hasattr(self, "preset_tree"):
+            try:
+                selection = self.preset_tree.selection()
+            except (tk.TclError, AttributeError):
+                selection = ()
+            if selection:
+                if mark_manual_edit:
+                    statuses = getattr(self, "_preset_status_by_index", None)
+                    if isinstance(statuses, dict):
+                        try:
+                            index = int(selection[0])
+                        except (TypeError, ValueError):
+                            index = None
+                        if index is not None and index in statuses:
+                            statuses[index] = f"{statuses[index]} · Manual filters modified"
+                try:
+                    self.preset_tree.selection_remove(*selection)
+                except (tk.TclError, AttributeError):
+                    pass
+        if hasattr(self, "btn_delete_preset"):
+            try:
+                self.btn_delete_preset.configure(state="disabled")
+            except (tk.TclError, AttributeError):
+                pass
+
+    @contextmanager
+    def _suppressing_filter_traces(self):
+        previous = getattr(self, "_applying_preset", False)
+        self._suppress_filter_var_traces = self._applying_preset = True
+        try:
+            yield
+        finally:
+            self._suppress_filter_var_traces = self._applying_preset = previous
+
+    def _on_except_filter_edit(self) -> None:
+        self._on_manual_filter_edit()
+
+    def _on_manual_filter_edit(self) -> None:
+        """Only user edits supersede the applied preset."""
+        if (getattr(self, "_suppress_filter_var_traces", False)
+                or getattr(self, "_applying_preset", False) or getattr(self, "_busy", False)):
+            return
+        self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection(mark_manual_edit=True)
+        detail = "Manual filters are active. Review the current filters before downloading."
+        self.preset_desc_var.set(detail)
+        self._dispatch_download_event(DownloadTabEvent("manual_filter_edit", detail=detail))
+
+    def _update_filter_scope_hint(self) -> None:
+        """Refresh the File Filter explanation when the manifest or CDN root changes."""
+        if hasattr(self, "filter_scope_var"):
+            cdn_filter = (
+                self._cdn_path_filter_value()
+                if hasattr(self, "cdn_path_display_var")
+                else ""
+            )
+            self.filter_scope_var.set(
+                describe_filter_scope(self.manifest_filter_var.get(), cdn_filter)
+            )
+
+    def _preset_tooltip_text(self, event: Any) -> str:
+        """Explain whether a preset applies fixed filters or performs a Delta comparison."""
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return ""
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return ""
+        if preset.get("manifest_filter") == "__CUSTOM__":
+            return (
+                "ALL CDN PATHS (*). Double-click this row to clear CDN Path, Manifest, AssetBundle, "
+                "File, and Except filters. It does not start a download."
+            )
+        kind = preset.get("preset_type", "builtin")
+        if kind == "delta":
+            return (
+                "DELTA UPDATE · Compare the current CDN manifest snapshot and validated Master DB "
+                "against saved baselines. Added/hash-or-size-changed CDN targets and changed DB "
+                "translation rows are queued separately. Use Include A/V, Filter by Bundle Content, "
+                "and Download Options to customize what is acquired and converted. A first run may only "
+                "establish a baseline. Select it and click Run Delta Update to review changes and confirm."
+            )
+        if kind == "custom":
+            if preset.get("preset_kind") == "delta":
+                scope_desc = _delta_scope_display(preset.get("delta_scope", "all"))
+                return (
+                    f"SAVED DELTA RECIPE · {preset['name']}\n"
+                    f"Scope: {scope_desc} · "
+                    f"Include audio/video: {bool(preset.get('delta_include_media', False))}\n\n"
+                    "Select this recipe and click Run Delta Update to compare the current "
+                    "CDN/Master DB snapshots, review changes, and confirm."
+                )
+            if preset.get("preset_kind") == "cdb":
+                return (
+                    f"SAVED CDB RECIPE · {preset['name']}\n\n"
+                    "Stage A raw targets remain locked to masterdata_master_*.cdb(.sig). "
+                    "Double-click to restore the saved Phase C1/C2 decode/export and verification options."
+                )
+            return (
+                f"SAVED DOWNLOAD RECIPE · {preset['name']}\n\n"
+                f"{preset.get('desc', '')}\n\n"
+                "Double-click to restore the saved filters, exclusions, content profile, existing-file mode, "
+                "and conversion choices. Then use Preview Targets and Start Download when ready."
+            )
+        status = getattr(self, "_preset_status_by_index", {}).get(
+            int(row), "Not checked in this session."
+        )
+        return (
+            f"{preset.get('label', 'Quick Target Preset')}\n"
+            f"CDN path filter (applied): {preset.get('cdn', '*')}\n\n"
+            f"{preset.get('desc', '')}\n\n"
+            f"Verification status: {status}\n\n"
+            "Double-click to verify the current TruthVersion and apply the resolved filters only. "
+            "This does not preview or download. Use Preview Targets to inspect the exact targets."
+        )
+
+
+    def _on_preset_double_click(self, event: Any) -> str | None:
+        """Double-click a normal preset to verify/apply filters without starting a download."""
+        if getattr(self, "_busy", False):
+            return "break"
+        row = self.preset_tree.identify_row(event.y)
+        if not row:
+            return None
+        self.preset_tree.selection_set(row)
+        self._on_preset_selected()
+        entries = getattr(self, "_preset_entries", PRESETS)
+        try:
+            preset = entries[int(row)]
+        except (IndexError, ValueError):
+            return "break"
+        is_delta = preset.get("preset_type") == "delta" or (
+            preset.get("preset_type") == "custom" and preset.get("preset_kind") == "delta"
+        )
+        if is_delta:
+            self.preset_desc_var.set(
+                "Delta Update has no fixed filename filters. Configure Bundle Content, Include A/V, "
+                "and Download Options, then click Run Delta Update."
+            )
+            return "break"
+        self._apply_selected_quick_preset()
+        return "break"
+
+
+    def _active_capability_profile(
+        self, *, queue_summary: DownloadQueueSummary | None = None,
+    ) -> CapabilityProfile:
+        state = getattr(self, "_download_state", DownloadTabState())
+        if self._queue_active():
+            return capability_profile_for_kind((queue_summary or self._queue_summary()).capability_kind)
+        override = getattr(self, "_active_capability_override", None)
+        if isinstance(override, CapabilityProfile) and override.is_special:
+            return override
+        if state.highlighted_preset_kind == "delta":
+            return capability_profile_for_kind(PresetCapabilityKind.DELTA)
+        if state.highlighted_preset_kind == "cdb":
+            return capability_profile_for_kind(PresetCapabilityKind.CDB)
+        # Never read a highlighted standard row. Filters are sanitized with this
+        # profile, so a speculative movie selection could drop the bundle regex.
+        if state.applied_kind is not None:
+            return capability_profile_for_kind(state.applied_kind)
+        root = self._cdn_path_filter_value() if hasattr(self, "cdn_path_display_var") else "*"
+        return resolve_preset_capability({"cdn_path_filter": root})
+
+    def _toggle_advanced(self) -> None:
+        if not self._busy:
+            self._dispatch_download_event(DownloadTabEvent("drawer_toggled"))
+
+    def _invalidate_download_preview(self) -> None:
+        self._clear_raw_consent()
+        self._last_preview = self._last_preview_key = self._last_queue_preview_sig = None
+        ui = self.__dict__.get("_preview_tab_ui")
+        if ui is not None:
+            ui.clear("Preview the current targets to see their paths and sizes.")
+            return
+        self._preview_render_generation += 1
+        tree = getattr(self, "preview_tree", None)
+        if tree is not None:
+            clear_preview_tree(tree)
+        if hasattr(self, "preview_summary_var"):
+            self.preview_summary_var.set("Preview the current targets to see their paths and sizes.")
+
+    def _dispatch_download_event(
+        self,
+        event: DownloadTabEvent,
+        *,
+        source_version: int | None = None,
+    ) -> None:
+        if event.kind in {"exact_target_applied", "manifest_sent"}:
+            self._handoff_version = (
+                source_version if source_version is not None else self._effective_truth_version()
+            )
+        elif event.kind in {"manual_filter_edit", "preset_applied", "preset_all_cdn_cleared"}:
+            self._handoff_version = None
+        previous = getattr(self, "_download_state", DownloadTabState())
+        self._download_state = reduce_download_tab_state(
+            previous, event, queue_count=len(getattr(self, "_queued_download_items", ())),
+        )
+        # A standard highlight cannot invalidate a preview, including while queued.
+        special = {"delta", "cdb"}
+        changed_special = (
+            previous.highlighted_preset_kind != self._download_state.highlighted_preset_kind
+            and (previous.highlighted_preset_kind in special
+                 or self._download_state.highlighted_preset_kind in special)
+        )
+        if (changed_special or previous.mode != self._download_state.mode
+                or event.kind not in {"preset_highlighted", "selection_cleared", "drawer_toggled",
+                                      "validation_error_on_action"}):
+            self._invalidate_download_preview()
+        self._render_download_workspace()
+
+    def _schedule_download_panel_refresh(self) -> None:
+        ui = self.__dict__.get("_download_tab_ui")
+        if ui is not None:
+            ui.schedule_refresh(on_after_refresh=self._install_control_tooltips)
+
+    @staticmethod
+    def _is_widget_effectively_visible(widget: Any, stop_at: Any) -> bool:
+        try:
+            while widget is not None and widget is not stop_at:
+                if not widget.winfo_exists() or not widget.winfo_ismapped() or not widget.winfo_manager():
+                    return False
+                widget = widget.master
+            return True
+        except (tk.TclError, AttributeError):
+            return False
+
+    def _move_focus_from_unmapped_widget(self, profile: CapabilityProfile) -> None:
+        root = getattr(self, "root", None)
+        try:
+            focused = root.focus_get()
+        except (tk.TclError, AttributeError, KeyError):
+            return
+        if focused is None or self._is_widget_effectively_visible(focused, root):
+            return
+        panel = self._download_right_panel
+        if profile.panel_mode == "delta":
+            candidates = [panel.delta_include_media_check, panel.btn_run_delta]
+        elif profile.panel_mode == "cdb":
+            candidates = [panel.cdb_mode_combo, panel.btn_cdb_local_run]
+        elif self._queue_active():
+            candidates = [panel.btn_queue_return, panel.btn_queue_clear, self.btn_download]
+        else:
+            candidates = [panel.btn_apply_selected_preset, panel.btn_advanced_toggle,
+                          panel.manifest_filter_entry, panel.cdn_path_combo]
+        for target in [*candidates, self.btn_browse_explorer, self.preset_tree]:
+            if self._is_widget_effectively_visible(target, root):
+                target.focus_set()
+                return
+
+    def _refresh_cdb_default_path_hints(self) -> None:
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is None or not hasattr(panel, "update_cdb_default_path_hints"):
+            return
+        if not hasattr(self, "settings"):
+            return
+        try:
+            panel.update_cdb_default_path_hints(self.settings.resolve_output_dir())
+        except OSError:
+            pass
+
+    def _render_download_workspace(self) -> None:
+        """Project the reducer state once, including after worker controls unlock."""
+        # Applying capabilities can enable controls. _set_busy(False) renders
+        # the latest state after restoring the pre-run widget states.
+        if getattr(self, "_busy", False):
+            return
+        state = getattr(self, "_download_state", DownloadTabState())
+        summary = self._queue_summary()
+        active = self._active_capability_profile(queue_summary=summary)
+        queued = state.mode == "queue" and summary.count > 0
+        changed = (
+            getattr(self, "_last_right_panel_mode", None) != active.panel_mode
+            or getattr(self, "_last_right_panel_kind", None) != active.kind
+            or getattr(self, "_last_queue_active", False) != queued
+        )
+        self._active_capability = active
+        self._last_right_panel_mode = active.panel_mode
+        self._last_right_panel_kind = active.kind
+        self._last_queue_active = queued
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is not None:
+            panel.apply_capability(active, queue_mode_active=queued)
+            self._sync_raw_consent()
+            panel.update_queue_strip(summary, mode=state.mode)
+            if active.panel_mode == "delta":
+                try:
+                    panel.delta_baseline_status_var.set(
+                        _delta_baseline_summary(self.settings.resolve_output_dir())
+                    )
+                except OSError:
+                    pass
+            elif active.panel_mode == "cdb":
+                self._refresh_cdb_default_path_hints()
+            elif not queued:
+                panel.target_summary_title_label.configure(text=state.applied_label)
+                panel.target_summary_desc_label.configure(text=state.applied_detail)
+                if (state.highlighted_preset_label and
+                        (state.highlighted_preset_label != state.applied_label
+                         or state.highlighted_preset_index != state.applied_preset_index)):
+                    panel.selected_preset_notice_label.configure(
+                        text=f"Selected (not applied): {state.highlighted_preset_label}"
+                    )
+                    panel.selected_preset_notice_frame.grid()
+                else:
+                    panel.selected_preset_notice_frame.grid_remove()
+                panel.set_advanced_expanded(state.advanced_expanded)
+                self._update_filter_scope_hint()
+                valid = self._validate_filters_live()
+                panel.update_advanced_badge(compute_advanced_filter_badge(
+                    *self._effective_filters(), self._effective_except_filter(),
+                    filters_valid=valid, applied_origin=state.applied_origin,
+                    applied_manual_modified=state.applied_manual_modified,
+                ))
+            if changed and hasattr(self, "download_filter_canvas"):
+                self.download_filter_canvas.yview_moveto(0.0)
+            self._move_focus_from_unmapped_widget(active)
+            self._schedule_download_panel_refresh()
+
+        if hasattr(self, "btn_save_preset"):
+            self.btn_save_preset.configure(
+                state="disabled" if queued or getattr(self, "_busy", False) else "normal"
+            )
+        if hasattr(self, "btn_preview"):
+            self.btn_preview.configure(text="Preview Queue" if queued else "Preview Targets")
+            if active.show_preview_targets_button:
+                self.btn_preview.grid()
+            else:
+                self.btn_preview.grid_remove()
+        if hasattr(self, "btn_download"):
+            if active.panel_mode == "delta":
+                self.btn_download.grid_remove()
+            else:
+                text = "Download / Update Raw CDB" if active.panel_mode == "cdb" else "Start Download"
+                self.btn_download.configure(text=f"Download Queue ({summary.count:,})" if queued else text)
+                self.btn_download.grid()
+        self._update_download_action_summary(queue_summary=summary)
+
+    def _apply_cdb_panel_fields(self, preset: Mapping[str, Any]) -> None:
+        panel = getattr(self, "_download_right_panel", None)
+        if panel is None:
+            return
+        panel.cdb_decode_sqlite_var.set(bool(preset.get("cdb_decode_sqlite", False)))
+        panel.cdb_export_nonstory_var.set(bool(preset.get("cdb_export_nonstory", False)))
+        selected_cats = {
+            str(item).strip().casefold()
+            for item in (preset.get("cdb_export_categories") or ())
+        }
+        if not selected_cats or "all" in selected_cats:
+            selected_cats = set(panel.cdb_category_vars)
+        for key, var in panel.cdb_category_vars.items():
+            var.set(key in selected_cats)
+        fmt = str(preset.get("cdb_export_format", "csv") or "csv").strip().casefold()
+        if fmt not in {"csv", "tsv", "json", "all"}:
+            fmt = "csv"
+        panel.cdb_export_format_var.set(fmt)
+        scope_var = getattr(panel, "cdb_export_scope_var", None)
+        if scope_var is not None:
+            scope_var.set(cdb_export_scope_label(preset.get("cdb_export_scope", "tier1")))
+        panel.cdb_skip_signature_var.set(bool(preset.get("cdb_skip_signature", False)))
+        if hasattr(panel, "cdb_overwrite_var"):
+            panel.cdb_overwrite_var.set(bool(preset.get("cdb_overwrite", False)))
+        panel.cdb_cert_path_var.set(str(preset.get("cdb_cert_path", "") or ""))
+        panel.cdb_tally_path_var.set(str(preset.get("cdb_tally_path", "") or ""))
+        panel.cdb_output_sqlite_var.set(str(preset.get("cdb_output_sqlite_path", "") or ""))
+        panel.cdb_export_dir_var.set(str(preset.get("cdb_export_dir", "") or ""))
+        panel.sync_cdb_option_states()
+
+    def _set_legacy_delta_scope_badge(self, raw_scope: Any) -> str:
+        """Apply a saved legacy Delta scope and toggle the muted legacy scope badge."""
+        code = _delta_scope_code(raw_scope)
+        if hasattr(self, "delta_scope_var"):
+            self.delta_scope_var.set(code)
+        label_widget = getattr(self, "delta_legacy_scope_label", None)
+        text_var = getattr(self, "delta_legacy_scope_var", None)
+        if code != "all":
+            if text_var is not None:
+                text_var.set(f"Legacy saved scope active: {_delta_scope_display(code)}")
+            if label_widget is not None:
+                try:
+                    label_widget.grid()
+                except (tk.TclError, AttributeError):
+                    pass
+        else:
+            if text_var is not None:
+                text_var.set("")
+            if label_widget is not None:
+                try:
+                    label_widget.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
+        return code
+

@@ -1,0 +1,541 @@
+    def _activate_cdb_panel_for_explorer(self) -> None:
+        """Select the isolated Master Data (CDB) preset/panel in the Download tab."""
+        entries = getattr(self, "_preset_entries", ())
+        cdb_index = next(
+            (
+                idx
+                for idx, entry in enumerate(entries)
+                if resolve_preset_capability(entry).kind == PresetCapabilityKind.CDB
+            ),
+            None,
+        )
+        activated = False
+        if cdb_index is not None and hasattr(self, "preset_tree"):
+            try:
+                self.preset_tree.selection_set(str(cdb_index))
+                if hasattr(self, "_on_preset_selected"):
+                    self._on_preset_selected()
+                activated = True
+            except (tk.TclError, AttributeError):
+                activated = False
+        if not activated:
+            self._active_capability_override = capability_profile_for_kind(
+                PresetCapabilityKind.CDB
+            )
+            self._dispatch_download_event(DownloadTabEvent("preset_highlighted", preset_kind="cdb"))
+        if hasattr(self, "_show_download_targets_tab"):
+            self._show_download_targets_tab()
+        elif hasattr(self, "notebook") and hasattr(self, "download_tab"):
+            self.notebook.select(self.download_tab)
+
+    def _handle_explorer_send_to_download(self, plan: ExplorerHandoffPlan) -> bool:
+        """Route Explorer selection to Download while enforcing G-07 CDB isolation."""
+        if getattr(self, "_busy", False):
+            return False
+        if plan.action == "empty":
+            return False
+
+        dialog_parent = getattr(self, "root", None)
+        if plan.action == "cdb_only":
+            self._activate_cdb_panel_for_explorer()
+            self._append_log("warn", plan.warning_message)
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(
+                    "Master Data (.cdb/.sig) files are isolated to the Master Data (CDB) panel."
+                )
+            messagebox.showinfo(
+                "Master Data (CDB) Isolated",
+                plan.warning_message,
+                parent=dialog_parent,
+            )
+            return True
+
+        count = len(plan.standard_targets)
+        if count > EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD:
+            confirmed = messagebox.askyesno(
+                "Queue Large Explorer Selection",
+                f"Queue {count:,} exact CDN targets ({_format_bytes(plan.total_standard_bytes)}) "
+                "onto the Download tab?\n\n"
+                "No files will download automatically until you start the Download queue.",
+                parent=dialog_parent,
+            )
+            if not confirmed:
+                return False
+
+        matches = [explorer_target_to_metadata_match(t) for t in plan.standard_targets]
+        model = getattr(getattr(self, "_explorer_tab_widgets", None), "model", None)
+        self._queue_metadata_targets(
+            matches, origin="explorer", source_truth_version=getattr(model, "truth_version", None)
+        )
+        if plan.warning_message:
+            self._append_log("warn", plan.warning_message)
+            messagebox.showwarning(
+                "CDB Targets Isolated",
+                plan.warning_message,
+                parent=dialog_parent,
+            )
+        return True
+
+    # ------------------------------------------------------------------
+    # Tab 2: Manifest Browser
+    # ------------------------------------------------------------------
+    def _build_tab_manifests(self) -> None:
+        self._manifests_tab_ui = ManifestsTab(
+            self.notebook,
+            on_load=lambda: self._start_load_manifests(force_refresh=False),
+            on_refresh=lambda: self._start_load_manifests(force_refresh=True),
+            on_inspect=self._inspect_selected_manifest,
+            on_send_to_download=self._send_manifest_to_download_tab,
+            on_download_selected=self._download_selected_manifests,
+            format_bytes=_format_bytes,
+        )
+        self.notebook.add(self._manifests_tab_ui.frame, text="Manifests")
+
+    # ------------------------------------------------------------------
+    # Tab 3: Local Offline Converter
+    # ------------------------------------------------------------------
+    def _build_tab_local_converter(self) -> None:
+        self._local_converter_tab = LocalConverterTab(
+            self.notebook,
+            on_submit=self._dispatch_local_convert,
+            register_tooltip=self._register_widget_tooltip,
+            colors=COLORS,
+        )
+        self.notebook.add(self._local_converter_tab.frame, text="Converter")
+
+    # ------------------------------------------------------------------
+    # Tab 4: Glossary & ID Decoder
+    # ------------------------------------------------------------------
+    def _build_tab_glossary(self) -> None:
+        self._glossary_tab_ui = GlossaryTab(
+            self.notebook,
+            resolve_intent_resolver=self._get_intent_resolver,
+            on_edit_user_aliases=self._edit_user_aliases,
+            on_open_alias_folder=self._open_alias_folder,
+            on_reload_aliases=self._reload_aliases,
+            bind_tooltip=self._bind_tooltip_provider,
+            colors=COLORS,
+        )
+        self._glossary_aliases_widgets = self._glossary_tab_ui.aliases_widgets
+        self.notebook.add(self._glossary_tab_ui.frame, text="Glossary")
+
+    # ------------------------------------------------------------------
+    # Tab 5: Retry Failed Downloads
+    # ------------------------------------------------------------------
+    def _build_tab_retry(self) -> None:
+        self._failed_tab_ui = FailedTab(
+            self.notebook,
+            on_retry_all=self._start_retry_failed,
+            on_reload=self._refresh_failed_table,
+            on_clear=self._clear_failed_list,
+            register_tooltip=lambda widget: self._register_widget_tooltip(
+                widget, self._tooltip_widget_text(widget)
+            ),
+        )
+        self.notebook.add(self._failed_tab_ui.frame, text="Failed")
+
+    # ------------------------------------------------------------------
+    # Tab 6: Spine .skel Builder
+    # ------------------------------------------------------------------
+    def _build_tab_spine(self) -> None:
+        self._spine_tab_ui = SpineTab(
+            self.notebook,
+            on_download_dependencies=self._start_download_spine_deps,
+            on_build_skeleton=self._start_build_skel,
+        )
+        self.notebook.add(self._spine_tab_ui.frame, text="Spine")
+
+    # ------------------------------------------------------------------
+    # Tab 7: Settings (kyouka_config.json)
+    # ------------------------------------------------------------------
+    def _build_tab_settings(self) -> None:
+        effective_process_limit = min(MAX_CONVERSION_WORKERS, available_cpu_count())
+        self._settings_tab_ui = SettingsTab(
+            self.notebook,
+            download_modes=[m.value for m in DownloadMode],
+            default_download_mode=DownloadMode.SKIP.value,
+            image_formats=[".png", ".webp", ".jpg"],
+            master_db_provider_labels=tuple(
+                label for label, _ in MASTER_DB_PROVIDER_LABELS
+            ),
+            default_master_db_source="Official Direct CDN (0003.cdb)",
+            max_download_workers=MAX_DOWNLOAD_WORKERS,
+            effective_process_limit=effective_process_limit,
+            max_conversion_workers_cap=MAX_CONVERSION_WORKERS,
+            initial_max_workers=self.settings.max_workers,
+            initial_max_convert_workers=self.settings.max_convert_workers,
+            on_browse_output_dir=self._browse_output_dir,
+            on_browse_vgm=lambda: self._browse_exe(self.set_vgm_path, "vgmstream-cli"),
+            on_browse_usm=lambda: self._browse_exe(self.set_usm_path, "UsmToolkit"),
+            on_auto_detect_codecs=self._auto_detect_codecs,
+            on_codec_entry_changed=self._on_codec_entry_changed,
+            on_browse_typetree_file=self._browse_typetree_file,
+            on_browse_typetree_folder=self._browse_typetree_folder,
+            on_clear_typetree_path=self._clear_typetree_path,
+            on_save_settings=self._save_settings_from_tab,
+            on_reset_settings=self._reset_settings_to_default,
+            register_tooltip=self._register_widget_tooltip,
+        )
+        ui = self._settings_tab_ui
+        self.notebook.add(ui.frame, text="Settings")
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
+
+        self.set_output_dir = ui.set_output_dir
+        self.set_vgm_path = ui.set_vgm_path
+        self.set_usm_path = ui.set_usm_path
+        self.set_typetree_path = ui.set_typetree_path
+        self.set_workers = ui.set_workers
+        self.set_convert_workers = ui.set_convert_workers
+        self.set_conn_timeout = ui.set_conn_timeout
+        self.set_read_timeout = ui.set_read_timeout
+        self.set_retries = ui.set_retries
+        self.set_conv_timeout = ui.set_conv_timeout
+        self.set_version = ui.set_version
+        self.set_master_db_source = ui.set_master_db_source
+        self.set_master_db_custom_url = ui.set_master_db_custom_url
+        self.set_mode = ui.set_mode
+        self.set_img_fmt = ui.set_img_fmt
+        self.set_enable_conv = ui.set_enable_conv
+        self.set_conv_img = ui.set_conv_img
+        self.set_conv_story = ui.set_conv_story
+        self.set_conv_text = ui.set_conv_text
+        self.set_conv_spine = ui.set_conv_spine
+        self.set_conv_audio = ui.set_conv_audio
+        self.set_conv_video = ui.set_conv_video
+        self.set_minimize_to_tray_on_close = ui.set_minimize_to_tray_on_close
+        self.set_bring_to_front_on_finish = ui.set_bring_to_front_on_finish
+
+        self.set_output_dir_entry = ui.set_output_dir_entry
+        self.btn_browse_output_dir = ui.btn_browse_output_dir
+        self.audio_codec_label = ui.audio_codec_label
+        self.set_vgm_entry = ui.set_vgm_entry
+        self.btn_browse_vgm = ui.btn_browse_vgm
+        self.video_codec_label = ui.video_codec_label
+        self.set_usm_entry = ui.set_usm_entry
+        self.btn_browse_usm = ui.btn_browse_usm
+        self.btn_auto_detect_codecs = ui.btn_auto_detect_codecs
+        self.set_version_entry = ui.set_version_entry
+        self.master_db_source_combo = ui.master_db_source_combo
+        self.master_db_custom_url_entry = ui.master_db_custom_url_entry
+        self.set_mode_combo = ui.set_mode_combo
+        self.set_img_fmt_combo = ui.set_img_fmt_combo
+        self.set_conv_checks = ui.set_conv_checks
+        self.set_minimize_tray_check = ui.set_minimize_tray_check
+        self.set_bring_front_check = ui.set_bring_front_check
+        self.typetree_label = ui.typetree_label
+        self.set_typetree_entry = ui.set_typetree_entry
+        self.btn_browse_typetree_file = ui.btn_browse_typetree_file
+        self.btn_browse_typetree_folder = ui.btn_browse_typetree_folder
+        self.btn_clear_typetree = ui.btn_clear_typetree
+        self.btn_save_settings = ui.btn_save_settings
+        self.btn_reset_settings = ui.btn_reset_settings
+        self._settings_tab_widgets = ui.widgets
+        self._populate_codec_entries_from_settings()
+
+    def _on_codec_entry_changed(self, kind: str, var: tk.StringVar) -> None:
+        auto_map = getattr(self, "_auto_detected_codec_paths", None)
+        if isinstance(auto_map, dict) and kind in auto_map:
+            current = str(var.get() or "").strip()
+            if current != auto_map[kind]:
+                auto_map.pop(kind, None)
+
+    def _populate_codec_entries_from_settings(self) -> None:
+        """Populate Audio/Video codec boxes from settings or auto-detect when blank without saving."""
+        if not hasattr(self, "set_vgm_path") or not hasattr(self, "set_usm_path"):
+            return
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
+        else:
+            self._auto_detected_codec_paths.clear()
+
+        s = self.settings
+        raw_vgm = str(getattr(s, "vgmstream_path", "") or "").strip()
+        if raw_vgm:
+            self.set_vgm_path.set(raw_vgm)
+        else:
+            resolved_vgm = s.resolve_vgmstream_path()
+            if resolved_vgm is not None:
+                resolved_str = str(resolved_vgm)
+                self._auto_detected_codec_paths["audio"] = resolved_str
+                self.set_vgm_path.set(resolved_str)
+            else:
+                self.set_vgm_path.set("")
+
+        raw_usm = str(getattr(s, "usmtoolkit_path", "") or "").strip()
+        if raw_usm:
+            self.set_usm_path.set(raw_usm)
+        else:
+            resolved_usm = s.resolve_usmtoolkit_path()
+            if resolved_usm is not None:
+                resolved_str = str(resolved_usm)
+                self._auto_detected_codec_paths["video"] = resolved_str
+                self.set_usm_path.set(resolved_str)
+            else:
+                self.set_usm_path.set("")
+
+    def _auto_detect_codecs(self) -> None:
+        """Probe Audio/Video codecs and populate blank/auto-detected fields without saving."""
+        if not isinstance(getattr(self, "_auto_detected_codec_paths", None), dict):
+            self._auto_detected_codec_paths = {}
+        auto_map = self._auto_detected_codec_paths
+        cur_vgm = str(self.set_vgm_path.get() or "").strip() if hasattr(self, "set_vgm_path") else ""
+        cur_usm = str(self.set_usm_path.get() or "").strip() if hasattr(self, "set_usm_path") else ""
+
+        vgm_is_auto = (not cur_vgm) or (cur_vgm == auto_map.get("audio"))
+        usm_is_auto = (not cur_usm) or (cur_usm == auto_map.get("video"))
+        probe = replace(
+            self.settings,
+            vgmstream_path="" if vgm_is_auto else cur_vgm,
+            usmtoolkit_path="" if usm_is_auto else cur_usm,
+        )
+        resolved_vgm = probe.resolve_vgmstream_path()
+        resolved_usm = probe.resolve_usmtoolkit_path()
+
+        report_lines: list[str] = []
+        if vgm_is_auto:
+            if resolved_vgm is not None:
+                resolved_str = str(resolved_vgm)
+                auto_map["audio"] = resolved_str
+                self.set_vgm_path.set(resolved_str)
+                report_lines.append(f"Audio Codec (vgmstream-cli): Auto-detected at {resolved_vgm}")
+            else:
+                auto_map.pop("audio", None)
+                if cur_vgm:
+                    self.set_vgm_path.set("")
+                report_lines.append("Audio Codec (vgmstream-cli): Not detected")
+        else:
+            if Path(cur_vgm).expanduser().is_file():
+                report_lines.append(
+                    f"Audio Codec (vgmstream-cli): Preserved custom override {cur_vgm}"
+                )
+            elif resolved_vgm is not None:
+                report_lines.append(
+                    f"Audio Codec (vgmstream-cli): Preserved custom entry {cur_vgm} "
+                    f"(not found on disk; auto-detected fallback: {resolved_vgm})"
+                )
+            else:
+                report_lines.append(
+                    f"Audio Codec (vgmstream-cli): Preserved custom entry {cur_vgm} (not found)"
+                )
+
+        effective_usm: Path | None = None
+        if usm_is_auto:
+            if resolved_usm is not None:
+                resolved_str = str(resolved_usm)
+                auto_map["video"] = resolved_str
+                self.set_usm_path.set(resolved_str)
+                effective_usm = resolved_usm
+                report_lines.append(f"Video Codec (UsmToolkit): Auto-detected at {resolved_usm}")
+            else:
+                auto_map.pop("video", None)
+                if cur_usm:
+                    self.set_usm_path.set("")
+                report_lines.append("Video Codec (UsmToolkit): Not detected")
+        else:
+            custom_usm = Path(cur_usm).expanduser()
+            if custom_usm.is_file():
+                effective_usm = custom_usm.resolve()
+                report_lines.append(
+                    f"Video Codec (UsmToolkit): Preserved custom override {cur_usm}"
+                )
+            elif resolved_usm is not None:
+                effective_usm = resolved_usm
+                report_lines.append(
+                    f"Video Codec (UsmToolkit): Preserved custom entry {cur_usm} "
+                    f"(not found on disk; auto-detected fallback: {resolved_usm})"
+                )
+            else:
+                report_lines.append(
+                    f"Video Codec (UsmToolkit): Preserved custom entry {cur_usm} (not found)"
+                )
+
+        adx_missing_warning = ""
+        if effective_usm is not None:
+            expected_test_exe = usmtoolkit_adx_test_exe_path(effective_usm)
+            if not expected_test_exe.is_file():
+                adx_missing_warning = (
+                    f"Warning: {expected_test_exe} is missing. Copy vgmstream-cli.exe to "
+                    "vgmstream\\test.exe for ADX-audio .usm video conversion."
+                )
+                report_lines.append(adx_missing_warning)
+
+        summary_msg = "\n".join(report_lines)
+        if hasattr(self, "_append_log"):
+            if adx_missing_warning:
+                level = "warn"
+            elif resolved_vgm is not None or resolved_usm is not None:
+                level = "success"
+            else:
+                level = "info"
+            self._append_log(level, "[SETTINGS] Codec Auto-Detect: " + " | ".join(report_lines))
+        dialog_msg = (
+            summary_msg
+            + "\n\nAuto-detected paths stay automatic (unpinned in kyouka_config.json) on Save Settings; "
+            "enter or browse a custom path to save an explicit override."
+        )
+        if adx_missing_warning:
+            messagebox.showwarning(
+                "Codec Auto-Detection",
+                dialog_msg,
+                parent=getattr(self, "root", None),
+            )
+        else:
+            messagebox.showinfo(
+                "Codec Auto-Detection",
+                dialog_msg,
+                parent=getattr(self, "root", None),
+            )
+
+    # ------------------------------------------------------------------
+    # State Sync & Validation Helpers
+    # ------------------------------------------------------------------
+    def _sync_settings_to_widgets(self) -> None:
+        self._clear_raw_consent()
+        s = self.settings
+        # Settings tab
+        self.set_output_dir.set(str(s.resolve_output_dir()))
+        self._populate_codec_entries_from_settings()
+        if hasattr(self, "set_typetree_path"):
+            self.set_typetree_path.set(str(getattr(s, "typetree_path", "") or ""))
+        self.set_master_db_source.set(
+            _master_db_source_label(s.master_db_source)
+        )
+        self.set_master_db_custom_url.set(s.master_db_custom_url)
+        self._on_master_db_source_changed()
+        self.set_workers.set(s.max_workers)
+        self.set_convert_workers.set(s.max_convert_workers)
+        self.set_conn_timeout.set(s.connect_timeout)
+        self.set_read_timeout.set(s.read_timeout)
+        self.set_retries.set(s.max_retries)
+        self.set_conv_timeout.set(s.converter_timeout)
+        self.set_version.set(str(s.version) if s.version else "auto")
+        self.set_mode.set(s.download_mode)
+        self.set_img_fmt.set(s.image_format)
+        self.set_enable_conv.set(s.enable_convert)
+        self.set_conv_img.set(s.convert_images)
+        self.set_conv_story.set(s.convert_storydata)
+        self.set_conv_text.set(s.convert_text)
+        self.set_conv_spine.set(s.convert_spine)
+        self.set_conv_audio.set(s.convert_audio)
+        self.set_conv_video.set(s.convert_video)
+        if hasattr(self, "set_minimize_to_tray_on_close"):
+            self.set_minimize_to_tray_on_close.set(bool(getattr(s, "minimize_to_tray_on_close", False)))
+        if hasattr(self, "set_bring_to_front_on_finish"):
+            self.set_bring_to_front_on_finish.set(bool(getattr(s, "bring_to_front_on_finish", False)))
+        self.asset_content_profile_var.set(
+            BundleContentProfile.label(s.asset_content_profile)
+        )
+        self.skip_unindexed_content_var.set(s.skip_unindexed_content_bundles)
+
+        # Quick download tab
+        mode_idx = {
+            DownloadMode.SKIP.value: 0,
+            DownloadMode.SKIP_ANY.value: 1,
+            DownloadMode.REDOWNLOAD.value: 2,
+        }.get(s.download_mode, 0)
+        self.quick_mode_combo.current(mode_idx)
+        self.quick_enable_conv_var.set(s.enable_convert)
+        self.quick_conv_img.set(s.convert_images)
+        self.quick_conv_story.set(s.convert_storydata)
+        self.quick_conv_text.set(s.convert_text)
+        self.quick_conv_spine.set(s.convert_spine)
+        self.quick_conv_audio.set(s.convert_audio)
+        self.quick_conv_video.set(s.convert_video)
+        if hasattr(self, "quick_flatten_output_var"):
+            self.quick_flatten_output_var.set(bool(getattr(s, "flatten_extracted_output", False)))
+        if hasattr(self, "quick_prefix_filenames_var"):
+            self.quick_prefix_filenames_var.set(bool(getattr(s, "prefix_extracted_filenames", False)))
+        self._update_quick_conv_state()
+        self._refresh_cdb_default_path_hints()
+        self._update_download_action_summary()
+
+    def _clear_raw_consent(self) -> None:
+        choice = getattr(self, "quick_delete_raw_var", None)
+        if choice is not None:
+            choice.set(False)
+
+    def _sync_raw_consent(self) -> None:
+        check = getattr(self, "quick_delete_raw_check", None)
+        if check is None or getattr(self, "_busy", False):
+            return
+        profile = self._active_capability_profile()
+        allowed = (
+            profile.panel_mode == "standard" and not self._queue_active()
+            and self.quick_enable_conv_var.get()
+            and any(getattr(self.settings, key, False) for key in profile.allowed_conversion_fields)
+        )
+        if not allowed:
+            self._clear_raw_consent()
+        check.configure(state="normal" if allowed else "disabled")
+
+    def _update_quick_conv_state(self) -> None:
+        state = "normal" if self.quick_enable_conv_var.get() else "disabled"
+        for cb in self._quick_conv_checks:
+            cb.configure(state=state)
+        self._sync_raw_consent()
+
+    def _current_preview_key(
+        self,
+        manifest_filter: str,
+        bundle_filter: str,
+        file_filter: str,
+        literal: bool,
+        except_filter: str,
+        cdn_path_filter: str = "*",
+    ) -> tuple[Any, ...]:
+        version = self._effective_truth_version()
+        if version is None:
+            version = getattr(self, "_handoff_version", None)
+        if version is None:
+            # A cold preview may resolve a version without confirming it for the header.
+            preview = getattr(self, "_last_preview", None)
+            if preview is not None and preview.request_key:
+                version = preview.request_key[-1]
+        return (
+            manifest_filter,
+            bundle_filter,
+            file_filter,
+            literal,
+            except_filter,
+            str(cdn_path_filter or "*").strip().casefold(),
+            self.settings.asset_content_profile,
+            self.settings.skip_unindexed_content_bundles,
+            self._exact_target_requires_all_content,
+            str(getattr(self.settings, "typetree_path", "") or "").strip(),
+            str(self.settings.resolve_output_dir()),
+            version,
+        )
+
+    def _on_asset_content_profile_changed(self, _event: Any = None) -> None:
+        selected_label = self.asset_content_profile_var.get()
+        profile = self.asset_content_profile_options.get(
+            selected_label, BundleContentProfile.ALL.value
+        )
+        strict_cache_only = bool(self.skip_unindexed_content_var.get())
+        changed = (
+            profile != self.settings.asset_content_profile
+            or strict_cache_only != self.settings.skip_unindexed_content_bundles
+        )
+        if not changed:
+            return
+        self._clear_raw_consent()
+        self.settings.asset_content_profile = profile
+        self.settings.skip_unindexed_content_bundles = strict_cache_only
+        try:
+            self.settings.save()
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Save Content Filter",
+                f"The content filter changed in this session but could not be saved: {exc}",
+            )
+            self._append_log("error", f"Unable to save bundle content filter: {exc}")
+        self._last_preview = None
+        self._last_preview_key = None
+        self._append_log(
+            "info",
+            f"AssetBundle content filter: {BundleContentProfile.label(profile)}; "
+            f"cache-only={'on' if strict_cache_only else 'off'}.",
+        )
+        self._update_download_action_summary()
+

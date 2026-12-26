@@ -1,0 +1,544 @@
+    def test_unity_text_surrogate_rejection_bom_json_and_generic_typetree_levels(self) -> None:
+        # surrogateescape lone surrogate str must fail strict decode cleanly
+        bad_str = "valid_prefix_" + ("\udc80" * 4)
+        self.assertIsNone(decode_text_asset_payload(bad_str))
+
+        # UTF-8 BOM str JSON flattens cleanly without false Malformed JSON
+        bom_json_str = "\ufeff" + json.dumps({"msg": JP_KYOUKA}, ensure_ascii=False)
+        decoded_bom = decode_text_asset_payload(bom_json_str)
+        self.assertEqual(decoded_bom, json.dumps({"msg": JP_KYOUKA}, ensure_ascii=False))
+        bom_res = extract_text_asset_fields_detailed(bom_json_str)
+        self.assertEqual(len(bom_res.fields), 1)
+        self.assertEqual(bom_res.fields[0].field_path, "m_Script.msg")
+        self.assertEqual(bom_res.fields[0].source_text, JP_KYOUKA)
+
+        # Generic MonoBehaviour header detection supports "level" and fails closed on empty/root-only
+        self.assertTrue(_is_generic_monobehaviour_header_node([]))
+        self.assertTrue(_is_generic_monobehaviour_header_node([{"level": 0, "name": "Base"}]))
+        self.assertTrue(_is_generic_monobehaviour_header_node([{"m_Level": 0, "m_Name": "MonoBehaviour"}]))
+        self.assertFalse(
+            has_game_specific_typetree(
+                SimpleNamespace(serialized_type=SimpleNamespace(node=[{"level": 0, "name": "Base"}])),
+                SimpleNamespace(),
+            )
+        )
+        # Preserve unnamed test node compatibility
+        self.assertFalse(_is_generic_monobehaviour_header_node([{"type": "UnitSkillLabel"}]))
+
+    def test_bundle_content_index_story_sniffer_utf8_and_v5_fail_closed(self) -> None:
+        # 1) cmd_id > 1024 and > 8 leading zero-arg commands accepted
+        many_zero_args = b"".join(
+            struct.pack(">Hi", 2000 + i, 0) for i in range(12)
+        ) + _pack_story_command(3000, [_encode_story_arg(JP_KYOUKA)])
+        self.assertEqual(sniff_text_asset_payload(many_zero_args), TextAssetPayloadKind.STORY_BINARY)
+
+        # 2) Long first argument (>4096 bytes) requires arg_len % 4 == 0
+        bad_mod4_len = 5001
+        bad_long_story = struct.pack(">Hi", CommandId.PRINT.value, bad_mod4_len) + (b"A" * bad_mod4_len)
+        self.assertNotEqual(sniff_text_asset_payload(bad_long_story), TextAssetPayloadKind.STORY_BINARY)
+
+        # 3) Plain UTF8_TEXT does NOT become STORY_ONLY when "storydata" is only in bundle name
+        self.assertEqual(
+            classify_text_asset_name(
+                "notes.txt",
+                "storydata_1001001.unity3d",
+                payload=b"plain utf8 notes",
+            ),
+            BundleContentProfile.TEXT_ONLY.value,
+        )
+        # Object name containing "storydata" still routes to STORY_ONLY
+        self.assertEqual(
+            classify_text_asset_name(
+                "storydata_1001001",
+                "misc.unity3d",
+                payload=b"corrupt",
+            ),
+            BundleContentProfile.STORY_ONLY.value,
+        )
+
+        # 4) v5 cache entries missing/empty scan_status fail closed to "partial"
+        with tempfile.TemporaryDirectory() as td:
+            idx_path = Path(td) / "v5_missing_status.json"
+            key = BundleContentIndex._key("tok", "a/b.unity3d", manifest_content_md5="a" * 32)
+            idx_path.write_text(
+                json.dumps(
+                    {
+                        "format_version": INDEX_FORMAT_VERSION,
+                        "bundles": {
+                            key: {
+                                "hash": "tok",
+                                "size": 100,
+                                "path": "a/b.unity3d",
+                                "name": "b.unity3d",
+                                "manifest_content_md5": "a" * 32,
+                                "local_sha256": "",
+                                "content": {"image_assets": 1},
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            reloaded = BundleContentIndex(idx_path)
+            found = reloaded.lookup("tok", 100, "a/b.unity3d", manifest_content_md5="a" * 32)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found.scan_status, "partial")
+
+    def test_asset_bundle_and_inventory_unparsed_typetree_atomic_migration_and_v7_cols(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bundle_path = root / "unparsed.unity3d"
+            bundle_path.write_bytes(b"fake-bundle")
+
+            # 1) Unparsed MonoBehaviour TypeTree + read_typetree failure + post-4096 invalid UTF-8
+            unparsed_mb = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=10,
+                data={"m_Name": "Label", "m_Script": _make_script_ref("UILabel", "")},
+                generic_header_only=True,
+            )
+            broken_tree_mb = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=11,
+                data={"m_Name": "Broken", "m_Script": _make_script_ref("BrokenCtrl", "Elements")},
+                typetree=None,
+                has_custom_node=True,
+            )
+            late_bad_utf8 = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=12,
+                data={"m_Name": "late_bad.txt", "m_Script": ("a" * 4500) + "\udc80"},
+            )
+            bom_json_str_ta = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=13,
+                data={"m_Name": "bom.json", "m_Script": "\ufeff" + json.dumps({"t": JP_HELLO}, ensure_ascii=False)},
+            )
+            fake_env = SimpleNamespace(objects=[unparsed_mb, broken_tree_mb, late_bad_utf8, bom_json_str_ta])
+            bundle = AssetBundle.from_local(bundle_path)
+            with mock.patch("src.asset_bundle.UnityPy", SimpleNamespace(load=lambda _p: fake_env)):
+                summary, records = bundle.inspect_bundle_details()
+
+            self.assertEqual(summary.unparsed_script_objects, 2)
+            self.assertEqual(summary.scan_status, "partial")
+            self.assertEqual(records[0].content_parse_status, "unparsed_typetree")
+            self.assertEqual(records[1].content_parse_status, "failed")
+            self.assertEqual(records[2].content_parse_status, "partial")
+            self.assertEqual(records[3].content_parse_status, "")
+            self.assertEqual(records[3].japanese_texts[0].source_text, JP_HELLO)
+
+            # 2) index_bundle refuses explicit text_scan_status="complete" on partial/unparsed rows
+            inv = AssetInventory(root / "inv.sqlite3")
+            inv.index_bundle(
+                truth_version=1,
+                manifest_name="m",
+                raw_path="a/unparsed.unity3d",
+                original_name="unparsed.unity3d",
+                pool_token="tok",
+                expected_size=len(b"fake-bundle"),
+                local_path=bundle_path,
+                objects=records,
+                text_scan_status="complete",
+            )
+            self.assertFalse(
+                inv.has_current_text_scan(
+                    truth_version=1,
+                    manifest_name="m",
+                    raw_path="a/unparsed.unity3d",
+                    pool_token="tok",
+                    expected_size=len(b"fake-bundle"),
+                )
+            )
+
+            # 3) find_object_identifier_matches returns all 5 v7 columns
+            matches = inv.find_object_identifier_matches(
+                [{"value": "bom.json", "role": "asset", "manifest_names": ["m"]}],
+                truth_version=1,
+            )
+            self.assertEqual(len(matches), 1)
+            self.assertTrue(
+                {
+                    "text_scan_status",
+                    "text_bounds_profile",
+                    "text_truncated",
+                    "text_truncation_reason",
+                    "payload_kind",
+                }.issubset(matches[0].keys())
+            )
+            self.assertEqual(matches[0]["text_scan_status"], "partial")
+            self.assertEqual(matches[0]["payload_kind"], "json")
+
+            # 4) Atomic v6->v7 migration (object_index already exists): failure rolls back cleanly
+            v6_db = root / "v6.sqlite3"
+            conn = sqlite3.connect(v6_db)
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE bundles (
+                        bundle_id INTEGER PRIMARY KEY,
+                        truth_version INTEGER NOT NULL DEFAULT 0,
+                        manifest_name TEXT NOT NULL DEFAULT '',
+                        raw_path TEXT NOT NULL,
+                        original_name TEXT NOT NULL,
+                        pool_token TEXT NOT NULL DEFAULT '',
+                        manifest_content_md5 TEXT NOT NULL DEFAULT '',
+                        expected_size INTEGER NOT NULL DEFAULT 0,
+                        actual_size INTEGER NOT NULL DEFAULT 0,
+                        local_md5 TEXT NOT NULL DEFAULT '',
+                        local_sha256 TEXT NOT NULL DEFAULT '',
+                        local_path TEXT NOT NULL,
+                        indexed_at TEXT NOT NULL,
+                        text_scan_version INTEGER NOT NULL DEFAULT 1,
+                        UNIQUE (truth_version, manifest_name, raw_path, pool_token)
+                    );
+                    CREATE TABLE unity_objects (
+                        object_id INTEGER PRIMARY KEY,
+                        bundle_id INTEGER NOT NULL,
+                        object_index INTEGER NOT NULL,
+                        path_id INTEGER NOT NULL,
+                        object_type TEXT NOT NULL,
+                        object_name TEXT NOT NULL DEFAULT '',
+                        container TEXT NOT NULL DEFAULT '',
+                        name_error TEXT NOT NULL DEFAULT '',
+                        script_name TEXT NOT NULL DEFAULT '',
+                        script_namespace TEXT NOT NULL DEFAULT '',
+                        script_assembly TEXT NOT NULL DEFAULT '',
+                        content_parser TEXT NOT NULL DEFAULT '',
+                        content_parse_status TEXT NOT NULL DEFAULT '',
+                        content_parse_error TEXT NOT NULL DEFAULT '',
+                        UNIQUE (bundle_id, object_index)
+                    );
+                    CREATE TABLE unity_object_texts (
+                        text_id INTEGER PRIMARY KEY,
+                        object_id INTEGER NOT NULL,
+                        field_path TEXT NOT NULL,
+                        source_text TEXT NOT NULL
+                    );
+                    PRAGMA user_version = 6;
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            orig_iter_batches = __import__("src.asset_inventory", fromlist=["AssetInventory"])
+            # Force failure at PRAGMA user_version update via sqlite trigger/monkeypatch isn't needed;
+            # simulate SQL error during v6->v7 index creation via bad connection wrapper.
+            real_connect = AssetInventory._connect
+
+            class _FailingConn:
+                def __init__(self, inner):
+                    self._inner = inner
+                def __enter__(self):
+                    self._inner.__enter__()
+                    return self
+                def __exit__(self, *args):
+                    return self._inner.__exit__(*args)
+                def execute(self, sql, *args):
+                    if "CREATE INDEX IF NOT EXISTS idx_unity_objects_script" in sql:
+                        raise sqlite3.OperationalError("simulated migration failure")
+                    return self._inner.execute(sql, *args)
+                def executemany(self, *args):
+                    return self._inner.executemany(*args)
+                def close(self):
+                    return self._inner.close()
+
+            with mock.patch.object(
+                AssetInventory,
+                "_connect",
+                side_effect=lambda self_inv: _FailingConn(real_connect(self_inv)),
+                autospec=True,
+            ):
+                with self.assertRaises(sqlite3.OperationalError):
+                    AssetInventory(v6_db)
+
+            check_conn = sqlite3.connect(v6_db)
+            try:
+                ver = check_conn.execute("PRAGMA user_version").fetchone()[0]
+                b_cols = {r[1] for r in check_conn.execute("PRAGMA table_info(bundles)")}
+                o_cols = {r[1] for r in check_conn.execute("PRAGMA table_info(unity_objects)")}
+                self.assertEqual(ver, 6)
+                self.assertNotIn("text_scan_status", b_cols)
+                self.assertNotIn("payload_kind", o_cols)
+            finally:
+                check_conn.close()
+
+    def test_unity_text_export_limits_max_files_hardlinks_magic_spine_and_budget(self) -> None:
+        # 1) UnityExportLimits rejects bool / 0 / negative
+        for bad_kwargs in (
+            {"max_files": 0},
+            {"max_files": True},
+            {"max_total_input_bytes": -1},
+            {"max_raw_text_bytes_per_bundle": False},
+        ):
+            with self.assertRaises(ValueError):
+                UnityExportLimits(**bad_kwargs)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaises(ValueError):
+                export_unity_bundle_texts(root, root / "out", max_objects=0)
+            with self.assertRaises(ValueError):
+                export_unity_bundle_texts(root, root / "out", max_objects=True)
+
+            # 2) Magic sniffer rejects retail 0004.cdb and Coneshell V2 without UnityPy.load()
+            in_magic = root / "magic_in"
+            in_magic.mkdir()
+            (in_magic / "disguised_v2.unity3d").write_bytes(struct.pack("<I", V2_MAGIC) + b"\x00" * 16)
+            (in_magic / "disguised_0004.asset").write_bytes(struct.pack("<I", CDB_0004_MAGIC) + b"\x00" * 16)
+            forbidden_cdb = in_magic / "master.cdb"
+            forbidden_cdb.write_bytes(struct.pack("<I", V3_MAGIC) + b"\x00" * 16)
+            never_load = SimpleNamespace(
+                load=mock.Mock(side_effect=AssertionError("UnityPy.load must NOT be called"))
+            )
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=never_load):
+                m_rep = export_unity_bundle_texts(in_magic, root / "magic_out", export_format="csv")
+            self.assertEqual(m_rep["exit_code"], 0)
+            self.assertEqual(m_rep["skipped_non_unity_reasons"].get("forbidden_magic:coneshell_v2"), 1)
+            self.assertEqual(m_rep["skipped_non_unity_reasons"].get("forbidden_magic:cdb_0004"), 1)
+
+            # 3) --report-json with overwrite=True cannot overwrite skipped .cdb under input tree
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=never_load):
+                collide_rep = export_unity_bundle_texts(
+                    in_magic,
+                    root / "collide_out",
+                    overwrite=True,
+                    report_json_path=forbidden_cdb,
+                )
+            self.assertEqual(collide_rep["outcome"], "failed")
+            self.assertEqual(collide_rep["exit_code"], 1)
+            self.assertIn("aliases an input source file", collide_rep["message"])
+
+            # 4) max_files processes first N bundles (not 0), hardlinked inputs allowed,
+            #    Spine .skel.bytes/.skel skipped cleanly, non-Spine BINARY_OPAQUE -> partial,
+            #    BOM JSON str & large ConstText/Subtitle (>65KB/>20KB) work, JP dir sanitized!
+            in_dir = root / "bundles_in"
+            in_dir.mkdir()
+            b1 = in_dir / "01_a.unity3d"
+            b2 = in_dir / "02_b.unity3d"
+            b3 = in_dir / "03_c.unity3d"
+            b1.write_bytes(b"bundle-one")
+            try:
+                os.link(b1, b2)
+            except OSError:
+                b2.write_bytes(b"bundle-two")
+            b3.write_bytes(b"bundle-three")
+
+            jp_out_dir = root / f"out_{JP_KYOUKA}"
+            jp_rep_path = root / f"rep_{JP_HELLO}.json"
+
+            skel_bin = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=1,
+                data={"m_Name": "hero.skel.bytes", "m_Script": b"\x80\x81\x00\xff"},
+            )
+            skel_json = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=2,
+                data={"m_Name": "hero.skel", "m_Script": json.dumps({"skeleton": {}, "note": JP_HELLO})},
+            )
+            bom_json = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=3,
+                data={"m_Name": "ui.json", "m_Script": "\ufeff" + json.dumps({"label": JP_KYOUKA}, ensure_ascii=False)},
+            )
+            big_ct = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=4,
+                data={"m_Name": "ConstText", "m_Script": _make_script_ref("ConstTextScriptableObject", "Elements")},
+                typetree={"m_Name": "ConstText", "dataArray": [{"TextId": 1, "TextString": JP_CONST + ("a" * 70_000)}]},
+                has_custom_node=True,
+            )
+            big_sub = _make_fake_object(
+                obj_type="MonoBehaviour",
+                path_id=5,
+                data={"m_Name": "Sub", "m_Script": _make_script_ref("SubtitleData", "Elements")},
+                typetree={"m_Name": "Sub", "recordList": [{"startTime": 0.0, "endTime": 1.0, "text": JP_SUB + ("b" * 25_000)}]},
+                has_custom_node=True,
+            )
+
+            env1 = SimpleNamespace(objects=[skel_bin, skel_json, bom_json, big_ct, big_sub])
+            fake_unitypy = SimpleNamespace(load=lambda _p: env1)
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=fake_unitypy):
+                rep = export_unity_bundle_texts(
+                    in_dir,
+                    jp_out_dir,
+                    export_format="json",
+                    report_json_path=jp_rep_path,
+                    limits=UnityExportLimits(max_files=2),
+                )
+            # Processed first 2 bundles (including hardlink!), skipped 3rd with max_files warning
+            self.assertEqual(rep["discovered_unity_files"], 2)
+            self.assertEqual(rep["processed_bundles"], 2)
+            self.assertEqual(rep["outcome"], "partial")
+            self.assertEqual(rep["exit_code"], 2)
+            self.assertEqual(rep["text_decode_failures"], 0)
+            self.assertEqual(rep["category_counts"]["text_asset"], 2)  # only bom_json x 2, NOT skel_json!
+            self.assertEqual(rep["category_counts"]["consttext"], 2)
+            self.assertEqual(rep["category_counts"]["subtitle"], 2)
+            # Zero raw JP characters anywhere in coverage JSON, report JSON, or returned dict
+            self.assertNotIn(JP_KYOUKA, json.dumps(rep, ensure_ascii=False))
+            self.assertNotIn(JP_HELLO, json.dumps(rep, ensure_ascii=False))
+            cov_text = (jp_out_dir / "unity_jp_coverage.json").read_text(encoding="utf-8")
+            self.assertNotIn(JP_KYOUKA, cov_text)
+            self.assertNotIn(JP_HELLO, cov_text)
+
+            # 5) Non-Spine BINARY_OPAQUE and late UTF-8 failure set partial + text_decode_failures
+            opaque_dir = root / "opaque_in"
+            opaque_dir.mkdir()
+            (opaque_dir / "opaque.unity3d").write_bytes(b"opaque")
+            opaque_obj = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=1,
+                data={"m_Name": "blob.bytes", "m_Script": b"\x80\x81\x00\xff"},
+            )
+            late_bad = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=2,
+                data={"m_Name": "late.txt", "m_Script": ("x" * 4500) + "\udc80"},
+            )
+            env_opaque = SimpleNamespace(objects=[opaque_obj, late_bad])
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=SimpleNamespace(load=lambda _p: env_opaque)):
+                op_rep = export_unity_bundle_texts(opaque_dir, root / "opaque_out")
+            self.assertEqual(op_rep["outcome"], "partial")
+            self.assertEqual(op_rep["text_decode_failures"], 2)
+            self.assertEqual(op_rep["bundles"][0]["status"], "partial")
+
+            # Also verify ParserLab counts UnityPy str surrogateescape failures consistently
+            with mock.patch("src.parser_lab._get_unitypy", return_value=SimpleNamespace(load=lambda _p: env_opaque, __version__="1.0")):
+                lab_op = run_parser_lab(opaque_dir / "opaque.unity3d")
+            self.assertEqual(lab_op.text_decode_failures, 2)
+
+            # 6) max_total_input_bytes stops before reading oversized bundle
+            budget_dir = root / "budget_in"
+            budget_dir.mkdir()
+            (budget_dir / "big.unity3d").write_bytes(b"A" * 4096)
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=never_load):
+                b_rep = export_unity_bundle_texts(
+                    budget_dir,
+                    root / "budget_out",
+                    limits=UnityExportLimits(max_total_input_bytes=128),
+                )
+            self.assertEqual(b_rep["processed_bundles"], 0)
+            self.assertEqual(b_rep["outcome"], "partial")
+            self.assertTrue(any("max_total_input_bytes" in w for w in b_rep["run_limit_warnings"]))
+
+            # 7) per-bundle raw TextAsset byte cap triggers partial
+            cap_ta = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=1,
+                data={"m_Name": "big.txt", "m_Script": "x" * 512},
+            )
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=SimpleNamespace(load=lambda _p: SimpleNamespace(objects=[cap_ta]))):
+                cap_rep = export_unity_bundle_texts(
+                    opaque_dir,
+                    root / "cap_out",
+                    limits=UnityExportLimits(max_raw_text_bytes_per_bundle=128),
+                )
+            self.assertEqual(cap_rep["outcome"], "partial")
+            self.assertEqual(cap_rep["bundles"][0]["status"], "partial")
+
+    def test_unity_text_export_100pct_load_failure_writer_abort_and_rollback_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            in_dir = root / "fail_in"
+            out_dir = root / "fail_out"
+            in_dir.mkdir()
+            (in_dir / "bad.unity3d").write_bytes(b"corrupt")
+
+            # 1) 100% bundle load failure -> outcome="failed", exit_code=1, no promoted outputs
+            failing_unitypy = SimpleNamespace(
+                load=mock.Mock(side_effect=RuntimeError("corrupt bundle header"))
+            )
+            with mock.patch("src.unity_text_export._get_unitypy", return_value=failing_unitypy):
+                fail_rep = export_unity_bundle_texts(in_dir, out_dir, export_format="all")
+            self.assertEqual(fail_rep["outcome"], "failed")
+            self.assertEqual(fail_rep["exit_code"], 1)
+            self.assertEqual(fail_rep["processed_bundles"], 0)
+            self.assertEqual(fail_rep["failed_bundles"], 1)
+            self.assertEqual(fail_rep["outputs"], {})
+            self.assertFalse((out_dir / "unity_jp_text.csv").exists())
+            self.assertFalse((out_dir / "unity_jp_coverage.json").exists())
+
+            # 2) Writer serialization error in write_entry does NOT write orphaned ",\n" or get swallowed
+            writer_target = root / "w.json"
+            writers = _StreamingExportWriters({"json": writer_target})
+            writers.open()
+            try:
+                with mock.patch("src.unity_text_export.json.dumps", side_effect=[ "{}", ValueError("bad json") ]):
+                    with self.assertRaises(Exception):
+                        writers.write_entry({"entry_id": "1"})
+                self.assertTrue(writers._json_first)
+            finally:
+                writers.abort()
+
+            # finalize_staged error aborts staged files and returns failed report
+            good_obj = _make_fake_object(
+                obj_type="TextAsset",
+                path_id=1,
+                data={"m_Name": "ok.txt", "m_Script": JP_HELLO},
+            )
+            ok_unitypy = SimpleNamespace(load=lambda _p: SimpleNamespace(objects=[good_obj]))
+            with (
+                mock.patch("src.unity_text_export._get_unitypy", return_value=ok_unitypy),
+                mock.patch.object(_StreamingExportWriters, "finalize_staged", side_effect=OSError("disk full")),
+            ):
+                fin_rep = export_unity_bundle_texts(in_dir, root / "fin_out", export_format="csv")
+            self.assertEqual(fin_rep["outcome"], "failed")
+            self.assertEqual(fin_rep["exit_code"], 1)
+            self.assertEqual(list((root / "fin_out").glob("*.stage")), [])
+
+            # 3) Rollback failure is surfaced explicitly instead of claiming "(rolled back)"
+            dest_csv = out_dir / "unity_jp_text.csv"
+            dest_cov = out_dir / "unity_jp_coverage.json"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            dest_csv.write_text("old_csv", encoding="utf-8")
+            dest_cov.write_text("old_cov", encoding="utf-8")
+
+            real_replace = os.replace
+            replace_calls = {"n": 0}
+
+            def _flaky_replace(src, dst):
+                replace_calls["n"] += 1
+                # First backup (csv -> .bak) succeeds, second promote fails, rollback restore fails
+                if str(dst).endswith("unity_jp_text.csv") and ".bak" in str(src):
+                    raise OSError("restore blocked")
+                return real_replace(src, dst)
+
+            real_promote = __import__("src.unity_text_export", fromlist=["_atomic_promote"])._atomic_promote
+            promote_calls = {"n": 0}
+
+            def _fail_second_promote(*args, **kwargs):
+                promote_calls["n"] += 1
+                if promote_calls["n"] == 2:
+                    raise OSError("promote 2 failed")
+                return real_promote(*args, **kwargs)
+
+            with (
+                mock.patch("src.unity_text_export._get_unitypy", return_value=ok_unitypy),
+                mock.patch("src.unity_text_export._atomic_promote", side_effect=_fail_second_promote),
+                mock.patch("src.unity_text_export.os.replace", side_effect=_flaky_replace),
+            ):
+                rb_rep = export_unity_bundle_texts(in_dir, out_dir, export_format="csv", overwrite=True)
+            self.assertEqual(rb_rep["outcome"], "failed")
+            self.assertEqual(rb_rep["exit_code"], 1)
+            self.assertIn("rollback incomplete", rb_rep["message"])
+
+            # 4) _promote_staged_outputs cleans up .bak if initial backup os.replace fails
+            stage_f = root / "s.stage"
+            dest_f = root / "dest.txt"
+            stage_f.write_text("new", encoding="utf-8")
+            dest_f.write_text("old", encoding="utf-8")
+            with mock.patch("src.unity_text_export.os.replace", side_effect=OSError("backup replace failed")):
+                with self.assertRaises(OSError):
+                    _promote_staged_outputs(
+                        [("data_csv", stage_f, dest_f)],
+                        overwrite=True,
+                        read_limits=ReadLimits(),
+                    )
+            self.assertEqual(list(root.glob("*.bak")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

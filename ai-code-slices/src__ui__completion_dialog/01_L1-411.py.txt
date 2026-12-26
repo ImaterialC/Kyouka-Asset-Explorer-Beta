@@ -1,0 +1,411 @@
+"""Download completion summary dialog with bounded animated GIF playback."""
+from __future__ import annotations
+
+import random
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk
+from typing import Any, Callable, Mapping
+
+DEFAULT_DONE_GIF_PATH = Path(__file__).resolve().parents[2] / "assets" / "Done1.gif"
+DONE_GIF_PATHS = (DEFAULT_DONE_GIF_PATH, DEFAULT_DONE_GIF_PATH.with_name("Done2.gif"))
+MAX_GIF_FRAMES = 40
+MAX_GIF_SIZE = (420, 200)
+
+
+def compute_gif_budget(
+    screen_height: int,
+    *,
+    has_cdb: bool = False,
+    dpi_scale: float = 1.0,
+) -> tuple[int, int]:
+    """Return ``(max_width, max_height)`` ceiling capped for live screen height and DPI."""
+    max_w, base_max_h = MAX_GIF_SIZE
+    try:
+        sh = max(360, int(screen_height))
+    except (TypeError, ValueError):
+        sh = 1080
+    try:
+        scale = max(1.0, float(dpi_scale))
+    except (TypeError, ValueError):
+        scale = 1.0
+    effective_h = max(360, int(sh / scale))
+    cap_h = min(base_max_h, max(120, int(effective_h * 0.25) - (40 if has_cdb else 0)))
+    return (max_w, cap_h)
+
+
+def format_total_download_size(size_bytes: int | None) -> str:
+    mb = max(0, int(size_bytes or 0)) / (1024 * 1024)
+    return f"{mb / 1024:.2f} GB" if mb > 1000 else f"{mb:.2f} MB"
+
+
+def format_elapsed_duration(elapsed_seconds: float | None) -> str:
+    """Format an elapsed duration in seconds into a compact English string."""
+    if elapsed_seconds is None:
+        return "—"
+    try:
+        total = max(0.0, float(elapsed_seconds))
+    except (TypeError, ValueError):
+        return "—"
+    if round(total, 1) < 60.0:
+        return f"{total:.1f}s"
+    whole = int(round(total))
+    minutes, secs = divmod(whole, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    return f"{minutes}m {secs:02d}s"
+
+
+def resolve_completion_output_dir(
+    output_dir: Path | str | None,
+    cdb_post_summary: Mapping[str, Any] | None,
+) -> Path | None:
+    """Resolve the best target folder for the primary Open Kyouka Output button."""
+    if isinstance(cdb_post_summary, Mapping):
+        outcome = str(cdb_post_summary.get("outcome", "")).strip().casefold()
+        export_dir = cdb_post_summary.get("export_dir")
+        if (
+            bool(cdb_post_summary.get("export_nonstory", False))
+            and outcome in {"complete", "partial"}
+            and export_dir
+        ):
+            return Path(str(export_dir))
+    if output_dir is None:
+        return None
+    raw = str(output_dir).strip()
+    if not raw:
+        return None
+    return Path(raw)
+
+
+def build_completion_header(summary: Any) -> tuple[str, str]:
+    """Return ``(header_title, tone)`` from a ``DatamineSummary``-like object."""
+    if bool(getattr(summary, "cancelled", False)):
+        return ("Datamine Cancelled", "cancelled")
+
+    cdb_info = getattr(summary, "cdb_post_summary", None)
+    cdb_outcome = ""
+    if isinstance(cdb_info, Mapping):
+        cdb_outcome = str(cdb_info.get("outcome", "")).strip().casefold()
+
+    has_failures_or_warnings = (
+        int(getattr(summary, "failed_downloads", 0) or 0) > 0
+        or int(getattr(summary, "failed_converts", 0) or 0) > 0
+        or int(getattr(summary, "content_scan_failures", 0) or 0) > 0
+        or int(getattr(summary, "asset_inventory_failures", 0) or 0) > 0
+        or cdb_outcome in {"failed", "unsupported", "partial", "skipped"}
+    )
+    if has_failures_or_warnings:
+        return ("Datamine Complete (with warnings/failures)", "warn")
+    return ("Datamine Complete", "success")
+
+
+class DownloadCompleteDialog:
+    """Unified run-completion popup displaying a bounded animation, counts, and CDB C1/C2 truth."""
+
+    BG = "#F6F3FB"
+    SURFACE = "#FFFFFF"
+    SURFACE_ALT = "#EEE9F7"
+    TEXT = "#29243A"
+    MUTED = "#766D89"
+    ACCENT = "#9474C8"
+    ACCENT_HOVER = "#805FB8"
+    BORDER = "#D8CDE9"
+    SUCCESS = "#438866"
+    WARN = "#A87824"
+    DANGER = "#B84F67"
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        summary: Any,
+        *,
+        elapsed_seconds: float | None = None,
+        output_dir: Path | str | None = None,
+        on_open_output: Callable[[Path | None], None] | None = None,
+        on_explore_again: Callable[[], None] | None = None,
+        on_close_callback: Callable[[], None] | None = None,
+        gif_path: Path | None = None,
+        gif_chooser: Callable[[tuple[Path, ...]], Path] = random.choice,
+        grab: bool = True,
+    ) -> None:
+        self.parent = parent
+        self.summary = summary
+        self.elapsed_seconds = elapsed_seconds
+        self.output_dir = output_dir
+        self._on_open_output = on_open_output
+        self._on_explore_again = on_explore_again
+        self._on_close_callback = on_close_callback
+        if gif_path is not None:
+            self._gif_candidates = (Path(gif_path),)
+        else:
+            first = gif_chooser(DONE_GIF_PATHS)
+            self._gif_candidates = (first, *(path for path in DONE_GIF_PATHS if path != first))
+
+        self._frames: list[Any] = []
+        self._frame_durations: list[int] = []
+        self._frame_index = 0
+        self._anim_after_id: str | None = None
+        self._anim_stopped: bool = False
+        self._closed: bool = False
+        self._close_callback_fired: bool = False
+
+        self.window = tk.Toplevel(parent)
+        self.window.title("Datamine Summary — Kyouka Asset Explorer")
+        self.window.configure(bg=self.BG)
+        self.window.resizable(False, False)
+        try:
+            self.window.transient(parent)
+        except Exception:
+            pass
+        try:
+            from assets import apply_window_icon
+
+            apply_window_icon(self.window)
+        except Exception:
+            pass
+
+        self._build_contents()
+        self._load_gif()
+
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Escape>", lambda _event: self.close())
+        self.window.bind("<Destroy>", self._on_destroy, add="+")
+
+        self._position_window(parent)
+        if grab:
+            try:
+                self.window.grab_set()
+            except Exception:
+                pass
+
+    def _build_contents(self) -> None:
+        body = tk.Frame(self.window, bg=self.BG, padx=20, pady=16)
+        self.window.columnconfigure(0, weight=1)
+        self.window.rowconfigure(0, weight=1)
+        body.grid(row=0, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=2)
+
+        cdb_info = getattr(self.summary, "cdb_post_summary", None)
+        self.resolved_output_path = resolve_completion_output_dir(
+            self.output_dir,
+            cdb_info if isinstance(cdb_info, Mapping) else None,
+        )
+
+        # Keep the actions outside rows that shrink on short screens.
+        actions = tk.Frame(body, bg=self.BG)
+        actions.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        for column in (0, 1):
+            actions.columnconfigure(column, weight=1, uniform="action")
+        self.actions_frame = actions
+
+        self.btn_open_output = ttk.Button(
+            actions,
+            text="Open Kyouka Output",
+            style="Primary.TButton",
+            command=self._handle_open_output,
+        )
+        self.btn_open_output.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.btn_explore_again = ttk.Button(
+            actions,
+            text="Explore Again",
+            command=self._handle_explore_again,
+        )
+        self.btn_explore_again.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        # Animated GIF banner area
+        self.banner_frame = tk.Frame(
+            body,
+            bg=self.SURFACE,
+            highlightthickness=1,
+            highlightbackground=self.BORDER,
+        )
+        self.banner_frame.grid(row=0, column=0, pady=(0, 6))
+
+        self.image_label = tk.Label(
+            self.banner_frame,
+            text="Kyouka Asset Explorer",
+            font=("Segoe UI", 15, "bold"),
+            fg=self.ACCENT,
+            bg=self.SURFACE,
+            padx=12,
+            pady=12,
+        )
+        self.image_label.grid(row=0, column=0, padx=5, pady=5)
+
+        header_text, tone = build_completion_header(self.summary)
+        header_fg = {
+            "success": self.SUCCESS,
+            "warn": self.WARN,
+            "cancelled": self.DANGER,
+        }.get(tone, self.TEXT)
+        self.header_text = header_text
+
+        self.header_label = tk.Label(
+            body,
+            text=header_text,
+            font=("Segoe UI", 14, "bold"),
+            fg=header_fg,
+            bg=self.BG,
+            justify="center",
+        )
+        self.header_label.grid(row=1, column=0, sticky="ew")
+
+        duration_str = format_elapsed_duration(self.elapsed_seconds)
+        total_targets = int(getattr(self.summary, "total_targets", 0) or 0)
+        subtitle_text = (
+            f"Elapsed: {duration_str}  ·  Targets processed: {total_targets:,}"
+            if total_targets > 0
+            else f"Elapsed: {duration_str}"
+        )
+        filtered = int(getattr(self.summary, "content_filtered_bundles", 0) or 0)
+        if filtered:
+            subtitle_text += f"  ·  Content Filtered: {filtered:,}"
+        self.duration_label = tk.Label(
+            body, wraplength=400,
+            text=subtitle_text,
+            font=("Segoe UI", 9),
+            fg=self.MUTED,
+            bg=self.BG,
+            justify="center",
+        )
+        self.duration_label.grid(row=2, column=0, sticky="ew", pady=(2, 6))
+
+        # Run counters grid
+        stats_box = tk.Frame(
+            body,
+            bg=self.SURFACE,
+            highlightthickness=1,
+            highlightbackground=self.BORDER,
+            padx=12,
+            pady=10,
+        )
+        stats_box.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+
+        downloaded = int(getattr(self.summary, "downloaded", 0) or 0)
+        skipped = int(getattr(self.summary, "skipped", 0) or 0)
+        converted = int(getattr(self.summary, "converted", 0) or 0)
+        failed_dl = int(getattr(self.summary, "failed_downloads", 0) or 0)
+        failed_conv = int(getattr(self.summary, "failed_converts", 0) or 0)
+        size = format_total_download_size(getattr(self.summary, "downloaded_bytes", 0))
+        if getattr(self.summary, "unmeasured_downloads", 0):
+            size += " (incomplete)"
+        counters = [
+            ("Downloaded", f"{downloaded:,}", "#6C5CE7"),
+            ("Converted", f"{converted:,}", "#C42C77"),
+            ("Total Size", size, "#A36200"),
+            ("Skipped", f"{skipped:,}", "#64748B"),
+            ("Failed DL", f"{failed_dl:,}", "#C62828" if failed_dl else self.MUTED),
+            ("Failed Conv", f"{failed_conv:,}", "#B45309" if failed_conv else self.MUTED),
+        ]
+
+        self.stat_labels: dict[str, tk.Label] = {}
+        cols = 3
+        for c in range(cols):
+            stats_box.columnconfigure(c, weight=1, uniform="stat")
+        for idx, (label, val_text, val_fg) in enumerate(counters):
+            r, c = divmod(idx, cols)
+            cell = tk.Frame(stats_box, bg=self.SURFACE, padx=6, pady=4)
+            cell.grid(row=r, column=c, sticky="nsew")
+            lbl_val = tk.Label(
+                cell,
+                text=val_text,
+                font=("Segoe UI", 13, "bold"),
+                fg=val_fg,
+                bg=self.SURFACE,
+            )
+            cell.columnconfigure(0, weight=1)
+            lbl_val.grid(row=0, column=0)
+            lbl_key = tk.Label(
+                cell,
+                text=label,
+                font=("Segoe UI", 8),
+                fg=self.MUTED,
+                bg=self.SURFACE,
+            )
+            lbl_key.grid(row=1, column=0)
+            self.stat_labels[label] = lbl_val
+
+        # Optional unified CDB C1/C2 post-download section
+        self.cdb_section_text = ""
+        self.cdb_detail_label: tk.Label | None = None
+        self.cdb_detail_text: tk.Text | None = None
+        if isinstance(cdb_info, Mapping):
+            cdb_lines = self._format_cdb_lines(cdb_info)
+            self.cdb_section_text = "\n".join(cdb_lines)
+            cdb_box = tk.Frame(
+                body,
+                bg=self.SURFACE_ALT,
+                highlightthickness=1,
+                highlightbackground=self.BORDER,
+                padx=12,
+                pady=8,
+            )
+            cdb_box.grid(row=4, column=0, sticky="nsew", pady=(0, 4))
+            cdb_box.columnconfigure(0, weight=1)
+            cdb_box.rowconfigure(1, weight=1)
+            cdb_title = tk.Label(
+                cdb_box,
+                text="Master Data (CDB C1/C2)",
+                font=("Segoe UI", 10, "bold"),
+                fg=self.TEXT,
+                bg=self.SURFACE_ALT,
+                anchor="w",
+            )
+            cdb_title.grid(row=0, column=0, sticky="ew")
+            dpi_scale = self._dpi_scale()
+            chars_per_line = max(32, int(60 / dpi_scale))
+            visual_source_lines = self.cdb_section_text.splitlines() or [""]
+            estimated_visual_lines = sum(
+                max(1, (len(line) + chars_per_line - 1) // chars_per_line)
+                for line in visual_source_lines
+            )
+            if len(visual_source_lines) > 6 or estimated_visual_lines > 6:
+                cdb_text_frame = tk.Frame(cdb_box, bg=self.SURFACE_ALT)
+                # The decoder has already budgeted the banner. Let the
+                # scrollable viewport absorb any remaining height constraint.
+                body.rowconfigure(0, weight=0)
+                body.rowconfigure(4, weight=1)
+                cdb_text_frame.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
+                cdb_text_frame.columnconfigure(0, weight=1)
+                cdb_text_frame.rowconfigure(0, weight=1)
+                self.cdb_detail_text = tk.Text(
+                    cdb_text_frame,
+                    height=6,
+                    width=46,
+                    wrap="word",
+                    font=("Segoe UI", 9),
+                    fg=self.TEXT,
+                    bg=self.SURFACE_ALT,
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=0,
+                    padx=0,
+                    pady=0,
+                )
+                cdb_scroll = ttk.Scrollbar(
+                    cdb_text_frame,
+                    orient="vertical",
+                    command=self.cdb_detail_text.yview,
+                )
+                self.cdb_detail_text.configure(yscrollcommand=cdb_scroll.set)
+                cdb_scroll.grid(row=0, column=1, sticky="ns")
+                self.cdb_detail_text.grid(row=0, column=0, sticky="nsew")
+                self.cdb_detail_text.insert("1.0", self.cdb_section_text)
+                self.cdb_detail_text.configure(state="disabled")
+            else:
+                self.cdb_detail_label = tk.Label(
+                    cdb_box,
+                    text=self.cdb_section_text,
+                    font=("Segoe UI", 9),
+                    fg=self.TEXT,
+                    bg=self.SURFACE_ALT,
+                    justify="left",
+                    anchor="w",
+                    wraplength=460,
+                )
+                self.cdb_detail_label.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+

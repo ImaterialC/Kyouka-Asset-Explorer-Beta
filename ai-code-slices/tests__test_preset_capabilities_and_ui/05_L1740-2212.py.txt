@@ -1,0 +1,473 @@
+    def test_legacy_delta_scope_badge_and_execution_compatibility(self) -> None:
+        app, panel = self._make_capability_app()
+        app._preset_entries.append(
+            {
+                "id": "legacy-event-delta",
+                "name": "Legacy Event Delta",
+                "label": "Legacy Event Delta",
+                "cdn": "SAVED",
+                "preset_type": "custom",
+                "preset_kind": "delta",
+                "delta_scope": "event",
+                "delta_include_media": True,
+            }
+        )
+        legacy_idx = str(len(app._preset_entries) - 1)
+        app.preset_tree.insert("", "end", iid=legacy_idx, values=("SAVED", "Legacy Event Delta"))
+
+        # Built-in Delta hides legacy badge and uses scope="all"
+        app.preset_tree.selection_set("0")
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertFalse(panel.delta_legacy_scope_label.mapped)
+        self.assertEqual(panel.delta_scope_var.get(), "all")
+
+        # Selecting legacy Delta recipe with delta_scope="event" shows muted badge
+        app.preset_tree.selection_set(legacy_idx)
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertTrue(panel.delta_legacy_scope_label.mapped)
+        self.assertEqual(
+            panel.delta_legacy_scope_var.get(),
+            "Legacy saved scope active: Event-linked only",
+        )
+        self.assertTrue(panel.delta_include_media_var.get())
+        self.assertEqual(panel.delta_scope_var.get(), "event")
+
+        # Running Delta Update honors legacy scope="event"
+        app.version_var = FakeValue("10071800")
+        app._run_in_background = Mock()
+        fake_plan = Mock()
+        fake_plan.select.return_value = []
+        fake_plan.added_count = 0
+        fake_plan.changed_count = 0
+        fake_plan.changed_master_records = 0
+        fake_plan.unit_candidate_count = 0
+        fake_plan.event_candidate_count = 0
+        fake_plan.master_snapshot_available = False
+        fake_plan.pending_master_translation_items = []
+        fake_plan.baseline_initialized = False
+        fake_plan.baseline_truth_version = 10071700
+        fake_plan.master_baseline_initialized = False
+        fake_plan.master_snapshot_truncated_tables = ()
+        fake_plan.current_truth_version = 10071800
+
+        with tempfile.TemporaryDirectory() as td:
+            app.settings = RuntimeSettings(output_dir=td)
+            KyoukaAssetExplorerApp._start_delta_update(app)
+            task_fn = app._run_in_background.call_args.args[0]
+            dm = Mock()
+            dm.version = 10071800
+            dm.get_manifests.return_value = []
+            app._get_dataminer = Mock(return_value=dm)
+            with (
+                patch("src.gui.DatabaseUpdater.for_settings", side_effect=RuntimeError("offline")),
+                patch("src.gui.DatabaseUpdater.validate_database_file", return_value=SimpleNamespace(valid=False)),
+                patch("src.gui.RobustDownloader"),
+                patch("src.gui.build_manifest_targets", return_value=[]),
+                patch("src.gui.prepare_delta_plan", return_value=fake_plan),
+            ):
+                task_fn(SimpleNamespace(on_stage=Mock(), on_log=Mock()), threading.Event())
+            fake_plan.select.assert_called_once_with("event", include_media=True)
+
+        # Switching back to built-in Delta clears and hides the legacy badge
+        app.preset_tree.selection_set("0")
+        KyoukaAssetExplorerApp._on_preset_selected(app)
+        self.assertFalse(panel.delta_legacy_scope_label.mapped)
+        self.assertEqual(panel.delta_legacy_scope_var.get(), "")
+
+    def test_settings_codec_auto_detect_matrix_and_non_mutation(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            custom_vgm = tmp / "custom_vgm.exe"
+            custom_usm = tmp / "custom_usm.exe"
+            bundled_dir = tmp / "usmtoolkit"
+            bundled_vgm_dir = bundled_dir / "vgmstream"
+            bundled_vgm_dir.mkdir(parents=True)
+            bundled_vgm = bundled_vgm_dir / "vgmstream-cli.exe"
+            bundled_usm = bundled_dir / "UsmToolkit.exe"
+            path_vgm = tmp / "path_vgm.exe"
+            for f in (custom_vgm, custom_usm, bundled_vgm, bundled_usm, path_vgm):
+                f.write_bytes(b"exe")
+            config_file = tmp / "kyouka_config.json"
+
+            try:
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.root = root
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                app._explicit_widget_tooltips = {}
+                app._settings_tab_widgets = []
+                app._append_log = Mock()
+                app.notebook = ttk.Notebook(root)
+                app.quick_mode_combo = Mock()
+                app.quick_enable_conv_var = FakeValue(False)
+                app.quick_conv_img = FakeValue(True)
+                app.quick_conv_story = FakeValue(True)
+                app.quick_conv_text = FakeValue(True)
+                app.quick_conv_spine = FakeValue(False)
+                app.quick_conv_audio = FakeValue(False)
+                app.quick_conv_video = FakeValue(False)
+                app._quick_conv_checks = []
+                app.asset_content_profile_var = FakeValue("All supported")
+                app.skip_unindexed_content_var = FakeValue(False)
+                app._update_download_action_summary = Mock()
+
+                KyoukaAssetExplorerApp._build_tab_settings(app)
+                self.assertFalse(hasattr(app, "audio_codec_hint_label"))
+                self.assertFalse(hasattr(app, "video_codec_hint_label"))
+                self.assertFalse(hasattr(app, "audio_codec_hint_var"))
+                self.assertFalse(hasattr(app, "video_codec_hint_var"))
+
+                # 1. None installed: clean, non-fatal, blank textboxes, strict base labels
+                with (
+                    patch("src.config.Config.vgmstream_path", tmp / "missing_vgm"),
+                    patch("src.config.Config.usmtoolkit_path", tmp / "missing_usm"),
+                    patch("src.config.shutil.which", return_value=None),
+                    patch("src.gui.messagebox.showinfo") as info,
+                ):
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(app.audio_codec_label.cget("text"), "Audio Codec:")
+                    self.assertEqual(app.video_codec_label.cget("text"), "Video Codec:")
+                    self.assertEqual(app.set_vgm_path.get(), "")
+                    self.assertEqual(app.set_usm_path.get(), "")
+                    KyoukaAssetExplorerApp._auto_detect_codecs(app)
+                    info.assert_called_once()
+                    self.assertEqual(app.set_vgm_path.get(), "")
+                    self.assertEqual(app.set_usm_path.get(), "")
+                    self.assertFalse(config_file.exists())
+
+                # 2. Bundled defaults resolved on open: populates textboxes WITHOUT mutating settings or saving config
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                    patch("src.config.shutil.which", return_value=None),
+                    patch("src.config.SETTINGS_PATH", config_file),
+                ):
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(app.settings.vgmstream_path, "")
+                    self.assertEqual(app.settings.usmtoolkit_path, "")
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), bundled_vgm.resolve())
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+                    self.assertEqual(app.audio_codec_label.cget("text"), "Audio Codec:")
+                    self.assertEqual(app.video_codec_label.cget("text"), "Video Codec:")
+                    self.assertFalse(config_file.exists())
+
+                # 3. PATH-only detection via Auto-Detect populates blank fields without saving
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                with (
+                    patch("src.config.Config.vgmstream_path", tmp / "missing_vgm"),
+                    patch("src.config.Config.usmtoolkit_path", tmp / "missing_usm"),
+                    patch(
+                        "src.config.shutil.which",
+                        side_effect=lambda exe: str(path_vgm) if "vgm" in exe else None,
+                    ),
+                    patch("src.gui.messagebox.showinfo"),
+                ):
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), path_vgm.resolve())
+                    app.set_vgm_path.set("")
+                    KyoukaAssetExplorerApp._auto_detect_codecs(app)
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), path_vgm.resolve())
+                    self.assertEqual(app.set_usm_path.get(), "")
+                    self.assertEqual(app.settings.vgmstream_path, "")
+                    self.assertEqual(app.audio_codec_label.cget("text"), "Audio Codec:")
+                    self.assertFalse(config_file.exists())
+
+                # 4. Explicit valid manual override is NEVER overwritten by Auto-Detect
+                #    and missing vgmstream/test.exe triggers a showwarning dialog (not showinfo)
+                app.settings = RuntimeSettings(
+                    output_dir=str(tmp),
+                    vgmstream_path=str(custom_vgm),
+                    usmtoolkit_path="",
+                )
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                    patch("src.config.shutil.which", return_value=None),
+                    patch("src.gui.messagebox.showinfo") as info,
+                    patch("src.gui.messagebox.showwarning") as warn,
+                ):
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(app.set_vgm_path.get(), str(custom_vgm))
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+                    KyoukaAssetExplorerApp._auto_detect_codecs(app)
+                    self.assertEqual(app.set_vgm_path.get(), str(custom_vgm))
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+                    self.assertEqual(app.audio_codec_label.cget("text"), "Audio Codec:")
+                    self.assertEqual(app.video_codec_label.cget("text"), "Video Codec:")
+                    info.assert_not_called()
+                    warn.assert_called_once()
+                    dialog_msg = warn.call_args.args[1]
+                    self.assertIn("vgmstream\\test.exe", dialog_msg)
+                    self.assertIn("vgmstream-cli.exe", dialog_msg)
+                    self.assertFalse((bundled_vgm_dir / "test.exe").exists())
+                    self.assertFalse(config_file.exists())
+            finally:
+                root.destroy()
+
+    def test_unrelated_settings_save_does_not_pin_auto_detected_codec_paths(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bundled_dir = tmp / "usmtoolkit"
+            bundled_vgm_dir = bundled_dir / "vgmstream"
+            bundled_vgm_dir.mkdir(parents=True)
+            bundled_vgm = bundled_vgm_dir / "vgmstream-cli.exe"
+            bundled_usm = bundled_dir / "UsmToolkit.exe"
+            custom_vgm = tmp / "custom_vgm.exe"
+            for f in (bundled_vgm, bundled_usm, custom_vgm):
+                f.write_bytes(b"exe")
+            config_file = tmp / "kyouka_config.json"
+
+            try:
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.root = root
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                app._explicit_widget_tooltips = {}
+                app._settings_tab_widgets = []
+                app._append_log = Mock()
+                app._sync_truth_version_label = Mock()
+                app._invalidate_download_preview = Mock()
+                app._render_download_workspace = Mock()
+                app._invalidate_explorer_alias_cache = Mock()
+                app._refresh_tool_badges = Mock()
+                app._refresh_master_db_status = Mock()
+                app._dm_lock = threading.Lock()
+                app._dm = None
+                app.notebook = ttk.Notebook(root)
+                app.quick_mode_combo = Mock()
+                app.quick_enable_conv_var = FakeValue(False)
+                app.quick_conv_img = FakeValue(True)
+                app.quick_conv_story = FakeValue(True)
+                app.quick_conv_text = FakeValue(True)
+                app.quick_conv_spine = FakeValue(False)
+                app.quick_conv_audio = FakeValue(False)
+                app.quick_conv_video = FakeValue(False)
+                app._quick_conv_checks = []
+                app.asset_content_profile_var = FakeValue("All supported")
+                app.skip_unindexed_content_var = FakeValue(False)
+                app._update_download_action_summary = Mock()
+
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                    patch("src.config.shutil.which", return_value=None),
+                    patch.object(config_module, "SETTINGS_PATH", config_file),
+                    patch("src.gui.SETTINGS_PATH", config_file),
+                    patch("src.gui.messagebox.showinfo"),
+                    patch("src.gui.messagebox.showerror") as showerror,
+                ):
+                    KyoukaAssetExplorerApp._build_tab_settings(app)
+                    KyoukaAssetExplorerApp._sync_settings_to_widgets(app)
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), bundled_vgm.resolve())
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+
+                    # 1. Edit an unrelated setting and save -> auto-detected codec paths stay "" in config
+                    app.set_workers.set(6)
+                    KyoukaAssetExplorerApp._save_settings_from_tab(app)
+                    showerror.assert_not_called()
+                    loaded = RuntimeSettings.load(path=config_file)
+                    self.assertEqual(loaded.max_workers, 6)
+                    self.assertEqual(loaded.vgmstream_path, "")
+                    self.assertEqual(loaded.usmtoolkit_path, "")
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), bundled_vgm.resolve())
+                    self.assertEqual(Path(app.set_usm_path.get()).resolve(), bundled_usm.resolve())
+
+                    # 2. Explicit custom override IS saved
+                    app.set_vgm_path.set(str(custom_vgm))
+                    KyoukaAssetExplorerApp._save_settings_from_tab(app)
+                    loaded = RuntimeSettings.load(path=config_file)
+                    self.assertEqual(loaded.vgmstream_path, str(custom_vgm))
+                    self.assertEqual(loaded.usmtoolkit_path, "")
+
+                    # 3. Clearing the custom override back to blank reverts config to ""
+                    app.set_vgm_path.set("")
+                    KyoukaAssetExplorerApp._save_settings_from_tab(app)
+                    loaded = RuntimeSettings.load(path=config_file)
+                    self.assertEqual(loaded.vgmstream_path, "")
+                    self.assertEqual(Path(app.set_vgm_path.get()).resolve(), bundled_vgm.resolve())
+            finally:
+                root.destroy()
+
+    def test_settings_explicit_tooltips_cover_every_control_and_survive_renames(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bundled_vgm = tmp / "vgmstream-cli.exe"
+            bundled_usm = tmp / "UsmToolkit.exe"
+            bundled_vgm.write_bytes(b"exe")
+            bundled_usm.write_bytes(b"exe")
+            try:
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.root = root
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                app._explicit_widget_tooltips = {}
+                app._settings_tab_widgets = []
+                app.notebook = ttk.Notebook(root)
+                with (
+                    patch("src.config.Config.vgmstream_path", bundled_vgm),
+                    patch("src.config.Config.usmtoolkit_path", bundled_usm),
+                    patch("src.config.shutil.which", return_value=None),
+                ):
+                    KyoukaAssetExplorerApp._build_tab_settings(app)
+                KyoukaAssetExplorerApp._install_control_tooltips(app, app.notebook)
+
+                self.assertGreaterEqual(len(app._settings_tab_widgets), 28)
+                for control in (app.set_mode_combo, app.btn_reset_settings):
+                    self.assertTrue(app._tooltip_widget_text(control).startswith("⚠️"))
+                self.assertFalse(app._tooltip_widget_text(app.btn_browse_output_dir).startswith("⚠"))
+                for widget in app._settings_tab_widgets:
+                    self.assertIn(widget, app._explicit_widget_tooltips)
+                    tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, widget)
+                    self.assertTrue(tip.strip())
+                    self.assertNotIn("Enter or choose a value", tip)
+                    self.assertTrue(getattr(widget, "_kyouka_tooltip_attached", False))
+
+                # Left labels remain strictly "Audio Codec:" / "Video Codec:", tool names live in tooltips
+                self.assertEqual(app.audio_codec_label.cget("text"), "Audio Codec:")
+                self.assertEqual(app.video_codec_label.cget("text"), "Video Codec:")
+                audio_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, app.audio_codec_label)
+                video_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, app.video_codec_label)
+                self.assertIn("vgmstream-cli", audio_tip)
+                self.assertIn("UsmToolkit", video_tip)
+                self.assertIn("vgmstream\\test.exe", video_tip)
+
+                # Visible Master DB UI hides "Robo Ninon"
+                combo_values = tuple(app.master_db_source_combo.cget("values"))
+                self.assertEqual(
+                    combo_values,
+                    ("Official Direct CDN (0003.cdb)", "Third-Party Mirror", "Custom URL"),
+                )
+                self.assertNotIn("Robo Ninon", " ".join(combo_values))
+                db_tip = KyoukaAssetExplorerApp._tooltip_widget_text(app, app.master_db_source_combo)
+                self.assertNotIn("Robo Ninon", db_tip)
+                self.assertIn("Third-Party Mirror", db_tip)
+            finally:
+                root.destroy()
+
+    def test_header_video_codec_badge_warns_when_vgmstream_test_exe_missing(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Real Tk display unavailable in this environment: {exc}")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            usm_dir = tmp / "usmtoolkit"
+            vgm_dir = usm_dir / "vgmstream"
+            vgm_dir.mkdir(parents=True)
+            usm_exe = usm_dir / "UsmToolkit.exe"
+            vgm_cli = vgm_dir / "vgmstream-cli.exe"
+            usm_exe.write_bytes(b"usm")
+            vgm_cli.write_bytes(b"vgm")
+
+            try:
+                app = object.__new__(KyoukaAssetExplorerApp)
+                app.root = root
+                app.badge_unity = tk.Label(root)
+                app.badge_vgm = tk.Label(root)
+                app.badge_usm = tk.Label(root)
+
+                # 1. Missing UsmToolkit -> Not Found
+                app.settings = RuntimeSettings(output_dir=str(tmp))
+                with (
+                    patch("src.config.Config.vgmstream_path", tmp / "missing_vgm"),
+                    patch("src.config.Config.usmtoolkit_path", tmp / "missing_usm"),
+                    patch("src.config.shutil.which", return_value=None),
+                ):
+                    KyoukaAssetExplorerApp._refresh_tool_badges(app)
+                    self.assertEqual(app.badge_usm.cget("text"), "Video codec: Not Found")
+                    self.assertIn("not found", KyoukaAssetExplorerApp._video_codec_badge_tooltip(app).casefold())
+
+                # 2. UsmToolkit + vgmstream-cli present WITHOUT vgmstream/test.exe -> warning, not green OK
+                app.settings = RuntimeSettings(
+                    output_dir=str(tmp),
+                    vgmstream_path=str(vgm_cli),
+                    usmtoolkit_path=str(usm_exe),
+                )
+                KyoukaAssetExplorerApp._refresh_tool_badges(app)
+                self.assertEqual(app.badge_vgm.cget("text"), "Audio codec: OK")
+                self.assertEqual(
+                    app.badge_usm.cget("text"),
+                    "Video codec: Missing vgmstream\\test.exe",
+                )
+                self.assertNotEqual(app.badge_usm.cget("text"), "Video codec: OK")
+                self.assertEqual(app.badge_usm.cget("fg"), COLORS["warn"])
+                tip = KyoukaAssetExplorerApp._video_codec_badge_tooltip(app)
+                self.assertIn("vgmstream\\test.exe", tip)
+                self.assertIn("vgmstream-cli.exe", tip)
+                self.assertFalse((vgm_dir / "test.exe").exists())
+
+                # 3. Once user creates vgmstream/test.exe -> green Video codec: OK
+                (vgm_dir / "test.exe").write_bytes(b"vgm")
+                KyoukaAssetExplorerApp._refresh_tool_badges(app)
+                self.assertEqual(app.badge_usm.cget("text"), "Video codec: OK")
+                self.assertEqual(app.badge_usm.cget("fg"), COLORS["success"])
+
+                # 4. Badge tooltips describe file presence only, and badge colors meet WCAG AA (>= 4.5:1)
+                audio_tip = KyoukaAssetExplorerApp._audio_codec_badge_tooltip(app)
+                video_tip = KyoukaAssetExplorerApp._video_codec_badge_tooltip(app)
+                self.assertIn("file presence check only", audio_tip.casefold())
+                self.assertIn("file presence check only", video_tip.casefold())
+
+                def _rel_lum(hex_color: str) -> float:
+                    vals = [int(hex_color.lstrip("#")[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+                    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in vals]
+                    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+                def _contrast(fg: str, bg: str) -> float:
+                    l1, l2 = _rel_lum(fg), _rel_lum(bg)
+                    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+                self.assertGreaterEqual(_contrast(str(app.badge_usm.cget("fg")), str(app.badge_usm.cget("bg"))), 4.5)
+                self.assertGreaterEqual(_contrast(COLORS["warn"], "#F7ECD3"), 4.5)
+                self.assertGreaterEqual(_contrast(COLORS["success"], "#E3F2E9"), 4.5)
+
+                app.master_db_status_var = FakeValue("")
+                app.master_db_info_label = tk.Label(root)
+                KyoukaAssetExplorerApp._set_master_db_status(app, "Checking...", "checking")
+                self.assertGreaterEqual(
+                    _contrast(str(app.master_db_info_label.cget("fg")), str(app.master_db_info_label.cget("bg"))),
+                    4.5,
+                )
+            finally:
+                root.destroy()
+
+    def test_orphaned_roboninon_mirror_tooltip_and_helper_removed(self) -> None:
+        self.assertFalse(hasattr(KyoukaAssetExplorerApp, "_open_roboninon_site"))
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._explicit_widget_tooltips = {}
+
+        class TooltipWidget:
+            master = None
+
+            def __init__(self, text: str) -> None:
+                self.text = text
+
+            def cget(self, option: str) -> str:
+                return self.text if option == "text" else ""
+
+            def winfo_class(self) -> str:
+                return "Label"
+
+        for label in ("Third-Party Mirror Site ↗", "Robo Ninon Site ↗"):
+            with self.subTest(label=label):
+                tooltip = KyoukaAssetExplorerApp._tooltip_widget_text(app, TooltipWidget(label))
+                self.assertNotIn("Third-Party Mirror Site", tooltip)
+                self.assertNotIn("Robo Ninon Site", tooltip)
+

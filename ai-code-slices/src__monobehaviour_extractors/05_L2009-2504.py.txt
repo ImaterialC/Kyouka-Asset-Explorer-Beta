@@ -1,0 +1,496 @@
+                    prospective_out = f"{_sanitize_filename(prospective_name)}.atlas.json"
+                    if regex is not None and not regex.search(prospective_out):
+                        continue
+                    target_label = prospective_out
+                    try:
+                        prospective_path = _resolve_monobehaviour_target_path(
+                            base_dir=base_dir,
+                            bundle_path=bundle_path,
+                            bundle_name=bundle_name,
+                            bundle_raw_path=bundle_raw_path,
+                            container=prospective_container,
+                            filename=prospective_out,
+                            source_identity=source_identity,
+                            settings=settings,
+                            layout_session=layout_session,
+                            persist_claim=False,
+                        )
+                        target_label = prospective_path.name
+                        prospective_key = _path_key(prospective_path)
+                        if prospective_key in emitted_paths_in_bundle:
+                            stem, ext = _split_compound_ext(prospective_out)
+                            disambig_out = f"{stem}__{_sanitize_filename(sf_or_idx)}{ext}"
+                            target_label = disambig_out
+                            prospective_path = _resolve_monobehaviour_target_path(
+                                base_dir=base_dir,
+                                bundle_path=bundle_path,
+                                bundle_name=bundle_name,
+                                bundle_raw_path=bundle_raw_path,
+                                container=prospective_container,
+                                filename=disambig_out,
+                                source_identity=source_identity,
+                                settings=settings,
+                                layout_session=layout_session,
+                                persist_claim=False,
+                            )
+                            target_label = prospective_path.name
+                            prospective_key = _path_key(prospective_path)
+                    except Exception as exc:
+                        errors.append(f"{bundle_name}::{target_label} -> {exc}")
+                        continue
+
+                    if prospective_path.exists():
+                        emitted_paths_in_bundle.add(prospective_key)
+                        seen_skipped_atlases.add(pre_tex_dedup_key)
+                        skipped += 1
+                        continue
+
+            _ensure_textures_loaded(sf_name)
+            built = _build_uiatlas_payload(
+                tree=tree,
+                data=data,
+                sf_name=sf_name,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                raw_objects=raw_objects,
+                textures_by_key=textures_by_key,
+                textures_list=textures_list.get(sf_name, []),
+                material_cache=material_cache,
+                gameobject_cache=gameobject_cache,
+                on_log=on_log,
+            )
+            if built is None:
+                continue
+            atlas_name, payload, canonical_digest, preferred_container = built
+            dedup_key = (atlas_name.casefold(), canonical_digest)
+            if dedup_key in seen_atlases:
+                continue
+            seen_atlases.add(dedup_key)
+
+            out_filename = f"{_sanitize_filename(atlas_name)}.atlas.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container or preferred_container,
+                    source_identity=source_identity,
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
+            continue
+
+        if is_subtitle:
+            if script_namespace != "Elements" and not _matches_subtitle_record_list(
+                tree.get("recordList")
+            ):
+                continue
+            built_sub = _build_subtitle_payload(
+                tree=tree,
+                data=data,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                on_log=on_log,
+            )
+            if built_sub is None:
+                continue
+            sub_name, payload = built_sub
+            out_filename = f"{_sanitize_filename(sub_name)}.subtitle.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|SubtitleData",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
+            continue
+
+        if is_consttext:
+            if not _matches_consttext_data_array(tree.get("dataArray")):
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject dataArray "
+                    "does not match {TextId, TextString} shape; skipping.",
+                )
+                continue
+            built_const = _build_consttext_payload(
+                tree=tree,
+                data=data,
+                bundle_name=bundle_name,
+                path_id=path_id,
+                on_log=on_log,
+            )
+            if built_const is None:
+                continue
+            const_name, payload = built_const
+            out_filename = f"{_sanitize_filename(const_name)}.consttext.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|ConstTextScriptableObject",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
+            continue
+
+        if is_lipsyncothers:
+            built_ls = _build_lipsyncothers_payload(
+                tree=tree,
+                data=data,
+                bundle_name=bundle_name,
+                sf_name=sf_name,
+                path_id=path_id,
+                on_log=on_log,
+            )
+            if built_ls is None:
+                continue
+            ls_name, payload = built_ls
+            out_filename = f"{_sanitize_filename(ls_name)}.lipsync.json"
+            if regex is not None and not regex.search(out_filename):
+                continue
+
+            pending_outputs.append(
+                _PendingMonoBehaviourOutput(
+                    out_filename=out_filename,
+                    container_for_path=mb_container,
+                    source_identity=f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|LipSyncOthersData",
+                    sf_or_idx=sf_or_idx,
+                    payload=payload,
+                )
+            )
+            continue
+
+        if uitext_component_type is not None:
+            ui_res = extract_ui_component_texts(uitext_component_type, tree)
+            if not ui_res.fields and not ui_res.truncated:
+                continue
+            if uitext_budget_exhausted:
+                veto_cleanup()
+                continue
+            hierarchy = hierarchy_resolver.resolve_component_hierarchy(sf_name, data)
+            if hierarchy.cycle_detected or hierarchy.depth_truncated or ui_res.truncated:
+                veto_cleanup()
+            if hierarchy.root_key is not None:
+                group_key = (
+                    sf_name,
+                    0,
+                    hierarchy.root_key[0],
+                    int(hierarchy.root_key[1]),
+                    0,
+                )
+                root_tag = str(hierarchy.root_key[1])
+            else:
+                group_key = (
+                    sf_name,
+                    1,
+                    sf_name,
+                    int(path_id),
+                    int(obj_index),
+                )
+                root_tag = f"unattached_{path_id}_{obj_index}"
+
+            group = uitext_groups.get(group_key)
+            if group is None:
+                root_name = (
+                    hierarchy.root_name
+                    or _bounded_str(
+                        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+                        MAX_ATLAS_STRING_LENGTH,
+                    ).strip()
+                    or sanitize_bundle_stem(bundle_name)
+                )
+                group = {
+                    "sf_name": sf_name,
+                    "root_name": root_name,
+                    "root_tag": root_tag,
+                    "container": mb_container or hierarchy.container,
+                    "sf_or_idx": sf_or_idx,
+                    "cycles": 0,
+                    "depth_truncated": 0,
+                    "oversized": 0,
+                    "truncated": False,
+                    "truncation_reasons": set(),
+                    "records": [],
+                }
+                uitext_groups[group_key] = group
+            elif not group["container"] and (mb_container or hierarchy.container):
+                group["container"] = mb_container or hierarchy.container
+            if hierarchy.cycle_detected:
+                group["cycles"] += 1
+            if hierarchy.depth_truncated:
+                group["depth_truncated"] += 1
+            if hierarchy.cycle_detected or hierarchy.depth_truncated:
+                group["truncated"] = True
+                group["truncation_reasons"].add("uitext_hierarchy_bounded")
+            if ui_res.oversized_text_count:
+                group["oversized"] += ui_res.oversized_text_count
+            if ui_res.truncated:
+                group["truncated"] = True
+                if ui_res.truncation_reasons:
+                    group["truncation_reasons"].update(ui_res.truncation_reasons)
+                else:
+                    group["truncation_reasons"].add("max_uitext_length")
+
+            effective_path = (
+                hierarchy.path
+                or _bounded_str(
+                    tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+                    MAX_ATLAS_STRING_LENGTH,
+                ).strip()
+                or f"MonoBehaviour_{path_id}"
+            )
+            for field_path, text_val in ui_res.fields:
+                if (
+                    len(group["records"]) >= MAX_UITEXT_RECORDS
+                    or total_uitext_records >= bundle_uitext_record_cap
+                ):
+                    group["truncated"] = True
+                    group["truncation_reasons"].add("max_uitext_records")
+                    veto_cleanup()
+                    if total_uitext_records >= bundle_uitext_record_cap and not uitext_budget_exhausted:
+                        uitext_budget_exhausted = True
+                        _emit_log(
+                            on_log,
+                            "warn",
+                            f"{bundle_name}: Bundle UI text record budget ({bundle_uitext_record_cap}) "
+                            "reached; remaining UI records were truncated.",
+                        )
+                    break
+                text_bytes = len(text_val.encode("utf-8", errors="replace"))
+                if total_uitext_text_bytes + text_bytes > bundle_uitext_byte_cap:
+                    group["truncated"] = True
+                    group["truncation_reasons"].add("max_uitext_bundle_text_bytes")
+                    veto_cleanup()
+                    if not uitext_budget_exhausted:
+                        uitext_budget_exhausted = True
+                        _emit_log(
+                            on_log,
+                            "warn",
+                            f"{bundle_name}: Bundle UI text byte budget ({bundle_uitext_byte_cap}) "
+                            "reached; remaining UI records were truncated.",
+                        )
+                    break
+                identity = f"{sf_name}::{effective_path}#{path_id}.{field_path}"
+                group["records"].append(
+                    {
+                        "identity": identity,
+                        "serialized_file": sf_name,
+                        "path_id": path_id,
+                        "gameobject_path_id": hierarchy.gameobject_path_id,
+                        "hierarchy_path": effective_path,
+                        "hierarchy_truncated": hierarchy.depth_truncated,
+                        "hierarchy_cycle": hierarchy.cycle_detected,
+                        "component_type": uitext_component_type,
+                        "script_name": script_name,
+                        "script_namespace": script_namespace,
+                        "script_assembly": script_assembly,
+                        "field_path": field_path,
+                        "text": text_val,
+                    }
+                )
+                total_uitext_records += 1
+                total_uitext_text_bytes += text_bytes
+
+    for group_key, group in sorted(uitext_groups.items(), key=lambda item: item[0]):
+        sf_name_key = group_key[0]
+        records = list(group["records"])
+        if not records and not group["truncated"]:
+            continue
+        records.sort(
+            key=lambda rec: (
+                str(rec["hierarchy_path"]),
+                int(rec["path_id"]),
+                str(rec["field_path"]),
+            )
+        )
+        root_name = str(group["root_name"])
+        out_filename = f"{_sanitize_filename(root_name)}.uitext.json"
+        if regex is not None and not regex.search(out_filename):
+            continue
+        jp_count = sum(1 for rec in records if contains_japanese_text(str(rec["text"])))
+        root_tag = str(group["root_tag"])
+        payload = {
+            "schema_version": UITEXT_SCHEMA_VERSION,
+            "source_type": "Unity.UIText",
+            "name": root_name,
+            "source_bundle": bundle_name,
+            "serialized_file": sf_name_key,
+            "record_count": len(records),
+            "japanese_record_count": jp_count,
+            "hierarchy_cycles_detected": group["cycles"],
+            "hierarchy_depth_truncated": group["depth_truncated"],
+            "oversized_text_count": group["oversized"],
+            "truncated": bool(group["truncated"]),
+            "truncation_reasons": sorted(group["truncation_reasons"]),
+            "records": records,
+        }
+        pending_outputs.append(
+            _PendingMonoBehaviourOutput(
+                out_filename=out_filename,
+                container_for_path=group["container"],
+                source_identity=f"monobehaviour|{bundle_raw_path}|{sf_name_key}|{root_tag}|UIText",
+                sf_or_idx=str(group["sf_or_idx"]),
+                payload=payload,
+            )
+        )
+
+    hierarchy_resolver.clear()
+    uitext_groups.clear()
+    raw_objects.clear()
+
+    if not pending_outputs:
+        return extracted, skipped, errors
+
+    use_layout_batch = bool(
+        layout_session is not None
+        and settings is not None
+        and (
+            getattr(settings, "flatten_extracted_output", False)
+            or getattr(settings, "prefix_extracted_filenames", False)
+        )
+    )
+    claimed_paths: dict[str, Path] = {}
+    valid_pending_outputs: list[_PendingMonoBehaviourOutput] = []
+    if use_layout_batch and layout_session is not None:
+        claim_requests: list[DerivativeClaimRequest] = []
+        for item in pending_outputs:
+            if cancel_event is not None and cancel_event.is_set():
+                return extracted, skipped, errors
+            try:
+                root_dir, rel_dir, out_name, _use_reg = _monobehaviour_rel_location(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    container=item.container_for_path,
+                    filename=item.out_filename,
+                    settings=settings,
+                )
+                _prepare_claim_parts(
+                    root_dir,
+                    rel_dir,
+                    out_name,
+                    source_identity=item.source_identity,
+                )
+            except Exception as exc:
+                errors.append(f"{bundle_name}::{item.out_filename} -> {exc}")
+                continue
+            valid_pending_outputs.append(item)
+            claim_requests.append(
+                DerivativeClaimRequest(
+                    base_dir=root_dir,
+                    rel_dir=rel_dir,
+                    filename=out_name,
+                    source_identity=item.source_identity,
+                )
+            )
+        if claim_requests:
+            if cancel_event is not None and cancel_event.is_set():
+                return extracted, skipped, errors
+            claimed_paths = layout_session.preclaim_batch(claim_requests)
+    else:
+        valid_pending_outputs = pending_outputs
+
+    for item in valid_pending_outputs:
+        if cancel_event is not None and cancel_event.is_set():
+            return extracted, skipped, errors
+        target_label = item.out_filename
+        try:
+            if item.source_identity in claimed_paths:
+                target_path = claimed_paths[item.source_identity]
+            else:
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=item.container_for_path,
+                    filename=item.out_filename,
+                    source_identity=item.source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+            target_label = target_path.name
+
+            target_key = _path_key(target_path)
+            if target_key in emitted_paths_in_bundle:
+                stem, ext = _split_compound_ext(item.out_filename)
+                disambig_filename = f"{stem}__{_sanitize_filename(item.sf_or_idx)}{ext}"
+                target_label = disambig_filename
+                target_path = _resolve_monobehaviour_target_path(
+                    base_dir=base_dir,
+                    bundle_path=bundle_path,
+                    bundle_name=bundle_name,
+                    bundle_raw_path=bundle_raw_path,
+                    container=item.container_for_path,
+                    filename=disambig_filename,
+                    source_identity=item.source_identity,
+                    settings=settings,
+                    layout_session=layout_session,
+                )
+                target_label = target_path.name
+                target_key = _path_key(target_path)
+
+            if target_path.exists() and not should_overwrite:
+                emitted_paths_in_bundle.add(target_key)
+                skipped += 1
+                continue
+
+            _write_json_atomic(target_path, item.payload)
+            note_output(target_path)
+            emitted_paths_in_bundle.add(target_key)
+            extracted += 1
+            _emit_log(on_log, "success", f"EX {target_path.name} -> {target_path.absolute()}")
+        except Exception as exc:
+            errors.append(f"{bundle_name}::{target_label} -> {exc}")
+
+    return extracted, skipped, errors
+
+
+__all__ = [
+    "CONSTTEXT_SCHEMA_VERSION",
+    "ConstTextExtractionResult",
+    "HierarchyResolution",
+    "LIPSYNCOTHERS_SCHEMA_VERSION",
+    "LipSyncOthersExtractionResult",
+    "MAX_ATLAS_SPRITES",
+    "MAX_ATLAS_STRING_LENGTH",
+    "MAX_CONSTTEXT_RECORDS",
+    "MAX_CONSTTEXT_TEXT_LENGTH",
+    "MAX_LIPSYNCOTHERS_FACE_ITEMS",
+    "MAX_LIPSYNCOTHERS_RECORDS",
+    "MAX_LIPSYNCOTHERS_TEXT_LENGTH",
+    "MAX_LIPSYNCOTHERS_TOTAL_TEXT_BYTES",
+    "MAX_SUBTITLE_RECORDS",
+    "MAX_SUBTITLE_TEXT_LENGTH",
+    "MAX_UITEXT_BUNDLE_RECORDS",
+    "MAX_UITEXT_BUNDLE_TEXT_BYTES",
+    "MAX_UITEXT_HIERARCHY_DEPTH",
+    "MAX_UITEXT_RECORDS",
+    "MAX_UITEXT_TEXT_LENGTH",
+    "SUBTITLE_SCHEMA_VERSION",
+    "SubtitleExtractionResult",
+    "UIATLAS_SCHEMA_VERSION",
+    "UITEXT_SCHEMA_VERSION",
+    "UiComponentTextResult",
+    "UnityHierarchyResolver",
+    "classify_ui_text_component",
+    "extract_consttext_records",
+    "extract_lipsyncothers_records",
+    "extract_monobehaviour_structures",
+    "extract_subtitle_records",
+    "extract_ui_component_texts",
+]

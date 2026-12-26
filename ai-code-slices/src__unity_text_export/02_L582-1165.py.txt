@@ -1,0 +1,584 @@
+def _requested_formats(export_format: str) -> tuple[str, ...]:
+    fmt = str(export_format or "csv").strip().casefold()
+    if fmt not in VALID_EXPORT_FORMATS:
+        raise ValueError(
+            f"Unsupported export_format {export_format!r}; expected one of {sorted(VALID_EXPORT_FORMATS)}."
+        )
+    if fmt == "all":
+        return ("csv", "tsv", "json")
+    return (fmt,)
+
+
+def export_unity_bundle_texts(
+    input_path: Path | str,
+    export_dir: Path | str,
+    *,
+    export_format: str = "csv",
+    include_non_japanese: bool = False,
+    overwrite: bool = False,
+    max_objects: int = 100_000,
+    report_json_path: Path | str | None = None,
+    limits: UnityExportLimits | None = None,
+    typetree_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Extract JP text corpus from one local Unity bundle or directory tree.
+
+    Streams rows into staged ``unity_jp_text.{csv,tsv,json}`` files alongside a
+    recursively zero-JP-sanitized ``unity_jp_coverage.json`` (and optional
+    ``report_json_path``) and promotes all outputs in one rollback-capable
+    atomic transaction.
+    """
+    if limits is not None:
+        active_limits = limits
+    else:
+        if isinstance(max_objects, bool) or not isinstance(max_objects, int) or max_objects <= 0:
+            raise ValueError("max_objects must be a positive integer.")
+        active_limits = UnityExportLimits(max_objects_per_bundle=max_objects)
+    requested_fmts = _requested_formats(export_format)
+    src_path = Path(input_path).expanduser()
+    out_dir = Path(export_dir).expanduser()
+    report_target = (
+        Path(report_json_path).expanduser()
+        if report_json_path is not None and str(report_json_path).strip()
+        else None
+    )
+
+    inspected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    provider = DISABLED_TYPETREE_PROVIDER
+
+    def _base_failed_report(
+        message: str,
+        *,
+        skipped: int = 0,
+        reasons: dict[str, int] | None = None,
+        discovered: int = 0,
+        failed: int = 0,
+        warnings: list[str] | None = None,
+        bundle_list: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        return _sanitize_no_jp(
+            {
+                "schema_version": UNITY_EXPORT_SCHEMA_VERSION,
+                "inspected_at_utc": inspected_at,
+                "application_version": __version__,
+                "outcome": "failed",
+                "exit_code": 1,
+                "message": message,
+                "input_path": str(src_path),
+                "export_dir": str(out_dir),
+                "export_format": str(export_format),
+                "include_non_japanese": bool(include_non_japanese),
+                "overwrite": bool(overwrite),
+                "typetree_provider_mode": provider.mode,
+                "typetree_provider_status": provider.status,
+                "typetree_fingerprint": provider.typetree_fingerprint,
+                "discovered_unity_files": discovered,
+                "processed_bundles": 0,
+                "partial_bundles": 0,
+                "failed_bundles": failed,
+                "skipped_non_unity_files": skipped,
+                "skipped_non_unity_reasons": dict(sorted((reasons or {}).items())),
+                "total_rows": 0,
+                "total_text_bytes": 0,
+                "unique_jp_strings": 0,
+                "unique_jp_strings_at_least": False,
+                "category_counts": {
+                    "story": 0,
+                    "consttext": 0,
+                    "subtitle": 0,
+                    "lipsyncothers": 0,
+                    "uitext": 0,
+                    "text_asset": 0,
+                    "monobehaviour": 0,
+                },
+                "payload_kind_counts": {},
+                "truncated_objects": 0,
+                "truncation_reasons": [],
+                "text_decode_failures": 0,
+                "story_parse_failures": 0,
+                "story_decode_warnings": 0,
+                "unparsed_monobehaviour_count": 0,
+                "unparsed_monobehaviour_classes": {},
+                "run_limit_warnings": list(warnings or []),
+                "outputs": {},
+                "bundles": list(bundle_list or []),
+            }
+        )
+
+    try:
+        discovery = _discover_unity_bundles(src_path, active_limits)
+    except (CdbError, OSError, ValueError) as exc:
+        return _base_failed_report(str(exc))
+
+    bundles = discovery.bundles
+    skipped_count = discovery.skipped_count
+    skipped_reasons = discovery.skipped_reasons
+    run_warnings = discovery.run_warnings
+    fatal_err = discovery.fatal_error
+    discovery_limit_hit = bool(run_warnings)
+
+    if fatal_err is not None:
+        return _base_failed_report(fatal_err, skipped=skipped_count, reasons=skipped_reasons)
+
+    # Validate output directory and pairwise-distinct output paths + O(N) source collision check.
+    try:
+        _reject_link_components(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if _is_reparse_or_symlink(out_dir) or not out_dir.is_dir():
+            raise CdbError("path_safety", f"Export directory must be a non-symlink directory: {out_dir}")
+        data_targets: dict[str, Path] = {
+            fmt: out_dir / f"unity_jp_text.{fmt}" for fmt in requested_fmts
+        }
+        coverage_target = out_dir / "unity_jp_coverage.json"
+
+        output_map: dict[str, Path | None] = {
+            "coverage_json": coverage_target,
+            "report_json": report_target,
+        }
+        for fmt, target in data_targets.items():
+            output_map[f"data_{fmt}"] = target
+        _ensure_distinct_paths(output_map)
+
+        resolved_src_root = src_path.resolve() if discovery_limit_hit and src_path.is_dir() else None
+        for out_label, out_path in output_map.items():
+            if out_path is None:
+                continue
+            if _canonical(out_path) in discovery.source_canonicals:
+                raise CdbError(
+                    "path_safety",
+                    f"Path collision: {out_label} aliases an input source file ({out_path}).",
+                )
+            if os.path.lexists(out_path) and not _is_reparse_or_symlink(out_path):
+                out_st = out_path.lstat()
+                if out_st.st_ino and (out_st.st_dev, out_st.st_ino) in discovery.source_dev_inos:
+                    raise CdbError(
+                        "path_safety",
+                        f"Path collision: {out_label} aliases an input source file ({out_path}).",
+                    )
+                if resolved_src_root is not None:
+                    resolved_out = out_path.resolve(strict=False)
+                    if resolved_out.is_relative_to(resolved_src_root):
+                        raise CdbError(
+                            "path_safety",
+                            f"Path collision: {out_label} resides inside a partially-walked input directory ({out_path}).",
+                        )
+
+        for target in (*data_targets.values(), coverage_target):
+            _validate_output_target(target, overwrite=overwrite, stage="atomic_output_write")
+        if report_target is not None:
+            _reject_link_components(report_target.parent)
+            report_target.parent.mkdir(parents=True, exist_ok=True)
+            _validate_output_target(report_target, overwrite=overwrite, stage="report_write")
+    except (CdbError, OSError, ValueError) as exc:
+        return _base_failed_report(str(exc), skipped=skipped_count, reasons=skipped_reasons)
+
+    unitypy = _get_unitypy()
+    if unitypy is None:
+        return _base_failed_report(
+            "UnityPy is not installed. Install project dependencies before running --export-unity-text.",
+            skipped=skipped_count,
+            reasons=skipped_reasons,
+        )
+
+    try:
+        provider = load_typetree_provider(typetree_path, strict=False)
+    except Exception as exc:
+        err_msg = f"TypeTree provider error: {type(exc).__name__}: {exc}"[:300]
+        provider = TypeTreeProvider(
+            mode="error",
+            status="error",
+            active=False,
+            typetree_path=str(typetree_path or ""),
+            warnings=(err_msg,),
+            error=err_msg,
+        )
+    if provider.warnings:
+        for warn in provider.warnings:
+            if warn not in run_warnings:
+                run_warnings.append(warn)
+    provider_degraded = provider.mode != "none" and provider.status in {
+        "unavailable_dependency",
+        "error",
+    }
+
+    writers = _StreamingExportWriters(data_targets)
+    try:
+        writers.open()
+    except OSError as exc:
+        return _base_failed_report(
+            f"Unable to open staged output files: {exc}",
+            skipped=skipped_count,
+            reasons=skipped_reasons,
+        )
+
+    total_input_bytes = 0
+    total_rows = 0
+    total_text_bytes = 0
+    unique_digests: set[bytes] = set()
+    unique_digests_capped = False
+    category_counts = {
+        "story": 0,
+        "consttext": 0,
+        "subtitle": 0,
+        "lipsyncothers": 0,
+        "uitext": 0,
+        "text_asset": 0,
+        "monobehaviour": 0,
+    }
+    payload_kind_counts: dict[str, int] = {}
+    truncated_objects = 0
+    truncation_reasons_set: set[str] = set()
+    text_decode_failures = 0
+    story_parse_failures = 0
+    story_decode_warnings = 0
+    unparsed_monobehaviour_count = 0
+    unparsed_monobehaviour_classes: dict[str, int] = {}
+    bundle_reports: list[dict[str, Any]] = []
+    processed_bundles = 0
+    partial_bundles = 0
+    failed_bundles = 0
+    run_limit_hit = False
+
+    def _emit_row(
+        *,
+        bundle_rel_path: str,
+        serialized_file_key: str,
+        path_id: int,
+        source_table: str,
+        category_key: str,
+        record_key: str,
+        record_title: str,
+        full_field_path: str,
+        occurrence_index: int,
+        source_text: str,
+        context: dict[str, Any],
+    ) -> bool:
+        nonlocal total_rows, total_text_bytes, unique_digests_capped, run_limit_hit
+        text_bytes = len(source_text.encode("utf-8", errors="replace"))
+        if total_rows >= active_limits.max_total_rows:
+            if not run_limit_hit:
+                run_warnings.append(
+                    f"Reached max_total_rows limit ({active_limits.max_total_rows}); remaining rows were not exported."
+                )
+            run_limit_hit = True
+            return False
+        if total_text_bytes + text_bytes > active_limits.max_total_text_bytes:
+            if not run_limit_hit:
+                run_warnings.append(
+                    f"Reached max_total_text_bytes limit ({active_limits.max_total_text_bytes}); remaining rows were not exported."
+                )
+            run_limit_hit = True
+            return False
+
+        entry_id = _canonical_entry_id(
+            bundle_rel_path,
+            serialized_file_key,
+            path_id,
+            full_field_path,
+            occurrence_index,
+        )
+        source_sha256 = hashlib.sha256(
+            source_text.encode("utf-8", errors="replace")
+        ).hexdigest()
+        full_context = dict(context)
+        full_context["source_text_sha256"] = source_sha256
+        entry = {
+            "entry_id": entry_id,
+            "source_language": "ja",
+            "target_language": "en",
+            "source_table": source_table,
+            "record_key": record_key,
+            "record_title": record_title,
+            "field_path": full_field_path,
+            "source_text": source_text,
+            "translation": "",
+            "context": full_context,
+        }
+        writers.write_entry(entry)
+        total_rows += 1
+        total_text_bytes += text_bytes
+        category_counts[category_key] = category_counts.get(category_key, 0) + 1
+        if contains_japanese_text(source_text):
+            digest16 = hashlib.sha256(
+                source_text.encode("utf-8", errors="replace")
+            ).digest()[:16]
+            if digest16 not in unique_digests:
+                if len(unique_digests) < active_limits.max_unique_digests:
+                    unique_digests.add(digest16)
+                else:
+                    unique_digests_capped = True
+        return True
+
+    try:
+        for bundle_path, bundle_rel_path in bundles:
+            if run_limit_hit:
+                break
+            remaining_input_bytes = active_limits.max_total_input_bytes - total_input_bytes
+            try:
+                bundle_size, bundle_md5, bundle_sha256 = _hash_bundle_file(
+                    bundle_path,
+                    max_bytes=remaining_input_bytes,
+                )
+            except _InputBudgetExceeded:
+                run_limit_hit = True
+                run_warnings.append(
+                    f"Reached max_total_input_bytes limit ({active_limits.max_total_input_bytes}); remaining bundles were not scanned."
+                )
+                break
+            except OSError as exc:
+                failed_bundles += 1
+                bundle_reports.append(
+                    {
+                        "relative_path": bundle_rel_path,
+                        "size": 0,
+                        "md5": "",
+                        "sha256": "",
+                        "object_count": 0,
+                        "extracted_entries": 0,
+                        "status": "failed",
+                        "error": f"{type(exc).__name__}: {exc}"[:300],
+                    }
+                )
+                continue
+
+            total_input_bytes += bundle_size
+
+            env: Any = None
+            bundle_status = "complete"
+            bundle_error = ""
+            bundle_objects = 0
+            bundle_entries = 0
+            bundle_raw_text_asset_bytes = 0
+            occurrence_tracker: dict[tuple[str, int, str], int] = {}
+
+            def _next_occurrence(sf_key: str, pid: int, fpath: str) -> int:
+                key = (sf_key, pid, fpath)
+                occ = occurrence_tracker.get(key, 0)
+                occurrence_tracker[key] = occ + 1
+                return occ
+
+            hierarchy_resolver: UnityHierarchyResolver | None = None
+            bundle_object_list: list[Any] = []
+            raw_obj: Any = None
+            obj: Any = None
+            data: Any = None
+            raw_payload: Any = None
+            tree: Any = None
+
+            try:
+                env = unitypy.load(str(bundle_path))
+                attach_warnings: list[str] = []
+                attached_gen = provider.attach_to_environment(
+                    env,
+                    warnings_out=attach_warnings,
+                )
+                for warn in attach_warnings:
+                    if warn not in run_warnings:
+                        run_warnings.append(warn)
+                if provider.active and attached_gen is None:
+                    provider_degraded = True
+                hierarchy_resolver = UnityHierarchyResolver()
+                for raw_obj in env.objects:
+                    if run_limit_hit:
+                        bundle_status = "partial"
+                        break
+                    bundle_objects += 1
+                    if bundle_objects > active_limits.max_objects_per_bundle:
+                        truncated_objects += 1
+                        truncation_reasons_set.add("max_objects_per_bundle")
+                        raise BundleInspectionLimitError(
+                            f"Bundle {bundle_rel_path} exceeded max_objects ({active_limits.max_objects_per_bundle})."
+                        )
+                    obj_type_name = str(
+                        _value(_value(raw_obj, "type"), "name", "") or "Unknown"
+                    )
+                    if obj_type_name in {"GameObject", "Transform", "RectTransform"}:
+                        hierarchy_resolver.register_object(raw_obj)
+                    elif obj_type_name in {"TextAsset", "MonoBehaviour", "ScriptableObject"}:
+                        bundle_object_list.append(raw_obj)
+
+                for obj in bundle_object_list:
+                    if run_limit_hit:
+                        bundle_status = "partial"
+                        break
+                    object_type = str(
+                        _value(_value(obj, "type"), "name", "") or "Unknown"
+                    )
+                    try:
+                        path_id = int(_value(obj, "path_id", 0) or 0)
+                    except (TypeError, ValueError, OverflowError):
+                        path_id = 0
+                    assets_file = getattr(obj, "assets_file", None)
+                    sf_key = str(getattr(assets_file, "name", "") or "")
+                    container = str(getattr(obj, "container", "") or "")
+
+                    try:
+                        if object_type == "MonoBehaviour":
+                            data = read_monobehaviour_header_safe(obj)
+                        elif object_type == "ScriptableObject":
+                            data = obj.read(check_read=False)
+                        else:
+                            data = obj.read()
+                    except Exception as exc:
+                        bundle_status = "partial"
+                        if not bundle_error:
+                            bundle_error = f"path_id={path_id} {type(exc).__name__}: {exc}"[:300]
+                        continue
+
+                    object_name = str(_value(data, "m_Name", "") or "")
+
+                    if object_type == "TextAsset":
+                        raw_payload = _value(data, "m_Script", None)
+                        if isinstance(raw_payload, str):
+                            if len(raw_payload) > active_limits.max_raw_text_bytes_per_bundle:
+                                payload_bytes = active_limits.max_raw_text_bytes_per_bundle + 1
+                            else:
+                                payload_bytes = len(
+                                    raw_payload.encode("utf-8", errors="surrogateescape")
+                                )
+                        elif isinstance(raw_payload, memoryview):
+                            payload_bytes = raw_payload.nbytes
+                        elif isinstance(raw_payload, (bytes, bytearray)):
+                            payload_bytes = len(raw_payload)
+                        else:
+                            payload_bytes = 0
+                        bundle_raw_text_asset_bytes += payload_bytes
+                        if bundle_raw_text_asset_bytes > active_limits.max_raw_text_bytes_per_bundle:
+                            truncated_objects += 1
+                            truncation_reasons_set.add("max_raw_text_bytes_per_bundle")
+                            raise BundleInspectionLimitError(
+                                f"Bundle {bundle_rel_path} exceeded raw TextAsset byte cap "
+                                f"({active_limits.max_raw_text_bytes_per_bundle})."
+                            )
+
+                        sniffed = sniff_text_asset_payload(raw_payload)
+                        payload_kind_counts[sniffed.value] = (
+                            payload_kind_counts.get(sniffed.value, 0) + 1
+                        )
+                        category = classify_text_asset_name(
+                            object_name,
+                            bundle_path.name,
+                            payload=raw_payload,
+                        )
+                        if category == BundleContentProfile.STORY_ONLY.value:
+                            try:
+                                if isinstance(raw_payload, str):
+                                    story_bytes = raw_payload.encode(
+                                        "utf-8", errors="surrogateescape"
+                                    )
+                                elif isinstance(raw_payload, memoryview):
+                                    story_bytes = raw_payload.tobytes()
+                                elif isinstance(raw_payload, (bytes, bytearray)):
+                                    story_bytes = bytes(raw_payload)
+                                else:
+                                    raise TypeError("Unsupported Story payload type.")
+
+                                story_res = extract_story_command_texts(
+                                    story_bytes,
+                                    include_non_japanese=include_non_japanese,
+                                    max_commands=CORPUS_EXTRACTION_BOUNDS.max_nodes,
+                                    max_fields=CORPUS_EXTRACTION_BOUNDS.max_fields,
+                                    max_text_length=CORPUS_EXTRACTION_BOUNDS.max_text_length,
+                                    collect_commands=True,
+                                )
+                                story_decode_warnings += story_res.decode_warning_count
+                                if story_res.truncated:
+                                    truncated_objects += 1
+                                    truncation_reasons_set.update(story_res.truncation_reasons)
+                                    bundle_status = "partial"
+                                if story_res.decode_warning_count > 0:
+                                    bundle_status = "partial"
+                                if story_res.total_commands == 0 and not story_res.truncated:
+                                    story_parse_failures += 1
+                                    bundle_status = "partial"
+
+                                cmd_by_idx = {
+                                    rec.command_index: rec for rec in story_res.commands
+                                }
+                                for field in story_res.text_fields:
+                                    # Parse command index from story[{idx}].arguments[{arg_idx}]
+                                    cmd_idx = -1
+                                    try:
+                                        cmd_idx = int(
+                                            field.field_path.split("[", 1)[1].split("]", 1)[0]
+                                        )
+                                    except (IndexError, ValueError):
+                                        cmd_idx = -1
+                                    cmd_rec = cmd_by_idx.get(cmd_idx)
+                                    speaker_hint = ""
+                                    if (
+                                        cmd_rec is not None
+                                        and cmd_rec.command_id == CommandId.PRINT.value
+                                        and len(cmd_rec.arguments) >= 2
+                                    ):
+                                        speaker_hint = cmd_rec.arguments[0]
+                                    occ = _next_occurrence(sf_key, path_id, field.field_path)
+                                    emitted = _emit_row(
+                                        bundle_rel_path=bundle_rel_path,
+                                        serialized_file_key=sf_key,
+                                        path_id=path_id,
+                                        source_table="unity_story",
+                                        category_key="story",
+                                        record_key=f"{bundle_rel_path}::{object_name or path_id}",
+                                        record_title=object_name or bundle_path.name,
+                                        full_field_path=field.field_path,
+                                        occurrence_index=occ,
+                                        source_text=field.source_text,
+                                        context={
+                                            "bundle_rel_path": bundle_rel_path,
+                                            "serialized_file": sf_key,
+                                            "path_id": path_id,
+                                            "object_name": object_name,
+                                            "container": container,
+                                            "payload_kind": sniffed.value,
+                                            "command_id": cmd_rec.command_id if cmd_rec else -1,
+                                            "command_name": cmd_rec.command_name if cmd_rec else "",
+                                            "is_unknown_command": cmd_rec.is_unknown if cmd_rec else False,
+                                            "speaker_hint": speaker_hint,
+                                        },
+                                    )
+                                    if not emitted:
+                                        bundle_status = "partial"
+                                        break
+                                    bundle_entries += 1
+                            except _ExportWriterError:
+                                raise
+                            except Exception as exc:
+                                story_parse_failures += 1
+                                bundle_status = "partial"
+                                if not bundle_error:
+                                    bundle_error = f"Story path_id={path_id} {type(exc).__name__}: {exc}"[:300]
+                        elif category == BundleContentProfile.SPINE_ONLY.value:
+                            continue
+                        elif sniffed == TextAssetPayloadKind.UTF16_UNSUPPORTED:
+                            text_decode_failures += 1
+                            bundle_status = "partial"
+                        elif sniffed == TextAssetPayloadKind.BINARY_OPAQUE:
+                            if isinstance(raw_payload, (str, bytes, bytearray, memoryview)) and len(raw_payload) > 0:
+                                text_decode_failures += 1
+                                bundle_status = "partial"
+                        elif sniffed == TextAssetPayloadKind.EMPTY:
+                            pass
+                        else:
+                            decoded_text = decode_text_asset_payload(raw_payload)
+                            if decoded_text is None:
+                                if raw_payload is not None and (
+                                    not isinstance(raw_payload, (str, bytes, bytearray, memoryview))
+                                    or len(raw_payload) > 0
+                                ):
+                                    text_decode_failures += 1
+                                    bundle_status = "partial"
+                                continue
+                            ta_res = extract_text_asset_fields_detailed(
+                                decoded_text,
+                                bounds=CORPUS_EXTRACTION_BOUNDS,
+                                include_non_japanese=include_non_japanese,
+                            )
+                            if ta_res.json_error:
+                                bundle_status = "partial"
+                            if ta_res.truncated:
+                                truncated_objects += 1
+                                truncation_reasons_set.update(ta_res.truncation_reasons)
+                                bundle_status = "partial"
+                            for field in ta_res.fields:
+                                occ = _next_occurrence(sf_key, path_id, field.field_path)

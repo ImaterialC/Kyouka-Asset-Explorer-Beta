@@ -1,0 +1,462 @@
+    def _build_menubar(self) -> None:
+        menubar = tk.Menu(self.root)
+        options_menu = tk.Menu(menubar, tearoff=False)
+        options_menu.add_command(
+            label="Edit User Aliases (user_aliases.json)...",
+            command=self._edit_user_aliases,
+        )
+        options_menu.add_command(
+            label="Open Alias Folder...",
+            command=self._open_alias_folder,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Reload Aliases",
+            command=self._reload_aliases,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Open Output Folder...",
+            command=self._open_output_folder,
+        )
+        options_menu.add_separator()
+        options_menu.add_command(
+            label="Exit Kyouka",
+            command=lambda: self._on_close(force_quit=True),
+        )
+        menubar.add_cascade(label="Options", menu=options_menu)
+        self.options_menu = options_menu
+        self._options_menu_tooltip = HoverTooltip(
+            options_menu, self._options_menu_tooltip_text, delay_ms=90
+        )
+
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(label="Quick Guide", command=self._show_help, accelerator="F1")
+        help_menu.add_command(label="About Kyouka Asset Explorer", command=self._show_about)
+        help_menu.add_separator()
+        help_menu.add_command(label="Support the Author...", command=self._show_support)
+        help_menu.add_command(label="Project Repository", command=self._open_project_repository)
+        help_menu.add_command(label="Report an Issue", command=self._open_issue_tracker)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        self.help_menu = help_menu
+        self._help_menu_tooltip = HoverTooltip(
+            help_menu, self._help_menu_tooltip_text, delay_ms=90
+        )
+        self.root.configure(menu=menubar)
+        self.root.bind("<F1>", lambda _event: self._show_help())
+
+    def _options_menu_tooltip_text(self, event: Any) -> str:
+        """Explain each Options-menu command when the user hovers over its row."""
+        try:
+            index = self.options_menu.index(f"@{event.x},{event.y}")
+            if self.options_menu.type(index) != "command":
+                return ""
+            label = str(self.options_menu.entrycget(index, "label") or "")
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return ""
+        descriptions = {
+            "Edit User Aliases (user_aliases.json)...": (
+                "Open user_aliases.json in your default editor. Creates a clean schema_version=1 "
+                "template if missing, and never overwrites an existing malformed file."
+            ),
+            "Open Alias Folder...": "Open the directory containing user_aliases.json.",
+            "Reload Aliases": (
+                "Clear cached alias indexes and reload user_aliases.json and packaged aliases "
+                "without restarting the application."
+            ),
+            "Open Output Folder...": (
+                "Open the configured output directory containing downloaded raw assets, manifests, "
+                "and converted files."
+            ),
+            "Exit Kyouka": (
+                "Exit Kyouka Asset Explorer cleanly. If a background task is active, requests cancellation "
+                "and waits for safe shutdown before closing."
+            ),
+        }
+        return descriptions.get(label, "")
+
+    def _edit_user_aliases(self) -> None:
+        """Ensure a valid template exists if missing (never overwriting corrupt JSON), then open it."""
+        try:
+            target, created, warning = ensure_user_aliases_template()
+        except TimeoutError as exc:
+            self._append_log("error", f"Timed out locking user_aliases.json: {exc}")
+            messagebox.showerror(
+                "User Aliases Busy",
+                f"Could not acquire lock for user_aliases.json:\n{exc}",
+                parent=self.root,
+            )
+            return
+        if warning is not None:
+            self._append_log("warn", f"User aliases file warning ({target.name}): {warning}")
+            messagebox.showwarning(
+                "User Aliases JSON Warning",
+                (
+                    f"{warning}\n\n"
+                    "The existing file was preserved without modification. "
+                    "It will now be opened so you can review and fix it directly."
+                ),
+                parent=self.root,
+            )
+        elif created:
+            self._append_log("info", f"Created user_aliases.json template at {target}.")
+        try:
+            _open_file_in_os(target)
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Open Aliases File",
+                f"Could not open {target}:\n{exc}",
+                parent=self.root,
+            )
+
+    def _open_alias_folder(self) -> None:
+        """Open the runtime state folder containing user_aliases.json."""
+        target = runtime_state_path("user_aliases.json")
+        try:
+            _open_folder_in_os(target.parent)
+        except OSError as exc:
+            messagebox.showerror(
+                "Unable to Open Alias Folder",
+                f"Could not open {target.parent}:\n{exc}",
+                parent=self.root,
+            )
+
+    def _reload_aliases(self) -> None:
+        """Clear cached AliasCatalog & IntentResolver instances, reload user_aliases.json, and refresh Glossary, Explorer, and Metadata."""
+        MetadataCatalog.clear_japanese_text_cache()
+        self._invalidate_explorer_alias_cache()
+        catalog = AliasCatalog()
+        warnings = catalog.warnings
+        if warnings:
+            joined = "; ".join(warnings)
+            self._append_log("warn", f"Aliases reloaded with warnings: {joined}")
+            if hasattr(self, "_set_metadata_alias_banner"):
+                self._set_metadata_alias_banner(f"Alias reload warning: {joined}")
+            if hasattr(self, "stage_var"):
+                self.stage_var.set("Aliases reloaded with warnings (see Log).")
+            messagebox.showwarning(
+                "Alias Reload Warnings",
+                f"Aliases were reloaded, but warnings were reported:\n\n{joined}",
+                parent=self.root,
+            )
+        else:
+            self._append_log(
+                "success",
+                "Reloaded packaged and user aliases cleanly without restarting.",
+            )
+            if hasattr(self, "_set_metadata_alias_banner"):
+                self._set_metadata_alias_banner("")
+            if hasattr(self, "stage_var"):
+                self.stage_var.set("Aliases reloaded cleanly.")
+
+    def _help_menu_tooltip_text(self, event: Any) -> str:
+        """Explain each Help-menu command when the user hovers over its row."""
+        try:
+            index = self.help_menu.index(f"@{event.x},{event.y}")
+            if self.help_menu.type(index) != "command":
+                return ""
+            label = str(self.help_menu.entrycget(index, "label") or "")
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            return ""
+        descriptions = {
+            "Quick Guide": "Open the beginner guide covering Delta Update, Quick Target Presets, download filters, conversion, metadata, and the main workflows. You can also press F1.",
+            "About Kyouka Asset Explorer": "Show the application version, project identity, credits, and project links.",
+            "Support the Author...": "Open the optional support dialog. This does not unlock or change application features.",
+            "Project Repository": "Open the public GitHub repository containing source code, releases, documentation, and development history.",
+            "Report an Issue": "Open the GitHub issue tracker to report a reproducible bug or request a feature. Include steps, expected behavior, actual behavior, and relevant logs.",
+        }
+        return descriptions.get(label, "")
+
+    @staticmethod
+    def _open_external_url(url: str) -> None:
+        try:
+            webbrowser.open(url, new=2)
+        except Exception:
+            pass
+
+    def _open_project_repository(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta")
+
+    def _open_issue_tracker(self) -> None:
+        self._open_external_url("https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta/issues")
+
+    def _show_support(self, parent: tk.Misc | None = None) -> None:
+        """Open one support dialog and keep it above the window that requested it."""
+        if self._support_dialog is not None:
+            try:
+                if self._support_dialog.window.winfo_exists():
+                    self._support_dialog.window.lift()
+                    self._support_dialog.window.focus_force()
+                    return
+            except tk.TclError:
+                pass
+            self._support_dialog = None
+        self._support_dialog = SupportAuthorDialog(parent or self.root)
+
+    def _show_help(self) -> None:
+        show_quick_guide(self.root, install_tooltips=self._install_control_tooltips)
+
+    def _show_about(self) -> None:
+        """Show application identity, credits, and the two primary actions."""
+        win = tk.Toplevel(self.root)
+        win.after_idle(lambda window=win: self._install_control_tooltips(window))
+        win.title("About Kyouka Asset Explorer")
+        win.geometry("560x390")
+        win.minsize(500, 360)
+        win.configure(bg=COLORS["bg"])
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        body = ttk.Frame(win, style="Card.TFrame", padding=(28, 24))
+        body.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ttk.Label(
+            body,
+            text="Kyouka Asset Explorer Beta",
+            style="Title.TLabel",
+        ).pack(anchor="center", pady=(6, 4))
+        ttk.Label(
+            body,
+            text=f"Version {__version__}",
+            style="Section.TLabel",
+        ).pack(anchor="center")
+        ttk.Label(
+            body,
+            text="Princess Connect! Re:Dive Asset Explorer",
+            style="Muted.TLabel",
+        ).pack(anchor="center", pady=(6, 18))
+
+        ttk.Separator(body, orient="horizontal").pack(fill="x", pady=(0, 16))
+        ttk.Label(
+            body,
+            text=(
+                "A community-built desktop utility for exploring, downloading, "
+                "extracting, and converting game assets."
+            ),
+            style="Card.TLabel",
+            wraplength=460,
+            justify="center",
+        ).pack(anchor="center", pady=(0, 12))
+        ttk.Label(
+            body,
+            text="Created by ImaterialC",
+            style="Section.TLabel",
+        ).pack(anchor="center", pady=(0, 4))
+        ttk.Label(
+            body,
+            text="Not affiliated with or endorsed by Cygames.",
+            style="Muted.TLabel",
+        ).pack(anchor="center", pady=(0, 18))
+
+        actions = ttk.Frame(body, style="Card.TFrame")
+        actions.pack(fill="x", pady=(0, 12))
+        actions.columnconfigure(0, weight=1)
+        actions.columnconfigure(1, weight=1)
+        ttk.Button(
+            actions,
+            text="Project Repository",
+            command=self._open_project_repository,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(
+            actions,
+            text="Support the Author",
+            style="Primary.TButton",
+            command=lambda: self._show_support(win),
+        ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        ttk.Button(body, text="Close", command=win.destroy).pack(anchor="center")
+        win.bind("<Escape>", lambda _event: win.destroy())
+
+        win.update_idletasks()
+        width, height = win.winfo_width(), win.winfo_height()
+        x = max(0, self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2)
+        y = max(0, self.root.winfo_rooty() + (self.root.winfo_height() - height) // 2)
+        win.geometry(f"+{x}+{y}")
+
+    # ------------------------------------------------------------------
+    # Styling
+    # ------------------------------------------------------------------
+    def _setup_style(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        base_font = ("Segoe UI", 10) if sys.platform == "win32" else ("Helvetica", 10)
+        bold_font = (base_font[0], 10, "bold")
+        title_font = (base_font[0], 13, "bold")
+
+        style.configure(".", background=COLORS["bg"], foreground=COLORS["text"], font=base_font)
+        style.configure("TFrame", background=COLORS["bg"])
+        style.configure("Card.TFrame", background=COLORS["surface"], relief="flat")
+        style.configure("TLabel", background=COLORS["bg"], foreground=COLORS["text"])
+        style.configure("Card.TLabel", background=COLORS["surface"], foreground=COLORS["text"])
+        style.configure("Muted.TLabel", background=COLORS["surface"], foreground=COLORS["muted"])
+        style.configure("MutedBg.TLabel", background=COLORS["bg"], foreground=COLORS["muted"])
+        style.configure("Title.TLabel", background=COLORS["surface"], foreground=COLORS["text"], font=title_font)
+        style.configure("Section.TLabel", background=COLORS["surface"], foreground=COLORS["text"], font=bold_font)
+
+        style.configure("TLabelframe", background=COLORS["surface"], foreground=COLORS["text"], bordercolor=COLORS["border"])
+        style.configure("TLabelframe.Label", background=COLORS["surface"], foreground=COLORS["text"], font=bold_font)
+
+        style.configure(
+            "TNotebook",
+            background=COLORS["bg"],
+            borderwidth=0,
+            tabmargins=(6, 4, 6, 0),
+        )
+        style.configure("Main.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(6, 4, 6, 0))
+        style.configure("Main.TNotebook.Tab", width=11, padding=(8, 4), font=base_font)
+        style.map(
+            "Main.TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            font=[("selected", bold_font), ("!selected", base_font)],
+        )
+        style.configure("Section.TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(4, 3, 4, 0))
+        style.configure("Section.TNotebook.Tab", width=18, padding=(7, 4), font=base_font)
+        style.map(
+            "Section.TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            font=[("selected", bold_font), ("!selected", base_font)],
+        )
+        style.configure(
+            "TNotebook.Tab",
+            background=COLORS["surface_alt"],
+            foreground=COLORS["muted"],
+            padding=(7, 3),
+            font=base_font,
+            borderwidth=0,
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", COLORS["surface"]), ("active", COLORS["surface_alt"])],
+            foreground=[("selected", COLORS["accent"]), ("active", COLORS["text"])],
+            padding=[("selected", (8, 4)), ("!selected", (7, 3))],
+            font=[("selected", bold_font), ("!selected", base_font)],
+        )
+
+        style.configure(
+            "TButton",
+            background=COLORS["surface_alt"],
+            foreground=COLORS["text"],
+            padding=(9, 4),
+            borderwidth=0,
+            font=bold_font,
+        )
+        style.map(
+            "TButton",
+            background=[("active", COLORS["border"]), ("disabled", COLORS["border"])],
+            foreground=[("disabled", COLORS["muted"])],
+        )
+        style.configure(
+            "Compact.TButton",
+            padding=(7, 2),
+            borderwidth=0,
+            font=("Segoe UI", 8, "bold"),
+        )
+
+        style.configure(
+            "Primary.TButton",
+            background=COLORS["accent"],
+            foreground="#ffffff",
+            padding=(10, 5),
+            borderwidth=0,
+            font=bold_font,
+        )
+        style.map(
+            "Primary.TButton",
+            background=[("active", COLORS["accent_hover"]), ("disabled", "#D8CDE9")],
+            foreground=[("disabled", COLORS["muted"])],
+        )
+
+        style.configure(
+            "Danger.TButton",
+            background=COLORS["danger"],
+            foreground="#ffffff",
+            padding=(12, 7),
+            borderwidth=0,
+            font=bold_font,
+        )
+        style.map(
+            "Danger.TButton",
+            background=[("active", COLORS["danger_hover"]), ("disabled", "#EAD1D9")],
+            foreground=[("disabled", "#94a3b8")],
+        )
+
+        style.configure(
+            "TCheckbutton",
+            background=COLORS["surface"],
+            foreground=COLORS["text"],
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", COLORS["surface"])],
+            foreground=[("disabled", COLORS["muted"])],
+        )
+
+        style.configure(
+            "TEntry",
+            fieldbackground=COLORS["input_bg"],
+            foreground=COLORS["text"],
+            insertcolor=COLORS["text"],
+            bordercolor=COLORS["border"],
+            padding=5,
+        )
+        style.configure(
+            "TCombobox",
+            fieldbackground=COLORS["input_bg"],
+            background=COLORS["surface_alt"],
+            foreground=COLORS["text"],
+            arrowcolor=COLORS["text"],
+            bordercolor=COLORS["border"],
+            padding=4,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", COLORS["input_bg"])],
+            foreground=[("readonly", COLORS["text"])],
+        )
+        style.configure(
+            "TSpinbox",
+            fieldbackground=COLORS["input_bg"],
+            foreground=COLORS["text"],
+            arrowcolor=COLORS["text"],
+            bordercolor=COLORS["border"],
+            padding=4,
+        )
+
+        style.configure(
+            "Treeview",
+            background=COLORS["input_bg"],
+            foreground=COLORS["text"],
+            fieldbackground=COLORS["input_bg"],
+            bordercolor=COLORS["border"],
+            rowheight=26,
+        )
+        style.configure(
+            "Treeview.Heading",
+            background=COLORS["surface_alt"],
+            foreground=COLORS["text"],
+            font=bold_font,
+            relief="flat",
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", COLORS["accent"])],
+            foreground=[("selected", "#ffffff")],
+        )
+
+        style.configure(
+            "Horizontal.TProgressbar",
+            troughcolor=COLORS["input_bg"],
+            background=COLORS["accent"],
+            bordercolor=COLORS["border"],
+            thickness=12,
+        )
+
+    # ------------------------------------------------------------------
+    # Top-level Layout
+    # ------------------------------------------------------------------

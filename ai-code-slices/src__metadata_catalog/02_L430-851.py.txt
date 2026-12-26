@@ -1,0 +1,422 @@
+def validate_metadata_connection(
+    connection: sqlite3.Connection,
+    *,
+    include_optional: bool = False,
+) -> tuple[bool, str]:
+    """
+    Validate the metadata tables that make this a useful deobfuscated master DB.
+
+    This deliberately checks the user's documented metadata families rather than
+    trusting a table-count threshold alone. Optional release-specific tables are
+    reported by the browser but do not prevent a valid core database from opening.
+    """
+    table_names = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    missing: list[str] = []
+    invalid: list[str] = []
+
+    for group in METADATA_GROUPS:
+        if not group.required and not include_optional:
+            continue
+        actual = next((name for name in group.tables if name in table_names), None)
+        if actual is None:
+            if group.required or include_optional:
+                expected_names = " or ".join(group.tables)
+                missing.append(f"{group.label} ({expected_names})")
+            continue
+        columns = {
+            str(row[1])
+            for row in connection.execute(
+                f"PRAGMA table_info({_quote_identifier(actual)})"
+            )
+        }
+        absent = [name for name in group.required_columns if name not in columns]
+        if group.required_any_columns and not _present_any(columns, group.required_any_columns):
+            absent.append("one of: " + ", ".join(group.required_any_columns))
+        if absent:
+            invalid.append(f"{actual} missing {', '.join(absent)}")
+
+    if missing or invalid:
+        details: list[str] = []
+        if missing:
+            details.append("missing tables: " + "; ".join(missing))
+        if invalid:
+            details.append("invalid schema: " + "; ".join(invalid))
+        return False, "Metadata coverage incomplete (" + " | ".join(details) + ")."
+
+    return True, "Core metadata tables and required lookup columns are present."
+
+
+class MetadataCatalog:
+    """Read-only, schema-aware search and audit API for Priconne master.db."""
+
+    _japanese_fields_cache_by_database: ClassVar[
+        dict[MDB, dict[str, list[dict[str, Any]]]]
+    ] = {}
+    _alias_catalog_cache_by_database: ClassVar[dict[MDB, AliasCatalog]] = {}
+
+    @classmethod
+    def clear_japanese_text_cache(cls) -> None:
+        """Forget DB-specific Japanese field and alias indexes when the active DB is replaced."""
+        cls._japanese_fields_cache_by_database.clear()
+        cls._alias_catalog_cache_by_database.clear()
+
+    def __init__(
+        self,
+        database: MDB,
+        *,
+        max_results: int = 250,
+        alias_catalog: AliasCatalog | None = None,
+    ) -> None:
+        self.database = database
+        self.max_results = max(1, min(int(max_results), 1000))
+        self._japanese_text_fields_cache: dict[str, list[dict[str, Any]]] | None = None
+        self._alias_catalog: AliasCatalog | None = alias_catalog
+        self.last_alias_resolution: AliasResolution | None = None
+
+    def get_alias_catalog(self) -> AliasCatalog:
+        """Return the cached, read-only AliasCatalog bound to this database."""
+        if self._alias_catalog is not None:
+            return self._alias_catalog
+        cached = self._alias_catalog_cache_by_database.get(self.database)
+        if cached is None:
+            cached = AliasCatalog.from_mdb(self.database)
+            self._alias_catalog_cache_by_database[self.database] = cached
+        self._alias_catalog = cached
+        return cached
+
+    def _table_names(self) -> set[str]:
+        rows = self.database.fetchall(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+        return {str(row[0]) for row in rows}
+
+    def _comment_field_candidates(self) -> list[tuple[str, list[dict[str, Any]]]]:
+        """Find likely comment/text columns by schema name, including uncurated tables."""
+        tables = self._table_names()
+        candidates: list[tuple[str, list[dict[str, Any]]]] = []
+        for table_name in sorted(tables):
+            fields: list[dict[str, Any]] = []
+            for item in self._columns(table_name, tables):
+                declared_type = item["type"].upper()
+                if not any(
+                    affinity in declared_type
+                    for affinity in (
+                        "CHAR",
+                        "CLOB",
+                        "TEXT",
+                        "VARCHAR",
+                        "NCHAR",
+                        "NVARCHAR",
+                    )
+                ):
+                    continue
+                name_parts = set(
+                    part
+                    for part in item["name"].casefold().replace("-", "_").split("_")
+                    if part
+                )
+                if name_parts & _COMMENT_FIELD_TOKENS:
+                    fields.append(item)
+            if fields:
+                candidates.append((table_name, fields))
+        return candidates
+
+    def _japanese_text_fields_by_table(
+        self, table_names: Iterable[str] | None = None
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Discover Japanese-bearing columns globally or within selected tables.
+
+        Global discovery is cached per open MDB connection. Scoped discovery is
+        deliberately independent: category exports need not scan hundreds of
+        unrelated tables just to find the text columns in one selected category.
+        """
+        requested = (
+            None
+            if table_names is None
+            else {str(name) for name in table_names if str(name)}
+        )
+        if requested is None:
+            if self._japanese_text_fields_cache is not None:
+                return self._japanese_text_fields_cache
+            shared = self._japanese_fields_cache_by_database.get(self.database)
+            if shared is not None:
+                self._japanese_text_fields_cache = shared
+                return shared
+
+        tables = self._table_names()
+        selected_tables = (
+            sorted(tables)
+            if requested is None
+            else sorted(tables.intersection(requested))
+        )
+        discovered: dict[str, list[dict[str, Any]]] = {}
+        text_affinities = ("CHAR", "CLOB", "TEXT", "VARCHAR", "NCHAR", "NVARCHAR", "STRING")
+
+        for table_name in selected_tables:
+            fields: list[dict[str, Any]] = []
+            for item in self._columns(table_name, tables):
+                declared_type = item["type"].upper()
+                if "BLOB" in declared_type or not any(
+                    affinity in declared_type for affinity in text_affinities
+                ):
+                    continue
+
+                column = _quote_identifier(item["name"])
+                count_rows = self.database.fetchall(
+                    f"SELECT COUNT(*) FROM {_quote_identifier(table_name)} "
+                    f"WHERE CAST({column} AS TEXT) GLOB ?",
+                    (JAPANESE_TEXT_GLOB,),
+                )
+                japanese_rows = int(count_rows[0][0] or 0) if count_rows else 0
+                if japanese_rows:
+                    fields.append(
+                        {
+                            **item,
+                            "declared_type": item["type"],
+                            "japanese_rows": japanese_rows,
+                        }
+                    )
+            if fields:
+                discovered[table_name] = fields
+
+        if requested is None:
+            self._japanese_text_fields_cache = discovered
+            self._japanese_fields_cache_by_database[self.database] = discovered
+        return discovered
+
+    def japanese_text_field_inventory(
+        self, *, limit: int = 10000
+    ) -> list[dict[str, Any]]:
+        """Return every discovered Japanese-bearing text column and its row count."""
+        active_limit = max(1, min(int(limit), 50000))
+        inventory: list[dict[str, Any]] = []
+        for table_name, fields in sorted(self._japanese_text_fields_by_table().items()):
+            for item in fields:
+                inventory.append(
+                    {
+                        "table_name": table_name,
+                        "column_name": item["name"],
+                        "declared_type": item["declared_type"],
+                        "japanese_rows": item["japanese_rows"],
+                    }
+                )
+                if len(inventory) >= active_limit:
+                    return inventory
+        return inventory
+
+    def iter_japanese_text_entries(
+        self,
+        *,
+        limit: int | None = None,
+        batch_size: int = 500,
+        table_names: Iterable[str] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield Japanese text cells with provenance, optionally scoped to tables.
+
+        Table-scoped iteration discovers text columns only in the requested tables,
+        while the default global iterator retains its existing per-database cache.
+        Rows are streamed in bounded batches rather than materialized all at once.
+
+        Each entry represents one Japanese-bearing table cell. The iterator never
+        fetches every matching row from a large table into memory at once.
+        """
+        active_limit = None if limit is None else max(1, int(limit))
+        active_batch_size = max(1, int(batch_size))
+        emitted = 0
+
+        for table_name, fields in sorted(
+            self._japanese_text_fields_by_table(table_names).items()
+        ):
+            schema = self._columns(table_name)
+            # Translation provenance/context never uses binary payload columns.
+            # Excluding declared BLOBs avoids reading large opaque values for every row.
+            selected_columns = [
+                item["name"] for item in schema
+                if "BLOB" not in item["type"].upper()
+            ]
+            column_names = selected_columns
+            japanese_columns = {item["name"] for item in fields}
+            where = " OR ".join(
+                f"CAST({_quote_identifier(item['name'])} AS TEXT) GLOB ?"
+                for item in fields
+            )
+            parameters = tuple(JAPANESE_TEXT_GLOB for _item in fields)
+            selected_sql = ", ".join(
+                _quote_identifier(name) for name in selected_columns
+            )
+            batches = self.database.iter_batches(
+                f"SELECT {selected_sql} FROM {_quote_identifier(table_name)} WHERE ({where})",
+                parameters,
+                batch_size=active_batch_size,
+            )
+            try:
+                for batch in batches:
+                    for row in batch:
+                        values = {
+                            column_names[index]: row[index]
+                            for index in range(min(len(column_names), len(row)))
+                        }
+                        record_key = self._record_key(values, schema)
+                        if not record_key:
+                            digest = hashlib.sha256(
+                                repr(tuple(row)).encode("utf-8")
+                            ).hexdigest()[:16]
+                            record_key = f"row_sha256={digest}"
+                        title = self._record_title(values)
+                        context = build_translation_context(
+                            values,
+                            excluded_fields=japanese_columns,
+                        )
+
+                        for item in fields:
+                            field_name = item["name"]
+                            source_text = _as_text(values.get(field_name))
+                            if not contains_japanese_text(source_text):
+                                continue
+                            yield build_translation_entry(
+                                source_table=table_name,
+                                record_key=record_key,
+                                field_path=field_name,
+                                source_text=source_text,
+                                title=title,
+                                context=context,
+                            )
+                            emitted += 1
+                            if active_limit is not None and emitted >= active_limit:
+                                return
+            finally:
+                batches.close()
+
+    def _columns(self, table_name: str, known_tables: set[str] | None = None) -> list[dict[str, Any]]:
+        tables = known_tables if known_tables is not None else self._table_names()
+        if table_name not in tables:
+            raise ValueError(f"Unknown database table: {table_name}")
+        rows = self.database.fetchall(
+            f"PRAGMA table_info({_quote_identifier(table_name)})"
+        )
+        return [
+            {
+                "cid": int(row[0]),
+                "name": str(row[1]),
+                "type": str(row[2] or ""),
+                "not_null": bool(row[3]),
+                "default": row[4],
+                "primary_key_order": int(row[5]),
+            }
+            for row in rows
+        ]
+
+    def audit(self) -> MetadataAudit:
+        """Return a verified presence/column/row-count report for every documented table."""
+        tables = self._table_names()
+        entries: list[MetadataAuditEntry] = []
+
+        for group in METADATA_GROUPS:
+            actual = next((name for name in group.tables if name in tables), None)
+            if actual is None:
+                entries.append(
+                    MetadataAuditEntry(
+                        group=group.key,
+                        label=group.label,
+                        table_name=None,
+                        required=group.required,
+                        row_count=None,
+                        columns=(),
+                        missing_columns=(),
+                        status="MISSING",
+                    )
+                )
+                continue
+
+            columns = self._columns(actual, tables)
+            column_names = {item["name"] for item in columns}
+            missing = [name for name in group.required_columns if name not in column_names]
+            if (
+                group.required_any_columns
+                and not _present_any(column_names, group.required_any_columns)
+            ):
+                missing.append(
+                    "one of: " + ", ".join(group.required_any_columns)
+                )
+            count_row = self.database.fetchall(
+                f"SELECT COUNT(*) FROM {_quote_identifier(actual)}"
+            )
+            count = int(count_row[0][0]) if count_row else 0
+            status = "INCOMPLETE" if missing else "OK"
+            entries.append(
+                MetadataAuditEntry(
+                    group=group.key,
+                    label=group.label,
+                    table_name=actual,
+                    required=group.required,
+                    row_count=count,
+                    columns=tuple(item["name"] for item in columns),
+                    missing_columns=tuple(missing),
+                    status=status,
+                )
+            )
+
+        return MetadataAudit(total_tables=len(tables), entries=tuple(entries))
+
+    def table_inventory(self, query: str = "", *, limit: int = 1000) -> list[dict[str, Any]]:
+        """List actual tables without assuming that the curated list is exhaustive."""
+        needle = query.casefold().strip()
+        tables = sorted(self._table_names())
+        output: list[dict[str, Any]] = []
+        for table_name in tables:
+            if needle and needle not in table_name.casefold():
+                continue
+            columns = self._columns(table_name, set(tables))
+            output.append(
+                {
+                    "table_name": table_name,
+                    "column_count": len(columns),
+                    "columns": tuple(item["name"] for item in columns),
+                }
+            )
+            if len(output) >= max(1, limit):
+                break
+        return output
+
+    def comment_field_inventory(self, *, limit: int = 5000) -> list[dict[str, Any]]:
+        """List comment/text-like schema fields and count their non-empty records."""
+        active_limit = max(1, min(int(limit), 10000))
+        inventory: list[dict[str, Any]] = []
+
+        for table_name, fields in self._comment_field_candidates():
+            count_expressions = []
+            for item in fields:
+                column = _quote_identifier(item["name"])
+                count_expressions.append(
+                    "COALESCE(SUM(CASE WHEN "
+                    f"{column} IS NOT NULL AND TRIM(CAST({column} AS TEXT)) <> '' "
+                    "THEN 1 ELSE 0 END), 0)"
+                )
+            rows = self.database.fetchall(
+                f"SELECT {', '.join(count_expressions)} "
+                f"FROM {_quote_identifier(table_name)}"
+            )
+            counts = rows[0] if rows else ()
+
+            for index, item in enumerate(fields):
+                inventory.append(
+                    {
+                        "table_name": table_name,
+                        "column_name": item["name"],
+                        "declared_type": item["type"],
+                        "non_empty_rows": int(counts[index] or 0)
+                        if index < len(counts)
+                        else 0,
+                    }
+                )
+                if len(inventory) >= active_limit:
+                    return inventory
+
+        return inventory
+

@@ -1,0 +1,551 @@
+def _build_uiatlas_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    sf_name: str,
+    bundle_name: str,
+    path_id: int,
+    raw_objects: dict[tuple[str, int], Any],
+    textures_by_key: dict[tuple[str, int], _TextureInfo],
+    textures_list: list[_TextureInfo],
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None],
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any], str, str | None] | None:
+    """Validate and convert one UIAtlas TypeTree into Schema v1 JSON payload.
+
+    Returns ``(atlas_name, payload, canonical_digest, preferred_container)`` or
+    ``None`` when the object is invalid or exceeds bounds.
+    """
+    raw_sprites = tree.get("mSprites")
+    if not isinstance(raw_sprites, Sequence) or isinstance(
+        raw_sprites, (str, bytes, bytearray, memoryview)
+    ):
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): UIAtlas missing valid mSprites list; skipping.",
+        )
+        return None
+    if len(raw_sprites) > MAX_ATLAS_SPRITES:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): UIAtlas mSprites count ({len(raw_sprites)}) "
+            f"exceeds MAX_ATLAS_SPRITES ({MAX_ATLAS_SPRITES}); skipping.",
+        )
+        return None
+
+    mat_key = _pptr_key(tree.get("material"), sf_name)
+    go_key = _pptr_key(tree.get("m_GameObject"), sf_name)
+    mat_meta = _read_linked_material_meta(raw_objects, mat_key, material_cache)
+    go_meta = _read_linked_gameobject_meta(raw_objects, go_key, gameobject_cache)
+
+    # Resolve Texture2D via material._MainTex first, before naming fallback.
+    resolved_tex: _TextureInfo | None = None
+    if mat_meta is not None and mat_meta.main_tex_key is not None:
+        resolved_tex = textures_by_key.get(mat_meta.main_tex_key)
+
+    explicit_name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+
+    atlas_name = explicit_name
+    if not atlas_name and resolved_tex is not None and resolved_tex.name:
+        atlas_name = resolved_tex.name
+    if not atlas_name and go_meta is not None and go_meta.name:
+        atlas_name = go_meta.name
+    if not atlas_name and mat_meta is not None and mat_meta.name:
+        atlas_name = mat_meta.name
+    if not atlas_name and len(textures_list) == 1 and textures_list[0].name:
+        atlas_name = textures_list[0].name
+    if not atlas_name:
+        atlas_name = sanitize_bundle_stem(bundle_name)
+
+    # If material._MainTex did not resolve, match Texture2D by name or sole Texture2D.
+    if resolved_tex is None:
+        exact_ci = [
+            tex for tex in textures_list if tex.name and tex.name.casefold() == atlas_name.casefold()
+        ]
+        if exact_ci:
+            resolved_tex = exact_ci[0]
+        elif len(textures_list) == 1:
+            resolved_tex = textures_list[0]
+
+    if resolved_tex is None:
+        texture_name: str | None = None
+        texture_width: int | None = None
+        texture_height: int | None = None
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name}::{atlas_name}: Could not resolve bundle Texture2D for UIAtlas; "
+            "emitting null texture dimensions and derived_uv.",
+        )
+    else:
+        texture_name = resolved_tex.name or None
+        texture_width = resolved_tex.width
+        texture_height = resolved_tex.height
+        if texture_width is None or texture_height is None:
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name}::{atlas_name}: Resolved Texture2D has missing/non-positive dimensions; "
+                "emitting null derived_uv.",
+            )
+            texture_width = None
+            texture_height = None
+
+    sprites = _collect_sorted_uiatlas_sprites(
+        raw_sprites,
+        texture_width=texture_width,
+        texture_height=texture_height,
+    )
+    pixel_size = _safe_float(tree.get("mPixelSize", 1.0), 1.0)
+
+    payload: dict[str, Any] = {
+        "schema_version": UIATLAS_SCHEMA_VERSION,
+        "source_type": "NGUI.UIAtlas",
+        "atlas": atlas_name,
+        "source_bundle": bundle_name,
+        "texture_name": texture_name,
+        "texture_width": texture_width,
+        "texture_height": texture_height,
+        "pixel_size": pixel_size,
+        "sprite_count": len(sprites),
+        "coordinate_origin": "top_left_pixels",
+        "derived_uv_origin": "unity_bottom_left",
+        "sprites": sprites,
+    }
+    digest_source = {
+        "texture_name": texture_name,
+        "texture_width": texture_width,
+        "texture_height": texture_height,
+        "pixel_size": pixel_size,
+        "sprites": sprites,
+    }
+    canonical_digest = hashlib.sha256(
+        json.dumps(digest_source, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    preferred_container = (
+        (resolved_tex.container if resolved_tex is not None else None)
+        or (mat_meta.container if mat_meta is not None else None)
+        or (go_meta.container if go_meta is not None else None)
+    )
+    return atlas_name, payload, canonical_digest, preferred_container
+
+
+def _build_consttext_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    bundle_name: str,
+    path_id: int,
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    result = extract_consttext_records(tree)
+    if not result.valid_shape:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject missing valid dataArray; skipping.",
+        )
+        return None
+    if result.truncated:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject extraction truncated "
+            f"({','.join(result.truncation_reasons)}).",
+        )
+    elif result.invalid_row_count > 0:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): ConstTextScriptableObject had "
+            f"{result.invalid_row_count} malformed/missing row(s).",
+        )
+
+    name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+    if not name:
+        name = sanitize_bundle_stem(bundle_name)
+
+    payload: dict[str, Any] = {
+        "schema_version": CONSTTEXT_SCHEMA_VERSION,
+        "source_type": "Elements.ConstTextScriptableObject",
+        "name": name,
+        "source_bundle": bundle_name,
+        "record_count": result.record_count,
+        "japanese_record_count": result.japanese_record_count,
+        "invalid_row_count": result.invalid_row_count,
+        "missing_field_row_count": result.missing_field_row_count,
+        "duplicate_text_id_count": result.duplicate_text_id_count,
+        "oversized_text_count": result.oversized_text_count,
+        "truncated": result.truncated,
+        "truncation_reasons": list(result.truncation_reasons),
+        "records": list(result.records),
+    }
+    return name, payload
+
+
+def _build_lipsyncothers_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    bundle_name: str,
+    sf_name: str,
+    path_id: int,
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    result = extract_lipsyncothers_records(tree)
+    if not result.valid_shape:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): LipSyncOthersData missing valid recordList; skipping.",
+        )
+        return None
+    if result.truncated:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): LipSyncOthersData extraction truncated "
+            f"({','.join(result.truncation_reasons)}).",
+        )
+    elif result.invalid_row_count > 0:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): LipSyncOthersData had "
+            f"{result.invalid_row_count} malformed/missing row(s).",
+        )
+
+    name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+    if not name:
+        name = sanitize_bundle_stem(bundle_name)
+
+    payload: dict[str, Any] = {
+        "schema_version": LIPSYNCOTHERS_SCHEMA_VERSION,
+        "source_type": "Elements.LipSyncOthersData",
+        "name": name,
+        "source_bundle": bundle_name,
+        "serialized_file": sf_name,
+        "path_id": str(path_id),
+        "record_count": result.record_count,
+        "japanese_record_count": result.japanese_record_count,
+        "disabled_record_count": result.disabled_record_count,
+        "empty_lines_count": result.empty_lines_count,
+        "invalid_row_count": result.invalid_row_count,
+        "oversized_text_count": result.oversized_text_count,
+        "truncated": result.truncated,
+        "truncation_reasons": list(result.truncation_reasons),
+        "records": list(result.records),
+    }
+    return name, payload
+
+
+def _build_subtitle_payload(
+    *,
+    tree: Mapping[str, Any],
+    data: Any,
+    bundle_name: str,
+    path_id: int,
+    on_log: Callable[[str, str], None] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    record_list = tree.get("recordList")
+    if not isinstance(record_list, Sequence) or isinstance(
+        record_list, (str, bytes, bytearray, memoryview)
+    ):
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData missing valid recordList; skipping.",
+        )
+        return None
+    result = extract_subtitle_records(tree)
+    if result.skipped_bounds:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData recordList count ({len(record_list)}) "
+            f"exceeds MAX_SUBTITLE_RECORDS ({MAX_SUBTITLE_RECORDS}); skipping (skipped_bounds).",
+        )
+        return None
+
+    if result.truncated or result.invalid_row_count > 0:
+        veto_cleanup()
+        _emit_log(
+            on_log,
+            "warn",
+            f"{bundle_name} (Path ID {path_id}): SubtitleData partial extraction "
+            f"(clipped_text_count={result.clipped_text_count}, invalid_row_count={result.invalid_row_count}).",
+        )
+
+    name = _bounded_str(
+        tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
+        MAX_ATLAS_STRING_LENGTH,
+    ).strip()
+    if not name:
+        name = sanitize_bundle_stem(bundle_name)
+
+    payload: dict[str, Any] = {
+        "schema_version": SUBTITLE_SCHEMA_VERSION,
+        "source_type": "Elements.SubtitleData",
+        "name": name,
+        "source_bundle": bundle_name,
+        "status": result.status,
+        "record_count": result.record_count,
+        "invalid_row_count": result.invalid_row_count,
+        "clipped_text_count": result.clipped_text_count,
+        "truncated": result.truncated,
+        "records": list(result.records),
+    }
+    return name, payload
+
+
+def extract_monobehaviour_structures(
+    *,
+    env: Any,
+    bundle_name: str,
+    bundle_path: Path,
+    bundle_raw_path: str,
+    base_dir: Path,
+    regex: Pattern[str] | None = None,
+    settings: RuntimeSettings | None = None,
+    content_profile: str = BundleContentProfile.ALL.value,
+    layout_session: DerivativeLayoutSession | None = None,
+    on_log: Callable[[str, str], None] | None = None,
+    max_objects: int = 100_000,
+    cancel_event: Any | None = None,
+) -> tuple[int, int, list[str]]:
+    """Extract supported structured MonoBehaviours (UIAtlas, SubtitleData).
+
+    Fail-safe: missing, stripped, or unreadable TypeTrees log a bounded warning
+    and return cleanly without aborting raw downloads or Texture2D/TextAsset extraction.
+    """
+    extracted = 0
+    skipped = 0
+    errors: list[str] = []
+
+    if cancel_event is not None and cancel_event.is_set():
+        return 0, 0, []
+
+    objects = getattr(env, "objects", None)
+    if not objects:
+        return 0, 0, []
+
+    monobehaviours: list[tuple[int, Any]] = []
+    raw_objects: dict[tuple[str, int], Any] = {}
+    texture_objects: dict[str, list[Any]] = {}
+    hierarchy_resolver = UnityHierarchyResolver()
+
+    inspected = 0
+    for obj in objects:
+        if cancel_event is not None and cancel_event.is_set():
+            return 0, 0, []
+        inspected += 1
+        if inspected > max_objects:
+            veto_cleanup()
+            trunc_msg = (
+                f"{bundle_name}: MonoBehaviour object scan truncated at max_objects={max_objects}."
+            )
+            _emit_log(on_log, "warn", trunc_msg)
+            errors.append(trunc_msg)
+            break
+        obj_type = str(getattr(getattr(obj, "type", None), "name", "") or "")
+        sf_name = _object_sf_name(obj)
+        path_id = _object_path_id(obj)
+        if path_id:
+            raw_objects[(sf_name, path_id)] = obj
+        if obj_type == "MonoBehaviour":
+            monobehaviours.append((inspected, obj))
+        elif obj_type == "Texture2D":
+            texture_objects.setdefault(sf_name, []).append(obj)
+        elif obj_type in {"GameObject", "Transform", "RectTransform"}:
+            hierarchy_resolver.register_object(obj)
+
+    if not monobehaviours:
+        return 0, 0, errors
+
+    textures_loaded: set[str] = set()
+    textures_by_key: dict[tuple[str, int], _TextureInfo] = {}
+    textures_list: dict[str, list[_TextureInfo]] = {}
+
+    def _ensure_textures_loaded(sf: str) -> None:
+        if sf in textures_loaded:
+            return
+        textures_loaded.add(sf)
+        for tex_obj in texture_objects.get(sf, []):
+            tex_info = _read_texture_info(tex_obj)
+            if tex_info is not None:
+                textures_list.setdefault(sf, []).append(tex_info)
+                if tex_info.path_id:
+                    textures_by_key[(tex_info.sf_name, tex_info.path_id)] = tex_info
+
+    should_overwrite = settings.overwrite if settings is not None else False
+    material_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
+    gameobject_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
+    seen_atlases: set[tuple[str, str]] = set()
+    seen_skipped_atlases: set[tuple[str, str]] = set()
+    emitted_paths_in_bundle: set[str] = set()
+    pending_outputs: list[_PendingMonoBehaviourOutput] = []
+    uitext_groups: dict[tuple[str, int, str, int, int], dict[str, Any]] = {}
+    bundle_uitext_record_cap = max(1, int(MAX_UITEXT_BUNDLE_RECORDS))
+    bundle_uitext_byte_cap = max(1, int(MAX_UITEXT_BUNDLE_TEXT_BYTES))
+    total_uitext_records = 0
+    total_uitext_text_bytes = 0
+    uitext_budget_exhausted = False
+
+    for obj_index, obj in monobehaviours:
+        if cancel_event is not None and cancel_event.is_set():
+            return extracted, skipped, errors
+        path_id = _object_path_id(obj)
+        sf_name = _object_sf_name(obj)
+        sf_or_idx = f"{sf_name}:{obj_index}" if sf_name else str(obj_index)
+
+        try:
+            data = read_monobehaviour_header_safe(obj)
+        except Exception as exc:
+            veto_cleanup()
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}): Unable to read MonoBehaviour header: "
+                f"{type(exc).__name__}: {exc}",
+            )
+            continue
+
+        script_name, script_namespace, script_assembly = read_monoscript_metadata(data)
+        is_uiatlas = script_name == "UIAtlas"
+        is_subtitle = script_name == "SubtitleData"
+        is_consttext = (
+            script_namespace == "Elements"
+            and script_name == "ConstTextScriptableObject"
+        )
+        is_lipsyncothers = (
+            script_namespace == "Elements"
+            and script_name == "LipSyncOthersData"
+        )
+        uitext_component_type = classify_ui_text_component(script_name, script_namespace)
+        if (
+            not is_uiatlas
+            and not is_subtitle
+            and not is_consttext
+            and not is_lipsyncothers
+            and uitext_component_type is None
+        ):
+            continue
+
+        if uitext_component_type is not None:
+            has_ui_tree = has_game_specific_typetree(
+                obj,
+                env,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
+            )
+            if not has_ui_tree:
+                if getattr(env, "typetree_generator", None) is None:
+                    # Default mode (typetree_path=""): preserve v1.0.120 parity by
+                    # skipping stripped UI text components silently.
+                    continue
+                if not _is_uitext_enabled(settings, content_profile):
+                    skipped += 1
+                    continue
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                    "skipping structured export cleanly.",
+                )
+                continue
+            if not _is_uitext_enabled(settings, content_profile):
+                skipped += 1
+                continue
+        else:
+            if is_uiatlas and not _is_uiatlas_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_subtitle and not _is_subtitle_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_consttext and not _is_consttext_enabled(settings, content_profile):
+                skipped += 1
+                continue
+            if is_lipsyncothers and not _is_lipsyncothers_enabled(settings, content_profile):
+                skipped += 1
+                continue
+
+            if not has_game_specific_typetree(
+                obj,
+                env,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
+            ):
+                veto_cleanup()
+                _emit_log(
+                    on_log,
+                    "warn",
+                    f"{bundle_name} (Path ID {path_id}, {script_name}): Missing or stripped TypeTree; "
+                    "skipping structured export cleanly.",
+                )
+                continue
+
+        try:
+            tree = read_monobehaviour_typetree_checked(
+                obj,
+                env,
+                base_data=data,
+                script_name=script_name,
+                script_namespace=script_namespace,
+                script_assembly=script_assembly,
+            )
+        except Exception as exc:
+            veto_cleanup()
+            _emit_log(
+                on_log,
+                "warn",
+                f"{bundle_name} (Path ID {path_id}, {script_name}): Failed to read TypeTree: "
+                f"{type(exc).__name__}: {exc}",
+            )
+            continue
+
+        mb_container = _object_container(obj)
+
+        if is_uiatlas:
+            source_identity = f"monobehaviour|{bundle_raw_path}|{sf_or_idx}|{path_id}|UIAtlas"
+            if not should_overwrite:
+                prospective = _derive_prospective_uiatlas_meta(
+                    tree=tree,
+                    data=data,
+                    sf_name=sf_name,
+                    mb_container=mb_container,
+                    raw_objects=raw_objects,
+                    texture_objects=texture_objects.get(sf_name, []),
+                    material_cache=material_cache,
+                    gameobject_cache=gameobject_cache,
+                )
+                if prospective is not None:
+                    prospective_name, prospective_container, pre_tex_dedup_key = prospective
+                    if pre_tex_dedup_key in seen_skipped_atlases:
+                        continue

@@ -1,0 +1,421 @@
+"""Headless UI controller & gui.py wiring tests for Wave 4C Explorer tab (#146 Stage 3)."""
+from __future__ import annotations
+
+import ast
+import random
+import re
+import threading
+import time
+import tkinter as tk
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import src.cdn_explorer_tree as cet
+import src.gui as gui_module
+import src.ui.explorer_icons as explorer_icons_module
+import src.ui.explorer_tab as explorer_tab_module
+from src.alias_catalog import AliasCatalog, UnitAliasRecord
+from src.config import RuntimeSettings
+from src.downloader import DownloadCancelledError
+from src.gui import EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD, KyoukaAssetExplorerApp
+from src.preset_capabilities import PresetCapabilityKind, capability_profile_for_kind
+
+
+class _FakeVar:
+    def __init__(self, value=None) -> None:
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value) -> None:
+        self._value = value
+
+
+class _FakeWidget:
+    def __init__(self, *, mapped: bool = True) -> None:
+        self.mapped = mapped
+        self.state: str = "normal"
+        self.configured: list[dict] = []
+        self.after_callbacks: list[tuple[int, object]] = []
+        self.cancelled_after_ids: list[int] = []
+        self._next_after_id = 1
+
+    def grid(self, **_kwargs) -> None:
+        self.mapped = True
+
+    def grid_remove(self) -> None:
+        self.mapped = False
+
+    def configure(self, **kwargs) -> None:
+        if "state" in kwargs:
+            self.state = str(kwargs["state"])
+        self.configured.append(dict(kwargs))
+
+    def after(self, delay_ms: int, callback) -> int:
+        aid = self._next_after_id
+        self._next_after_id += 1
+        self.after_callbacks.append((aid, callback))
+        return aid
+
+    def after_cancel(self, aid: int) -> None:
+        self.cancelled_after_ids.append(aid)
+
+
+class _FakeTree:
+    """Headless ttk.Treeview test double supporting 2-pane APIs, images, and call counting."""
+
+    def __init__(self) -> None:
+        self._children: dict[str, list[str]] = {"": []}
+        self._parent: dict[str, str] = {}
+        self._items: dict[str, dict] = {}
+        self._focus: str = ""
+        self._selection: tuple[str, ...] = ()
+        self._headings: dict[str, dict] = {}
+        self._config: dict[str, object] = {}
+        self.yview_calls: list[float] = []
+        self.focus_set_calls: int = 0
+        self.exists_calls: int = 0
+        self.item_calls: int = 0
+        self.insert_calls: int = 0
+        self.delete_calls: int = 0
+        self.max_top_level_children: int = 0
+
+    def reset_call_counts(self) -> None:
+        self.exists_calls = 0
+        self.item_calls = 0
+        self.insert_calls = 0
+        self.delete_calls = 0
+
+    def exists(self, iid: str) -> bool:
+        self.exists_calls += 1
+        return iid in self._items
+
+    def insert(
+        self,
+        parent: str,
+        _index: str,
+        *,
+        iid: str,
+        text: str = "",
+        image: object = "",
+        values=(),
+        open: bool = False,
+        tags=(),
+    ) -> str:
+        self.insert_calls += 1
+        self._children.setdefault(parent, []).append(iid)
+        self._children.setdefault(iid, [])
+        self._parent[iid] = parent
+        self._items[iid] = {
+            "text": text,
+            "image": image,
+            "values": tuple(values),
+            "open": bool(open),
+            "tags": tuple(tags),
+        }
+        top_count = len(self._children.get("", ()))
+        if top_count > self.max_top_level_children:
+            self.max_top_level_children = top_count
+        return iid
+
+    def delete(self, *iids: str) -> None:
+        for iid in iids:
+            if iid not in self._items:
+                continue
+            self.delete_calls += 1
+            for child in list(self._children.get(iid, ())):
+                self.delete(child)
+            parent = self._parent.pop(iid, "")
+            if parent in self._children and iid in self._children[parent]:
+                self._children[parent].remove(iid)
+            self._children.pop(iid, None)
+            self._items.pop(iid, None)
+
+    def get_children(self, item: str = "") -> tuple[str, ...]:
+        return tuple(self._children.get(item, ()))
+
+    def item(self, iid: str, option: str | None = None, **kwargs):
+        self.item_calls += 1
+        if option is not None:
+            return self._items[iid][option]
+        if kwargs:
+            self._items[iid].update(kwargs)
+        return dict(self._items[iid])
+
+    def focus(self, iid: str | None = None) -> str:
+        if iid is not None:
+            self._focus = iid
+        return self._focus
+
+    def focus_set(self) -> None:
+        self.focus_set_calls += 1
+
+    def selection_set(self, *items: str) -> None:
+        if len(items) == 1 and isinstance(items[0], (tuple, list)):
+            self._selection = tuple(items[0])
+        else:
+            self._selection = tuple(items)
+
+    def selection(self) -> tuple[str, ...]:
+        return self._selection
+
+    def see(self, _iid: str) -> None:
+        return None
+
+    def heading(self, col: str, **kwargs):
+        entry = self._headings.setdefault(col, {})
+        entry.update(kwargs)
+        return dict(entry)
+
+    def column(self, _col: str, **_kwargs):
+        return {}
+
+    def configure(self, **kwargs) -> None:
+        self._config.update(kwargs)
+
+    def cget(self, option: str):
+        return self._config.get(option)
+
+    def yview_moveto(self, fraction: float) -> None:
+        self.yview_calls.append(float(fraction))
+
+
+def _make_headless_explorer_widgets(
+    *,
+    on_load_manifests=None,
+    on_send_selection=None,
+    resolve_alias_catalog=None,
+    page_size: int = 250,
+    is_busy=None,
+) -> explorer_tab_module.ExplorerTabWidgets:
+    return explorer_tab_module.ExplorerTabWidgets(
+        container=_FakeWidget(),
+        btn_load_manifests=_FakeWidget(),
+        btn_refresh_manifests=_FakeWidget(),
+        truth_version_var=_FakeVar("TruthVersion: not loaded"),
+        truth_version_label=_FakeWidget(),
+        search_var=_FakeVar(""),
+        search_entry=_FakeWidget(),
+        btn_clear_search=_FakeWidget(),
+        raw_path_var=_FakeVar(False),
+        raw_path_check=_FakeWidget(),
+        btn_expand_groups=_FakeWidget(),
+        btn_collapse_all=_FakeWidget(),
+        btn_clear_selection=_FakeWidget(),
+        alias_banner_var=_FakeVar(""),
+        alias_banner_label=_FakeWidget(mapped=False),
+        tree=_FakeTree(),
+        selection_summary_var=_FakeVar("Selected: 0 files (0 B)"),
+        selection_summary_label=_FakeWidget(),
+        btn_send_to_download=_FakeWidget(),
+        on_load_manifests=on_load_manifests or Mock(),
+        on_send_selection=on_send_selection or Mock(),
+        resolve_alias_catalog=resolve_alias_catalog,
+        page_size=page_size,
+        is_busy=is_busy,
+        btn_toggle_check=_FakeWidget(),
+        folder_tree=_FakeTree(),
+        btn_back=_FakeWidget(),
+        btn_up=_FakeWidget(),
+        breadcrumb_var=_FakeVar(""),
+        breadcrumb_buttons=tuple(_FakeWidget(mapped=False) for _ in range(4)),
+        breadcrumb_separators=tuple(_FakeWidget(mapped=False) for _ in range(4)),
+        breadcrumb_search_label=_FakeWidget(mapped=False),
+        right_header_var=_FakeVar(""),
+        right_header_label=_FakeWidget(),
+        pager_frame=_FakeWidget(mapped=False),
+        btn_first_page=_FakeWidget(),
+        btn_prev_page=_FakeWidget(),
+        btn_next_page=_FakeWidget(),
+        btn_last_page=_FakeWidget(),
+        page_status_var=_FakeVar("Page 1 / 1 (0 of 0)"),
+        page_status_label=_FakeWidget(),
+    )
+
+
+class ExplorerTabHeadlessTests(unittest.TestCase):
+    def test_explorer_tab_decoupling_and_gui_safety_guards(self) -> None:
+        japanese_re = re.compile(
+            r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]"
+        )
+        repo_root = Path(__file__).resolve().parents[1]
+        explorer_ui_path = Path(explorer_tab_module.__file__)
+        explorer_icons_path = Path(explorer_icons_module.__file__)
+        wave5c_files = (
+            Path(cet.__file__),
+            explorer_icons_path,
+            explorer_ui_path,
+            repo_root / "src" / "ui" / "__init__.py",
+            repo_root / "src" / "gui.py",
+            Path(__file__),
+        )
+        for path in wave5c_files:
+            raw = path.read_bytes()
+            self.assertNotIn(b"\x00", raw)
+            self.assertIsNone(
+                japanese_re.search(raw.decode("utf-8")),
+                msg=f"Unexpected raw JP character in {path.name}",
+            )
+
+        for ui_path in (explorer_ui_path, explorer_icons_path):
+            ui_source = ui_path.read_text(encoding="utf-8")
+            tree = ast.parse(ui_source)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        parts = alias.name.split(".")
+                        self.assertNotIn("gui", parts)
+                        self.assertNotIn("PIL", parts)
+                elif isinstance(node, ast.ImportFrom):
+                    parts = str(node.module or "").split(".")
+                    self.assertNotIn("gui", parts)
+                    self.assertNotIn("PIL", parts)
+                elif isinstance(node, ast.Call):
+                    if isinstance(node.func, ast.Attribute):
+                        self.assertNotIn(node.func.attr, ("pack", "place"))
+                        if (
+                            node.func.attr == "Label"
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == "tk"
+                        ):
+                            for kw in node.keywords:
+                                if kw.arg == "pady":
+                                    self.assertNotIsInstance(kw.value, ast.Tuple)
+
+    def test_left_folders_only_and_right_fixed_window_pagination(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="storydata_assetmanifest",
+                raw_path=f"a/storydata_{idx:05d}.unity3d",
+                size=100,
+                content_md5="a" * 32,
+                pool_token=f"tok_{idx}",
+            )
+            for idx in range(620)
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(page_size=250)
+        widgets.set_tree(model)
+
+        # Zero sentinel iids in either pane.
+        all_iids = widgets._iter_materialized_iids()
+        self.assertFalse(any(explorer_tab_module.is_sentinel_iid(i) for i in all_iids))
+
+        # Left pane contains only folders under root:all.
+        self.assertEqual(widgets.folder_tree.get_children(""), (cet.ROOT_ALL_ID,))
+        for fid in widgets._materialized_folder_iids:
+            self.assertTrue(model.is_folder(fid))
+
+        # Navigate into storydata (620 files) -> bounded 250 / 250 / 120 pages.
+        group_id = "grp:asset_bundles:storydata"
+        self.assertTrue(widgets.navigate_to(group_id))
+        self.assertTrue(widgets.pager_frame.mapped)
+        self.assertEqual(len(widgets.tree.get_children("")), 250)
+        self.assertEqual(widgets.page_status_var.get(), "Page 1 / 3 (1-250 of 620)")
+        self.assertEqual(widgets.btn_prev_page.state, "disabled")
+        self.assertEqual(widgets.btn_next_page.state, "normal")
+
+        self.assertTrue(widgets.go_next_page())
+        self.assertEqual(len(widgets.tree.get_children("")), 250)
+        self.assertEqual(widgets.page_status_var.get(), "Page 2 / 3 (251-500 of 620)")
+
+        self.assertTrue(widgets.go_last_page())
+        self.assertEqual(len(widgets.tree.get_children("")), 120)
+        self.assertEqual(widgets.page_status_var.get(), "Page 3 / 3 (501-620 of 620)")
+        self.assertEqual(widgets.btn_next_page.state, "disabled")
+        self.assertEqual(widgets.btn_last_page.state, "disabled")
+
+        self.assertTrue(widgets.go_prev_page())
+        self.assertEqual(widgets.page_status_var.get(), "Page 2 / 3 (251-500 of 620)")
+        self.assertTrue(widgets.go_first_page())
+        self.assertEqual(widgets.page_status_var.get(), "Page 1 / 3 (1-250 of 620)")
+        self.assertLessEqual(widgets.tree.max_top_level_children, 250)
+
+        # Empty root hides pager strip cleanly.
+        self.assertTrue(widgets.navigate_to("root:movie"))
+        self.assertFalse(widgets.pager_frame.mapped)
+        self.assertEqual(len(widgets.tree.get_children("")), 0)
+
+        # Collapse All keeps root:all open; Expand Groups expands roots.
+        widgets.collapse_all()
+        self.assertTrue(widgets.folder_tree.item(cet.ROOT_ALL_ID)["open"])
+        self.assertFalse(widgets.folder_tree.item("root:asset_bundles")["open"])
+        widgets.expand_groups()
+        self.assertTrue(widgets.folder_tree.item("root:asset_bundles")["open"])
+
+    def test_alias_banner_stays_outside_treeview(self) -> None:
+        units = [
+            UnitAliasRecord(
+                unit_id=103601,
+                unit_name="Kyouka",
+                unit_name_jp="\u30ad\u30e7\u30a6\u30ab",
+                kana="\u304d\u3087\u3046\u304b",
+            )
+        ]
+        catalog = AliasCatalog(units=units)
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="asset_bundles",
+                manifest_name="unit_assetmanifest",
+                raw_path="a/unit_unit_103601.unity3d",
+                size=4096,
+                content_md5="a" * 32,
+                pool_token="p1",
+            ),
+        ]
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(resolve_alias_catalog=lambda: catalog)
+        widgets.set_tree(model)
+
+        widgets.apply_filter("kyouka")
+        self.assertTrue(widgets.alias_banner_label.mapped)
+        self.assertIn("103601", widgets.alias_banner_var.get())
+        all_iids = widgets._iter_materialized_iids()
+        self.assertTrue(all(not iid.startswith("banner") for iid in all_iids))
+
+        widgets.clear_search()
+        self.assertFalse(widgets.alias_banner_label.mapped)
+        self.assertEqual(widgets.alias_banner_var.get(), "")
+
+    def test_checkbox_interaction_updates_tri_state_markers_and_selection_bar(self) -> None:
+        targets = [
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="v/vo_cmn_103601.acb",
+                size=1024,
+                pool_token="sv1",
+            ),
+            cet.ExplorerTarget.create(
+                root_key="sound",
+                manifest_name="soundmanifest",
+                raw_path="b/bgm_M01.awb",
+                size=2048,
+                pool_token="sb1",
+            ),
+        ]
+        sent_plans: list[cet.ExplorerHandoffPlan] = []
+        model = cet.CdnExplorerTree.from_targets(targets, truth_version=10071800)
+        widgets = _make_headless_explorer_widgets(on_send_selection=sent_plans.append)
+        widgets.set_tree(model)
+
+        widgets.handle_item_activate("grp:sound:voice")
+        self.assertEqual(widgets.folder_tree.item("grp:sound:voice")["values"][0], "[x]")
+        self.assertEqual(widgets.folder_tree.item("root:sound")["values"][0], "[-]")
+        self.assertEqual(widgets.folder_tree.item(cet.ROOT_ALL_ID)["values"][0], "[-]")
+        self.assertIn("1 file(s)", widgets.selection_summary_var.get())
+        self.assertEqual(widgets.btn_send_to_download.state, "normal")
+
+        plan = widgets.send_selection()
+        self.assertEqual(plan.action, "single_standard")
+        self.assertEqual(len(sent_plans), 1)
+
+        widgets.clear_selection()
+        self.assertEqual(widgets.folder_tree.item("root:sound")["values"][0], "[ ]")
+        self.assertEqual(widgets.folder_tree.item(cet.ROOT_ALL_ID)["values"][0], "[ ]")
+        self.assertEqual(widgets.btn_send_to_download.state, "disabled")
+

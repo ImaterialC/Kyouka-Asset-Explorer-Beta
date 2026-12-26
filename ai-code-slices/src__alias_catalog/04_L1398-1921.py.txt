@@ -1,0 +1,524 @@
+    def _build_layer2_and_layer3(
+        self,
+        packaged: Mapping[str, Any],
+        user_payload: Mapping[str, Any],
+    ) -> None:
+        self._char_exact_map.clear()
+        self._char_romaji_map.clear()
+        self._variant_phrase_map.clear()
+        self._variant_canonical_aliases.clear()
+        self._feature_phrase_map.clear()
+
+        # Track alias keys claimed by user overrides so user entries take precedence.
+        user_claimed_char_keys: set[str] = set()
+        for target, aliases in user_payload.get("characters", {}).items():
+            for alias in aliases:
+                key = _compact_ascii_key(alias)
+                if len(key) >= 2:
+                    user_claimed_char_keys.add(key)
+                    self._add_char_mapping(key, target, user_priority=True)
+
+        for target, aliases in packaged.get("characters", {}).items():
+            for alias in aliases:
+                key = _compact_ascii_key(alias)
+                if len(key) < 2 or key in user_claimed_char_keys:
+                    continue
+                self._add_char_mapping(key, target, user_priority=False)
+
+        # Variants (require delimiter-bounded attachment to a resolvable base unit)
+        user_claimed_variant_keys: set[str] = set()
+        merged_variants: dict[str, list[str]] = {}
+        for source_map, is_user in (
+            (user_payload.get("variants", {}), True),
+            (packaged.get("variants", {}), False),
+        ):
+            for canonical_jp, aliases in source_map.items():
+                bucket = merged_variants.setdefault(canonical_jp, [])
+                for alias in aliases:
+                    norm = _normalize_ascii_phrase(alias).rstrip(".")
+                    if not norm:
+                        continue
+                    if is_user:
+                        user_claimed_variant_keys.add(norm)
+                    elif norm in user_claimed_variant_keys:
+                        continue
+                    if alias not in bucket:
+                        bucket.append(alias)
+
+        for canonical_jp, aliases in merged_variants.items():
+            long_aliases = tuple(
+                _normalize_ascii_phrase(a).rstrip(".")
+                for a in aliases
+                if len(_normalize_ascii_phrase(a).rstrip(".")) >= MIN_ASCII_ALIAS_LENGTH
+                and not _normalize_ascii_phrase(a).startswith("6")
+            )
+            self._variant_canonical_aliases[canonical_jp] = list(long_aliases)
+            for alias in aliases:
+                norm_phrase = _normalize_ascii_phrase(alias)
+                for variant_key in dict.fromkeys((norm_phrase, norm_phrase.rstrip("."))):
+                    if variant_key:
+                        self._variant_phrase_map[variant_key] = (canonical_jp, long_aliases)
+
+        # Features (Layer 3), user entries override packaged aliases on key conflict.
+        merged_features: dict[str, dict[str, Any]] = {}
+        for key, spec in packaged.get("features", {}).items():
+            merged_features[key] = dict(spec)
+        for key, spec in user_payload.get("features", {}).items():
+            merged_features[key] = dict(spec)
+
+        user_feature_aliases: set[str] = {
+            _normalize_ascii_phrase(alias)
+            for spec in user_payload.get("features", {}).values()
+            for alias in spec.get("aliases", ())
+            if _normalize_ascii_phrase(alias)
+        }
+        for key, raw_spec in merged_features.items():
+            spec = FeatureAliasSpec(
+                key=key,
+                aliases=tuple(raw_spec.get("aliases", ())),
+                terms=tuple(raw_spec.get("terms", ())),
+                tables=tuple(raw_spec.get("tables", ())),
+                categories=tuple(raw_spec.get("categories", ())),
+                cdn_prefixes=tuple(raw_spec.get("cdn_prefixes", ())),
+                glossary_codes=tuple(raw_spec.get("glossary_codes", ())),
+            )
+            is_user_feat = key in user_payload.get("features", {})
+            for alias in spec.aliases:
+                norm_alias = _normalize_ascii_phrase(alias)
+                if not norm_alias:
+                    continue
+                if not is_user_feat and norm_alias in user_feature_aliases:
+                    continue
+                self._feature_phrase_map[norm_alias] = spec
+
+    def _add_char_mapping(self, key: str, target: str, *, user_priority: bool) -> None:
+        exact_list = self._char_exact_map.setdefault(key, [])
+        if target not in exact_list:
+            if user_priority:
+                exact_list.insert(0, target)
+            else:
+                exact_list.append(target)
+
+        rom_key = _fold_romaji_variants(key)
+        if len(rom_key) >= MIN_ASCII_ALIAS_LENGTH:
+            rom_list = self._char_romaji_map.setdefault(rom_key, [])
+            if target not in rom_list:
+                if user_priority:
+                    rom_list.insert(0, target)
+                else:
+                    rom_list.append(target)
+
+    def _resolve_base_unit(
+        self, base_query: str
+    ) -> tuple[list[str], list[UnitAliasRecord], list[str], bool]:
+        """Resolve a base character query (no variant tokens) across Layer 2 and Layer 1.
+
+        Returns ``(canonical_names, unit_records, matched_aliases, romaji_collided)``.
+        """
+        self._ensure_units_loaded()
+        ascii_key = _compact_ascii_key(base_query)
+        if len(ascii_key) < 2:
+            return [], [], [], False
+
+        is_exact_two_char = len(ascii_key) < MIN_ASCII_ALIAS_LENGTH
+        if is_exact_two_char:
+            if (
+                _normalize_ascii_phrase(base_query) != ascii_key
+                or ascii_key in self._variant_phrase_map
+                or ascii_key in self._feature_phrase_map
+            ):
+                return [], [], [], False
+
+        rom_key = "" if is_exact_two_char else normalize_romaji(base_query)
+        canonical_names: list[str] = []
+        matched_aliases: list[str] = []
+        records: list[UnitAliasRecord] = []
+        seen_unit_ids: set[int] = set()
+        collided = False
+
+        def _add_record(rec: UnitAliasRecord) -> None:
+            if rec.unit_id not in seen_unit_ids:
+                seen_unit_ids.add(rec.unit_id)
+                records.append(rec)
+
+        # Layer 2 exact alias hit first (handles non-phonetic names like "karyl", "peco", "christina")
+        layer2_hits = self._char_exact_map.get(ascii_key)
+        if not is_exact_two_char and not layer2_hits and rom_key:
+            layer2_hits = self._char_romaji_map.get(rom_key)
+        if layer2_hits:
+            matched_aliases.append(base_query.strip())
+            for name in layer2_hits:
+                if name not in canonical_names:
+                    canonical_names.append(name)
+                for rec in self._base_name_to_units.get(name.casefold(), ()):
+                    _add_record(rec)
+
+        # Layer 1 dynamic kana/Romaji match: prefer exact Hepburn before folded Romaji.
+        hep_hits = self._hepburn_to_units.get(ascii_key, [])
+        folded_hits = self._romaji_to_units.get(rom_key, []) if (not is_exact_two_char and rom_key) else []
+        if hep_hits:
+            matched_aliases.append(base_query.strip())
+            for rec in hep_hits:
+                _add_record(rec)
+            # Also check if distinct folded Romaji candidates collide (e.g. yuki vs yuuki).
+            for rec in folded_hits:
+                _add_record(rec)
+        elif folded_hits:
+            matched_aliases.append(base_query.strip())
+            for rec in folded_hits:
+                _add_record(rec)
+
+        # Collect distinct canonical Japanese base names from Layer 1 records.
+        distinct_jp_bases: list[str] = []
+        for rec in records:
+            base_jp, _ = _strip_variant_suffix(rec.unit_name_jp or rec.unit_name)
+            if base_jp and base_jp not in distinct_jp_bases:
+                distinct_jp_bases.append(base_jp)
+            if base_jp and base_jp not in canonical_names:
+                canonical_names.append(base_jp)
+
+        if len(distinct_jp_bases) > 1 or len(canonical_names) > 1:
+            collided = True
+
+        # Deduplicate matched_aliases preserving order
+        matched_aliases = list(dict.fromkeys(matched_aliases))
+        return canonical_names, records, matched_aliases, collided
+
+    def _split_composite_query(
+        self, cleaned_query: str
+    ) -> list[tuple[str, str, tuple[str, tuple[str, ...]]]]:
+        """Parse delimiter-bounded variant + base unit splits (longest phrases first)."""
+        raw_tokens = [tok for tok in _TOKEN_SPLIT_RE.split(cleaned_query.casefold()) if tok]
+        # Re-check dot-suffixed single tokens too (e.g. "s.kyouka" -> "s" and "kyouka")
+        if len(raw_tokens) < 2:
+            return []
+
+        splits: list[tuple[str, str, tuple[str, tuple[str, ...]]]] = []
+        n = len(raw_tokens)
+        # Search longest contiguous variant phrase (length 3 down to 1) at start or end.
+        for span_len in range(min(3, n - 1), 0, -1):
+            # Prefix variant
+            prefix_phrase = " ".join(raw_tokens[:span_len])
+            if prefix_phrase in self._variant_phrase_map:
+                base_part = " ".join(raw_tokens[span_len:]).strip()
+                if len(_compact_ascii_key(base_part)) >= 2:
+                    splits.append(
+                        (prefix_phrase, base_part, self._variant_phrase_map[prefix_phrase])
+                    )
+            # Suffix variant
+            suffix_phrase = " ".join(raw_tokens[n - span_len :])
+            if suffix_phrase in self._variant_phrase_map:
+                base_part = " ".join(raw_tokens[: n - span_len]).strip()
+                if len(_compact_ascii_key(base_part)) >= 2:
+                    splits.append(
+                        (suffix_phrase, base_part, self._variant_phrase_map[suffix_phrase])
+                    )
+        return splits
+
+    def _build_glossary_hints(self, spec: FeatureAliasSpec) -> tuple[str, ...]:
+        hints: list[str] = []
+        for code in spec.glossary_codes:
+            hint = self._glossary_lookup.get(code.lower())
+            if hint and hint not in hints:
+                hints.append(hint)
+        for prefix in spec.cdn_prefixes:
+            clean = prefix.strip("/").split("_", 1)[0].lower()
+            desc = MANIFEST_HINTS.get(clean)
+            if desc:
+                entry = f"{clean}: {desc}"
+                if entry not in hints:
+                    hints.append(entry)
+        return tuple(hints[:4])
+
+    def resolve(self, query: str, *, prefer_character: bool = False) -> AliasResolution:
+        """Resolve a user query deterministically across Layers 1, 2, and 3."""
+        raw_query = str(query or "")
+        trimmed = unicodedata.normalize("NFKC", raw_query).strip()
+        if not trimmed:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query="",
+                warnings=self.warnings,
+            )
+        if len(trimmed) > MAX_QUERY_LENGTH:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=trimmed[:MAX_QUERY_LENGTH],
+                blocked_reason="query_too_long",
+                warnings=self.warnings,
+            )
+
+        # Numeric IDs and Japanese text queries go directly to literal/ID SQL search.
+        if trimmed.isascii() and trimmed.isdigit():
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=trimmed,
+                warnings=self.warnings,
+            )
+        if _contains_japanese(trimmed):
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=trimmed,
+                warnings=self.warnings,
+            )
+
+        norm_phrase = _normalize_ascii_phrase(trimmed)
+        compact_ascii = _compact_ascii_key(trimmed)
+
+        # Layer 3: Exact feature/category/codename phrase match first (includes "ub", "side story", etc.)
+        if not prefer_character and norm_phrase in self._feature_phrase_map:
+            spec = self._feature_phrase_map[norm_phrase]
+            expanded = tuple(spec.terms[:MAX_ALIAS_EXPANSIONS])
+            hints = self._build_glossary_hints(spec)
+            table_preview = ", ".join(spec.tables[:3]) if spec.tables else ", ".join(expanded[:2])
+            cdn_note = f" (CDN: {', '.join(spec.cdn_prefixes[:2])})" if spec.cdn_prefixes else ""
+            summary = f'Alias resolved: "{trimmed}" -> {table_preview}{cdn_note}'
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                matched_aliases=(trimmed,),
+                expanded_terms=expanded,
+                suggested_tables=spec.tables,
+                suggested_categories=spec.categories,
+                cdn_prefixes=spec.cdn_prefixes,
+                glossary_hints=hints,
+                ambiguous=False,
+                warnings=self.warnings,
+                summary_note=summary,
+            )
+
+        # Short-token and standalone variant guard: never expand standalone "s", "ny", "p.", "6*", etc.
+        stripped_dot = norm_phrase.rstrip(".")
+        if norm_phrase in self._variant_phrase_map or stripped_dot in self._variant_phrase_map:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                blocked_reason="standalone_variant_requires_base_unit",
+                warnings=self.warnings,
+            )
+        if len(compact_ascii) < 2:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                blocked_reason="short_token_guard",
+                warnings=self.warnings,
+            )
+
+        # Layer 2 + Layer 1: Try composite variant+base split first (longest phrase first).
+        missing_variant_in_db = False
+        for variant_token, base_part, (variant_jp, variant_en_aliases) in self._split_composite_query(trimmed):
+            base_names, base_records, base_matched, collided = self._resolve_base_unit(base_part)
+            if not base_names and not base_records:
+                continue
+
+            is_rarity_hint = variant_jp == "★6"
+            rarity_hint = 6 if is_rarity_hint else None
+
+            if is_rarity_hint:
+                filtered_records = list(base_records)
+            else:
+                filtered_records = []
+                for rec in base_records:
+                    haystack_jp = unicodedata.normalize("NFKC", rec.unit_name_jp or rec.unit_name)
+                    haystack_en = _normalize_ascii_phrase(rec.unit_name)
+                    if variant_jp in haystack_jp or any(
+                        re.search(rf"(^|[^a-z0-9]){re.escape(v_en)}([^a-z0-9]|$)", haystack_en)
+                        for v_en in variant_en_aliases
+                    ):
+                        filtered_records.append(rec)
+
+            if self._units and not filtered_records and not is_rarity_hint:
+                missing_variant_in_db = True
+                continue
+
+            expanded_list: list[str] = []
+            for rec in filtered_records:
+                for candidate_label in (rec.unit_name_jp, rec.unit_name):
+                    clean_label = str(candidate_label or "").strip()
+                    if (
+                        clean_label
+                        and clean_label.casefold() != trimmed.casefold()
+                        and clean_label not in expanded_list
+                    ):
+                        expanded_list.append(clean_label)
+
+            if not self._units and not expanded_list and not is_rarity_hint:
+                for base_jp in base_names:
+                    composite_jp = f"{base_jp}（{variant_jp}）"
+                    if composite_jp not in expanded_list:
+                        expanded_list.append(composite_jp)
+            elif is_rarity_hint:
+                for base_jp in base_names:
+                    if base_jp not in expanded_list:
+                        expanded_list.append(base_jp)
+
+            expanded_terms = tuple(expanded_list[:MAX_ALIAS_EXPANSIONS])
+            resolved_ids = tuple(
+                rec.unit_id for rec in filtered_records[:MAX_RESOLVED_UNIT_IDS]
+            )
+            candidates = tuple(
+                AliasUnitCandidate(
+                    unit_id=rec.unit_id,
+                    unit_name=rec.unit_name,
+                    unit_name_jp=rec.unit_name_jp,
+                    kana=rec.kana,
+                    match_source="composite_variant",
+                )
+                for rec in filtered_records[:MAX_CANDIDATES]
+            )
+            ambiguous = collided or len(filtered_records) > 1
+            matched_aliases = tuple(dict.fromkeys((trimmed, variant_token, *base_matched)))
+            primary_label = expanded_terms[0] if expanded_terms else (base_names[0] if base_names else trimmed)
+            if len(resolved_ids) == 1:
+                summary = f'Alias resolved: "{trimmed}" -> {primary_label} (unit_id {resolved_ids[0]})'
+            elif len(resolved_ids) > 1:
+                id_preview = ", ".join(str(uid) for uid in resolved_ids[:3])
+                suffix = "..." if len(resolved_ids) > 3 else ""
+                summary = (
+                    f'Alias resolved (ambiguous): "{trimmed}" -> {primary_label} '
+                    f"({len(resolved_ids)} unit_ids: {id_preview}{suffix})"
+                )
+            elif is_rarity_hint:
+                summary = f'Alias resolved: "{trimmed}" -> {primary_label} (6-star rarity hint)'
+            else:
+                summary = f'Alias resolved: "{trimmed}" -> {primary_label}'
+
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                matched_aliases=matched_aliases,
+                expanded_terms=expanded_terms,
+                resolved_unit_ids=resolved_ids,
+                candidates=candidates,
+                variant_terms=(variant_jp,),
+                rarity_hint=rarity_hint,
+                ambiguous=ambiguous,
+                warnings=self.warnings,
+                summary_note=summary,
+            )
+
+        if missing_variant_in_db:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                blocked_reason="no_matching_variant_in_db",
+                warnings=self.warnings,
+            )
+
+        # Single base-unit lookup across Layer 2 + Layer 1
+        base_names, base_records, base_matched, collided = self._resolve_base_unit(trimmed)
+        if base_names or base_records:
+            expanded_list: list[str] = []
+
+            def _add_non_subsumed(candidate: str) -> None:
+                clean_label = str(candidate or "").strip()
+                if not clean_label or clean_label.casefold() == trimmed.casefold():
+                    return
+                if any(existing.casefold() in clean_label.casefold() for existing in expanded_list):
+                    return
+                expanded_list.append(clean_label)
+
+            for name in base_names:
+                _add_non_subsumed(name)
+            for rec in base_records:
+                base_jp_rec, _ = _strip_variant_suffix(rec.unit_name_jp or rec.unit_name)
+                if base_jp_rec:
+                    _add_non_subsumed(base_jp_rec)
+                base_en_rec, _ = _strip_variant_suffix(rec.unit_name)
+                if base_en_rec:
+                    _add_non_subsumed(base_en_rec)
+                _add_non_subsumed(rec.unit_name_jp)
+                _add_non_subsumed(rec.unit_name)
+
+            expanded_terms = tuple(expanded_list[:MAX_ALIAS_EXPANSIONS])
+            resolved_ids = tuple(
+                rec.unit_id for rec in base_records[:MAX_RESOLVED_UNIT_IDS]
+            )
+            candidates = tuple(
+                AliasUnitCandidate(
+                    unit_id=rec.unit_id,
+                    unit_name=rec.unit_name,
+                    unit_name_jp=rec.unit_name_jp,
+                    kana=rec.kana,
+                    match_source="unit_index",
+                )
+                for rec in base_records[:MAX_CANDIDATES]
+            )
+            ambiguous = collided or len(base_records) > 1
+            term_preview = ", ".join(expanded_terms[:2]) if expanded_terms else trimmed
+            if len(resolved_ids) == 1:
+                summary = f'Alias resolved: "{trimmed}" -> {term_preview} (unit_id {resolved_ids[0]})'
+            elif len(resolved_ids) > 1:
+                id_preview = ", ".join(str(uid) for uid in resolved_ids[:3])
+                suffix = "..." if len(resolved_ids) > 3 else ""
+                tag = " (ambiguous)" if collided else ""
+                summary = (
+                    f'Alias resolved{tag}: "{trimmed}" -> {term_preview} '
+                    f"({len(resolved_ids)} unit_ids: {id_preview}{suffix})"
+                )
+            else:
+                summary = f'Alias resolved: "{trimmed}" -> {term_preview}'
+
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                matched_aliases=tuple(base_matched or (trimmed,)),
+                expanded_terms=expanded_terms,
+                resolved_unit_ids=resolved_ids,
+                candidates=candidates,
+                ambiguous=ambiguous,
+                warnings=self.warnings,
+                summary_note=summary,
+            )
+
+        # Check if composite variant parsing was blocked because the remaining base token is too short.
+        raw_tokens = [tok for tok in _TOKEN_SPLIT_RE.split(trimmed.casefold()) if tok]
+        if len(raw_tokens) >= 2:
+            for tok in (raw_tokens[0], raw_tokens[-1]):
+                if tok in self._variant_phrase_map:
+                    other = " ".join(raw_tokens[1:] if tok == raw_tokens[0] else raw_tokens[:-1])
+                    if len(_compact_ascii_key(other)) < MIN_ASCII_ALIAS_LENGTH:
+                        return AliasResolution(
+                            original_query=raw_query,
+                            normalized_query=norm_phrase,
+                            blocked_reason="short_token_guard",
+                            warnings=self.warnings,
+                        )
+
+        if len(compact_ascii) < MIN_ASCII_ALIAS_LENGTH:
+            return AliasResolution(
+                original_query=raw_query,
+                normalized_query=norm_phrase,
+                blocked_reason="short_token_guard",
+                warnings=self.warnings,
+            )
+
+        return AliasResolution(
+            original_query=raw_query,
+            normalized_query=norm_phrase,
+            warnings=self.warnings,
+        )
+
+
+__all__ = [
+    "AliasCatalog",
+    "AliasResolution",
+    "AliasStoreError",
+    "AliasUnitCandidate",
+    "DEFAULT_ALIASES_PATH",
+    "FeatureAliasSpec",
+    "MAX_ALIAS_EXPANSIONS",
+    "MAX_RESOLVED_UNIT_IDS",
+    "MIN_ASCII_ALIAS_LENGTH",
+    "SCHEMA_VERSION",
+    "UnitAliasRecord",
+    "_validate_events_mapping",
+    "delete_user_alias_character",
+    "ensure_user_aliases_template",
+    "kana_to_romaji",
+    "load_units_from_mdb",
+    "load_units_from_sqlite",
+    "load_user_aliases",
+    "normalize_romaji",
+    "save_user_alias_character",
+]

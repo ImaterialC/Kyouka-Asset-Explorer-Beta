@@ -1,0 +1,530 @@
+        inspect_pool: _StreamingStagePool | None = None
+        convert_pool: _StreamingStagePool | None = None
+        try:
+            dl = RobustDownloader(
+                settings,
+                cancel_event=effective_cancel_event,
+                on_log=callbacks.on_log if callbacks else None,
+                telemetry=getattr(callbacks, "transfer_mailbox", None),
+            )
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "batch_start",
+                    "dl_targets": [
+                        (
+                            item_canonical_telemetry_id(k, it),
+                            max(0, int(getattr(it, "size", 0) or 0)),
+                        )
+                        for k, it in targets
+                    ],
+                    "proc_ids": compute_proc_eligible(
+                        targets, settings=settings, needs_stage2=needs_stage2
+                    ),
+                    "stage2_enabled": needs_stage2,
+                },
+            )
+
+            download_pool = ThreadPoolExecutor(max_workers=download_workers)
+            inspect_pool = _StreamingStagePool(
+                _inspect_bundle_content_worker,
+                max_workers=inspect_workers,
+                cancel_event=effective_cancel_event,
+                pass_cancel_event=True,
+                unitypy_lock_mode="always",
+            )
+            convert_pool = _StreamingStagePool(
+                _convert_target_worker,
+                max_workers=convert_workers,
+                cancel_event=effective_cancel_event,
+                pass_cancel_event=True,
+                unitypy_lock_mode="asset_bundle",
+            )
+
+            _emit_stage(
+                callbacks,
+                f"Streaming Pipeline: {summary.total_targets} target(s) "
+                f"(DL={download_workers}, Inspect={inspect_workers if needs_stage2 else 0}, "
+                f"Conv={convert_workers if settings.enable_convert else 0})...",
+            )
+            _emit_log(
+                callbacks,
+                "info",
+                f"[Pipeline] Streaming {summary.total_targets} target(s) "
+                f"(mode={settings.mode.value}, dl_workers={download_workers}, "
+                f"inspect_workers={inspect_workers if needs_stage2 else 0}, "
+                f"convert_workers={convert_workers if settings.enable_convert else 0})...",
+            )
+
+            next_target_idx = 0
+            gc_counter = 0
+            while (
+                download_in_flight
+                or inspect_in_flight
+                or convert_in_flight
+                or (
+                    not cancelled
+                    and (
+                        next_target_idx < len(targets)
+                        or inspect_queue
+                        or convert_queue
+                    )
+                )
+            ):
+                if effective_cancel_event.is_set() or dl.is_cancelled:
+                    _initiate_cancel()
+
+                # Stage 3: feed conversion workers first to relieve downstream backpressure.
+                while (
+                    not cancelled
+                    and not convert_pool_broken
+                    and convert_queue
+                    and len(convert_in_flight) < convert_inflight_cap
+                ):
+                    c_kind, c_item = convert_queue.popleft()
+                    payload = (
+                        c_kind,
+                        str(c_item.path),
+                        str(output_dir),
+                        settings,
+                        file_filter,
+                        literal,
+                        content_profile,
+                    )
+                    if cleanup is not None and id(c_item) in cleanup.originals:
+                        payload += (True,)
+                    if use_patched_iter:
+                        try:
+                            for _idx, res, err in _iter_worker_results(
+                                _convert_target_worker,
+                                [payload],
+                                max_workers=convert_workers,
+                                cancel_event=effective_cancel_event,
+                            ):
+                                _process_conversion_result(c_kind, c_item, res, err)
+                        except Exception as exc:
+                            _process_conversion_result(c_kind, c_item, None, exc)
+                    else:
+                        try:
+                            fut = convert_pool.submit(payload)
+                            convert_in_flight[fut] = (c_kind, c_item)
+                        except (BrokenProcessPool, OSError, RuntimeError) as exc:
+                            _handle_broken_convert_pool(exc, (c_kind, c_item))
+                            break
+
+                # Stage 2: feed bundle inspection workers when downstream queue has capacity.
+                while (
+                    not cancelled
+                    and not inspect_pool_broken
+                    and inspect_queue
+                    and len(inspect_in_flight) < inspect_inflight_cap
+                    and len(convert_queue) < convert_queue_cap
+                ):
+                    task = inspect_queue.popleft()
+                    b_item: AssetBundle = task["item"]
+                    payload = (
+                        str(b_item.path),
+                        str(b_item.base_dir),
+                        b_item.raw_path,
+                        b_item.hash,
+                        b_item.size,
+                        b_item.manifest_name,
+                        b_item.truth_version or self.version,
+                        pipeline_tt_path,
+                    )
+                    if use_patched_iter:
+                        try:
+                            for _idx, res, err in _iter_worker_results(
+                                _inspect_bundle_content_worker,
+                                [payload],
+                                max_workers=inspect_workers,
+                                cancel_event=effective_cancel_event,
+                            ):
+                                _process_inspection_result(task, res, err)
+                        except Exception as exc:
+                            _process_inspection_result(task, None, exc)
+                    else:
+                        try:
+                            fut = inspect_pool.submit(payload)
+                            inspect_in_flight[fut] = task
+                        except (BrokenProcessPool, OSError, RuntimeError) as exc:
+                            _handle_broken_inspect_pool(exc, task)
+                            break
+
+                # Stage 1: feed bounded downloads while upstream staging queues are below cap.
+                while (
+                    not cancelled
+                    and next_target_idx < len(targets)
+                    and len(download_in_flight) < download_inflight_cap
+                    and len(inspect_queue) < inspect_queue_cap
+                    and len(convert_queue) < convert_queue_cap
+                ):
+                    d_kind, d_item = targets[next_target_idx]
+                    fut = download_pool.submit(_download_item, d_kind, d_item)
+                    download_in_flight[fut] = (d_kind, d_item)
+                    next_target_idx += 1
+
+                active_futures = (
+                    list(convert_in_flight)
+                    + list(inspect_in_flight)
+                    + list(download_in_flight)
+                )
+                if not active_futures:
+                    if cancelled:
+                        break
+                    if not inspect_queue and not convert_queue and next_target_idx >= len(targets):
+                        break
+                    continue
+
+                completed, _ = wait(
+                    active_futures,
+                    timeout=0.1,
+                    return_when=FIRST_COMPLETED,
+                )
+                if effective_cancel_event.is_set() or dl.is_cancelled:
+                    _initiate_cancel()
+                if not completed:
+                    continue
+
+                completed_set = set(completed)
+
+                # Drain Stage 3 completions first to immediately open backpressure capacity.
+                for fut in [f for f in list(convert_in_flight) if f in completed_set]:
+                    c_kind, c_item = convert_in_flight.pop(fut)
+                    if fut.cancelled():
+                        continue
+                    try:
+                        res = fut.result()
+                        _process_conversion_result(c_kind, c_item, res, None)
+                    except Exception as exc:
+                        _process_conversion_result(c_kind, c_item, None, exc)
+                    gc_counter += 1
+
+                # Drain Stage 2 completions (parent-only integrity & DB commits).
+                for fut in [f for f in list(inspect_in_flight) if f in completed_set]:
+                    task = inspect_in_flight.pop(fut)
+                    if fut.cancelled():
+                        continue
+                    try:
+                        res = fut.result()
+                        _process_inspection_result(task, res, None)
+                    except Exception as exc:
+                        _process_inspection_result(task, None, exc)
+                    gc_counter += 1
+
+                # Drain Stage 1 completions and route directly into Stage 2 or Stage 3.
+                for fut in [f for f in list(download_in_flight) if f in completed_set]:
+                    orig_kind, orig_item = download_in_flight.pop(fut)
+                    if fut.cancelled():
+                        continue
+                    try:
+                        k, obj, status, msg = fut.result()
+                    except Exception as exc:
+                        k, obj = orig_kind, orig_item
+                        status = "failed"
+                        msg = f"{type(exc).__name__}: {exc}"
+
+                    was_downloaded_now = (
+                        status == "downloaded" and isinstance(obj, AssetBundle)
+                    )
+                    if was_downloaded_now:
+                        newly_downloaded_bundles.add(_bundle_identity(obj))
+                    if k == "cdb" and isinstance(obj, CdbFile):
+                        cdb_attempt_records.append(
+                            (
+                                obj,
+                                status,
+                                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                msg,
+                            )
+                        )
+                        if status in {"downloaded", "skipped"}:
+                            cdb_satisfied_keys.append(_target_identity_key("cdb", obj))
+                    if status in {"downloaded", "skipped"}:
+                        pending_resolved_records.append(
+                            _failed_record_for_target(
+                                k,
+                                obj,
+                                failure_stage="download",
+                                error="",
+                                file_filter=file_filter,
+                                literal=literal,
+                                content_profile=content_profile,
+                            )
+                        )
+                    download_done += 1
+                    ready_count_before = len(ready_targets_sink)
+                    track = cleanup is not None and _conversion_enabled_for_kind(k, settings)
+                    self._handle_download_result(
+                        download_done,
+                        summary.total_targets,
+                        k,
+                        obj,
+                        status,
+                        msg,
+                        file_filter,
+                        literal,
+                        summary,
+                        ready_targets_sink,
+                        pending_failed_records,
+                        callbacks,
+                        content_profile,
+                        cleanup=cleanup if track else None,
+                    )
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "dl_settled",
+                            "target_id": item_canonical_telemetry_id(k, obj),
+                            "kind_name": k,
+                            "status": status,
+                            "expected_size": max(0, int(getattr(obj, "size", 0) or 0)),
+                            "name": obj.name,
+                        },
+                    )
+                    if status == "cancelled":
+                        _initiate_cancel()
+                    elif not cancelled and len(ready_targets_sink) > ready_count_before:
+                        ready_kind, ready_obj = ready_targets_sink.pop()
+                        if ready_kind == "asset_bundle" and isinstance(ready_obj, AssetBundle):
+                            _route_bundle_stage2(
+                                ready_obj,
+                                was_downloaded_now=was_downloaded_now,
+                            )
+                        else:
+                            _enqueue_conversion(ready_kind, ready_obj)
+
+                _flush_failed_records(force=False)
+                if gc_counter >= 25:
+                    gc_counter = 0
+                    gc.collect()
+        except KeyboardInterrupt:
+            if convert_pool is None:
+                raise
+            _initiate_cancel()
+            _emit_log(
+                callbacks,
+                "warn",
+                "[!] Pipeline cancelled by user (Ctrl+C). Temporary (.part) files were cleaned up.",
+            )
+        finally:
+            shutdown_errors = []
+            for pool in (download_pool, inspect_pool, convert_pool):
+                if pool is None:
+                    continue
+                try:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                except Exception as exc:
+                    cleanup = None
+                    shutdown_errors.append(str(exc))
+            if dl is not None:
+                dl.close()
+            if content_index is not None and content_index.dirty:
+                try:
+                    content_index.save()
+                except OSError as exc:
+                    summary.content_scan_failures += 1
+                    _emit_log(
+                        callbacks,
+                        "warn",
+                        f"[CONTENT INDEX] Could not save the local bundle index: {exc}",
+                    )
+            _flush_failed_records(force=True)
+            for error in shutdown_errors:
+                _emit_log(callbacks, "warn", f"Worker shutdown failed: {error}")
+
+        if cdb_attempt_records:
+            try:
+                from .cdb_provenance import write_cdb_provenance_report
+
+                report_path, integrity_failures = write_cdb_provenance_report(
+                    cdb_attempt_records,
+                    output_dir=output_dir,
+                    truth_version=self.version,
+                )
+                _emit_log(
+                    callbacks,
+                    "success" if not integrity_failures else "error",
+                    f"[CDB PROVENANCE] Batch report: {report_path} "
+                    f"({integrity_failures} local integrity failure(s)).",
+                )
+                if integrity_failures:
+                    summary.failed_downloads += integrity_failures
+                    summary.errors.append(
+                        f"CDB provenance detected {integrity_failures} local integrity failure(s)."
+                    )
+                else:
+                    summary.satisfied_target_keys.extend(cdb_satisfied_keys)
+            except Exception as exc:
+                summary.failed_downloads += 1
+                summary.errors.append(f"CDB provenance report failed: {type(exc).__name__}: {exc}")
+                _emit_log(callbacks, "error", summary.errors[-1])
+
+        if (
+            cleanup is not None and not summary.cancelled and not cancelled
+            and not effective_cancel_event.is_set() and not scan_failed_item_ids
+            and not summary.content_scan_failures and not summary.asset_inventory_failures
+            and not summary.failed_downloads and not summary.failed_converts
+            and not summary.errors and not inspect_pool_broken and not convert_pool_broken
+        ):
+            if cleanup.blocked:
+                _emit_log(callbacks, "warn", "Cleanup skipped: unsafe paths or tracking limit reached.")
+            elif cleanup.outputs:
+                def warn(message: str) -> None:
+                    _emit_log(callbacks, "warn", message)
+
+                try:
+                    queue = runtime_state_path("failed_tasks.json")
+
+                    @contextmanager
+                    def locked_failures() -> Iterator[list[dict[str, Any]]]:
+                        with _FAILED_TASKS_LOCK, _failed_tasks_process_lock(queue):
+                            yield self.load_failed_records(path=queue)
+
+                    pending = self.load_failed_records(path=queue)
+                    cleanup.remove_verified(
+                        pending, warn, effective_cancel_event, locked_failures=locked_failures,
+                    )
+                except (OSError, RuntimeError, ValueError) as exc:
+                    warn(f"Raw cleanup stopped: {exc}")
+
+        if summary.cancelled or effective_cancel_event.is_set():
+            summary.cancelled = True
+            _emit_stage(callbacks, "Cancelled by user.")
+            return summary
+
+        if not settings.enable_convert:
+            _emit_log(
+                callbacks,
+                "info",
+                "[Stage 3/3] Conversion is disabled in settings (raw downloads only).",
+            )
+        _emit_stage(callbacks, "Completed.")
+        return summary
+
+    @staticmethod
+    def _handle_download_result(
+        done: int,
+        total: int,
+        kind: str,
+        obj: AssetBundle | CdbFile | SoundFile | MovieFile,
+        status: str,
+        msg: str,
+        file_filter: str,
+        literal: bool,
+        summary: DatamineSummary,
+        ready_targets: list[tuple[str, AssetBundle | SoundFile | MovieFile]],
+        failed_records: list[dict[str, Any]],
+        callbacks: DatamineCallbacks | None,
+        content_profile: str = BundleContentProfile.ALL.value,
+        *,
+        cleanup: RawCleanup | None = None,
+    ) -> None:
+        if status == "downloaded":
+            summary.downloaded += 1
+            try:
+                path = Path(obj.path)
+                summary.downloaded_bytes += path.stat().st_size
+                if cleanup is not None and not is_cdb_or_sig_path(_manifest_raw_path(obj), obj.name, str(path)):
+                    cleanup.downloaded(obj)
+            except (OSError, ValueError) as exc:
+                summary.unmeasured_downloads += 1
+                _emit_log(callbacks, "warn", f"Total Size incomplete for {obj.name}: {exc}")
+            if kind != "cdb":
+                ready_targets.append((kind, obj))
+            _emit_log(
+                callbacks,
+                "success",
+                f"  [{done}/{total}] [DL  ] {obj.name} -> {obj.path}",
+            )
+        elif status == "skipped":
+            summary.skipped += 1
+            if kind != "cdb":
+                ready_targets.append((kind, obj))
+            _emit_log(callbacks, "skip", f"  [{done}/{total}] [SKIP] {obj.name}")
+        elif status == "cancelled":
+            summary.cancelled = True
+        else:
+            summary.failed_downloads += 1
+            summary.errors.append(f"DL {obj.name}: {msg}")
+            _emit_log(
+                callbacks,
+                "error",
+                f"  [{done}/{total}] [FAIL] {obj.name} ({msg})",
+            )
+            raw_path = str(getattr(obj, "raw_path", "") or obj._path.as_posix())
+            failed_records.append(
+                {
+                    "source": "cdn",
+                    "failure_stage": "download",
+                    "kind": kind,
+                    "raw_path": raw_path,
+                    "hash": obj.hash,
+                    "content_md5": str(getattr(obj, "content_md5", "") or ""),
+                    "manifest_name": str(getattr(obj, "manifest_name", "") or ""),
+                    "truth_version": getattr(obj, "truth_version", None),
+                    "size": obj.size,
+                    "name": obj.name,
+                    "file_filter": file_filter,
+                    "literal": literal,
+                    "asset_content_profile": content_profile,
+                    "error": msg,
+                }
+            )
+        _emit_progress(callbacks, "download", done, total, obj.name, summary)
+
+    @staticmethod
+    def _save_failed_records(
+        records: list[dict[str, Any]],
+        *,
+        resolved_records: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+        queue_path: Path | None = None,
+    ) -> None:
+        """Merge failures under thread and cross-process locks."""
+        path = (
+            Path(queue_path)
+            if queue_path is not None
+            else runtime_state_path("failed_tasks.json")
+        )
+        _save_failed_records_at_path(
+            path,
+            records,
+            resolved_records=resolved_records,
+        )
+
+    @staticmethod
+    def load_failed_records(*, path: Path | None = None) -> list[dict[str, Any]]:
+        resolved_path = (
+            Path(path) if path is not None else runtime_state_path("failed_tasks.json")
+        )
+        return _load_failed_records_at_path(resolved_path)
+
+    @staticmethod
+    def clear_failed_records() -> None:
+        _clear_failed_records_at_path(runtime_state_path("failed_tasks.json"))
+
+    def get_skel(
+        self,
+        unit_id: int,
+        *,
+        on_log: Callable[[str, str], None] | None = None,
+    ) -> Path | None:
+        buffer = self.cysp2skel.get_skeleton_buffer(unit_id)
+        if buffer is None:
+            err = self.cysp2skel.last_error or f"Unable to find data for unit_id={unit_id}"
+            if on_log:
+                on_log("error", err)
+            else:
+                print(err)
+            return None
+        base_dir = self._settings.resolve_output_dir()
+        path = base_dir / f"a/spine/sdnormal/spine_{unit_id}/{unit_id}.skel"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as f:
+            f.write(buffer.read())
+        msg = f"EX {path.absolute()}"
+        if on_log:
+            on_log("success", msg)
+        else:
+            print(msg)
+        return path

@@ -1,0 +1,530 @@
+    def retry_failed(
+        self,
+        *,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """Retry failed tasks through the stage that originally failed."""
+        active = settings or self._settings
+        records = self.load_failed_records()
+        if not records:
+            _emit_log(callbacks, "info", "No failed files were found in failed_tasks.json.")
+            return DatamineSummary()
+
+        aggregate = DatamineSummary()
+
+        def merge_summary(part: DatamineSummary) -> None:
+            for name in (
+                "total_targets",
+                "downloaded",
+                "downloaded_bytes",
+                "unmeasured_downloads",
+                "skipped",
+                "failed_downloads",
+                "converted",
+                "skipped_convert",
+                "failed_converts",
+                "excluded_targets",
+                "content_filtered_bundles",
+                "content_indexed_bundles",
+                "content_scan_failures",
+                "unknown_content_skipped",
+                "asset_inventory_indexed_bundles",
+                "asset_inventory_indexed_objects",
+                "asset_inventory_failures",
+            ):
+                setattr(
+                    aggregate,
+                    name,
+                    int(getattr(aggregate, name)) + int(getattr(part, name)),
+                )
+            aggregate.errors.extend(part.errors)
+            aggregate.satisfied_target_keys.extend(part.satisfied_target_keys)
+            aggregate.excluded_target_keys.extend(part.excluded_target_keys)
+            aggregate.satisfied_queue_identities.extend(part.satisfied_queue_identities)
+            aggregate.excluded_queue_identities.extend(part.excluded_queue_identities)
+            aggregate.cancelled = aggregate.cancelled or part.cancelled
+
+        groups = plan_retry_groups(records, active_settings=active)
+        for warning in groups.warnings:
+            _emit_log(callbacks, "warn", warning)
+
+        base_dir = active.resolve_output_dir()
+        if getattr(callbacks, "on_telemetry", None) is not None:
+            plan_dl_targets, plan_proc_ids = build_retry_telemetry_plan(
+                groups,
+                active_settings=active,
+                base_dir=base_dir,
+                fallback_version=self.version,
+            )
+            _emit_telemetry(
+                callbacks,
+                {
+                    "kind": "plan",
+                    "dl_targets": plan_dl_targets,
+                    "proc_ids": plan_proc_ids,
+                },
+            )
+
+        # Local failures are already raw files on disk. Keep the existing explicit
+        # local-conversion behavior, including its per-type conversion toggles.
+        for (file_filter, literal, content_profile), paths in groups.local_groups.items():
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                return aggregate
+            group_settings = replace(active, asset_content_profile=content_profile)
+            part = self.convert_local_files(
+                paths,
+                file_filter=file_filter,
+                literal=literal,
+                settings=group_settings,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
+            merge_summary(part)
+
+        # A failed download must go through the normal network stage. If the same
+        # target also has a conversion failure, this pipeline owns that target for
+        # this retry attempt so it cannot be converted twice or from stale bytes.
+        for (file_filter, literal, content_profile), group in groups.cdn_download_groups.items():
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                return aggregate
+
+            base_dir = active.resolve_output_dir()
+            batch = build_cdn_download_retry_batch(
+                group,
+                base_dir=base_dir,
+                fallback_version=self.version,
+            )
+            for warning in batch.warnings:
+                _emit_log(callbacks, "warn", warning)
+
+            if not batch.has_targets:
+                continue
+
+            workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
+            part = self._run_pipeline(
+                bundles=batch.bundles,
+                sounds=batch.sounds,
+                movies=batch.movies,
+                cdb_files=batch.cdb_files,
+                file_filter=file_filter,
+                literal=literal,
+                settings=active,
+                workers=workers,
+                content_profile=content_profile,
+                callbacks=callbacks,
+                cancel_event=cancel_event,
+            )
+            merge_summary(part)
+
+        # A CDN conversion failure is different: the raw download is already
+        # available, so retry conversion directly. This deliberately bypasses
+        # DownloadMode.REDOWNLOAD. Only missing/size-mismatched raw files fall back
+        # to the normal CDN pipeline. Manual retry enables the master conversion
+        # switch but still respects each user's per-type conversion toggles.
+        base_dir = active.resolve_output_dir()
+        for (file_filter, literal, content_profile), group in groups.cdn_conversion_groups.items():
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                return aggregate
+
+            conversion_settings = replace(
+                active,
+                enable_convert=True,
+                asset_content_profile=content_profile,
+            )
+            group_plan = plan_cdn_conversion_retry_group(
+                group,
+                active_settings=active,
+                conversion_settings=conversion_settings,
+                base_dir=base_dir,
+                fallback_version=self.version,
+                download_task_keys=groups.download_task_keys,
+            )
+            for level, message in group_plan.logs:
+                _emit_log(callbacks, level, message)
+            for telemetry_event in group_plan.paired_missing_telemetry:
+                _emit_telemetry(callbacks, telemetry_event)
+
+            if group_plan.has_missing_targets:
+                _emit_log(
+                    callbacks,
+                    "info",
+                    f"[RETRY] {group_plan.missing_record_count} conversion source file(s) are missing "
+                    "or have the wrong size; recovering them through the CDN before conversion.",
+                )
+                workers = 1 if Config.disable_multiprocessing else max(1, active.max_workers)
+                part = self._run_pipeline(
+                    bundles=group_plan.missing_bundles,
+                    sounds=group_plan.missing_sounds,
+                    movies=group_plan.missing_movies,
+                    file_filter=file_filter,
+                    literal=literal,
+                    # This fallback exists because the raw file is missing or
+                    # fails the manifest-size check. SKIP revalidates expected size;
+                    # SKIP_ANY would incorrectly accept a non-empty stale file.
+                    settings=replace(
+                        conversion_settings,
+                        download_mode=DownloadMode.SKIP.value,
+                    ),
+                    workers=workers,
+                    content_profile=content_profile,
+                    callbacks=callbacks,
+                    cancel_event=cancel_event,
+                )
+                merge_summary(part)
+
+            ready_targets = group_plan.ready_targets
+            if not ready_targets:
+                continue
+
+            workers = _conversion_worker_count(conversion_settings, len(ready_targets))
+            _emit_stage(
+                callbacks,
+                f"Retrying conversion for {len(ready_targets)} existing raw file(s) "
+                f"({workers} process worker(s))...",
+            )
+            _emit_log(
+                callbacks,
+                "info",
+                f"[RETRY] Conversion-only pass for {len(ready_targets)} CDN file(s); "
+                "the existing raw files will not be downloaded again.",
+            )
+            jobs = build_cdn_conversion_retry_jobs(
+                ready_targets,
+                base_dir=base_dir,
+                conversion_settings=conversion_settings,
+                file_filter=file_filter,
+                literal=literal,
+                content_profile=content_profile,
+            )
+
+            failed_records: list[dict[str, Any]] = []
+            resolved_records: list[dict[str, Any]] = []
+            completed = 0
+            try:
+                for index, result, error in _iter_worker_results(
+                    _convert_target_worker,
+                    jobs,
+                    max_workers=workers,
+                    cancel_event=cancel_event,
+                ):
+                    completed += 1
+                    kind, item, original_record = ready_targets[index]
+                    worker_errors: list[str] = []
+                    if error is not None:
+                        if _is_external_process_cancelled(error, ()):
+                            aggregate.cancelled = True
+                            _emit_telemetry(
+                                callbacks,
+                                {
+                                    "kind": "proc_settled",
+                                    "target_id": item_canonical_telemetry_id(kind, item),
+                                    "outcome": "cancelled",
+                                    "name": item.name,
+                                },
+                            )
+                            continue
+                        worker_errors.append(
+                            f"Conversion worker failed for {item.name}: "
+                            f"{type(error).__name__}: {error}"
+                        )
+                    else:
+                        result = result or {}
+                        raw_errors = [
+                            str(value) for value in result.get("errors", ()) or ()
+                        ]
+                        if _is_external_process_cancelled(None, raw_errors):
+                            aggregate.cancelled = True
+                            for level, message in result.get("logs", ()) or ():
+                                _emit_log(callbacks, level, message)
+                            _emit_telemetry(
+                                callbacks,
+                                {
+                                    "kind": "proc_settled",
+                                    "target_id": item_canonical_telemetry_id(kind, item),
+                                    "outcome": "cancelled",
+                                    "name": item.name,
+                                },
+                            )
+                            continue
+                        aggregate.converted += int(result.get("converted", 0) or 0)
+                        aggregate.skipped_convert += int(result.get("skipped", 0) or 0)
+                        for level, message in result.get("logs", ()) or ():
+                            _emit_log(callbacks, level, message)
+                        worker_errors.extend(raw_errors)
+
+                    if worker_errors:
+                        aggregate.failed_converts += len(worker_errors)
+                        aggregate.errors.extend(worker_errors)
+                        for err_msg in worker_errors:
+                            _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+                        failed_records.append(
+                            {**original_record, "failure_stage": "conversion", "error": "; ".join(worker_errors)}
+                        )
+                    else:
+                        resolved_records.append(original_record)
+
+                    _emit_telemetry(
+                        callbacks,
+                        {
+                            "kind": "proc_settled",
+                            "target_id": item_canonical_telemetry_id(kind, item),
+                            "outcome": (
+                                "failed_convert"
+                                if worker_errors
+                                else (
+                                    "converted"
+                                    if int((result or {}).get("converted", 0) or 0) > 0
+                                    else "skipped_convert"
+                                )
+                            ),
+                            "name": item.name,
+                        },
+                    )
+                    _emit_progress(
+                        callbacks,
+                        "convert",
+                        completed,
+                        len(ready_targets),
+                        item.name,
+                        aggregate,
+                    )
+                    if completed % 25 == 0:
+                        gc.collect()
+            except KeyboardInterrupt:
+                aggregate.cancelled = True
+                _emit_log(callbacks, "warn", "[!] Conversion retry cancelled by user (Ctrl+C).")
+            finally:
+                Dataminer._save_failed_records(
+                    failed_records,
+                    resolved_records=resolved_records,
+                )
+
+            if cancel_event is not None and cancel_event.is_set():
+                aggregate.cancelled = True
+                _emit_log(
+                    callbacks,
+                    "warn",
+                    "Conversion retry cancelled; unprocessed failed records were retained.",
+                )
+                return aggregate
+
+        _emit_stage(callbacks, "Cancelled." if aggregate.cancelled else "Completed.")
+        return aggregate
+
+    @staticmethod
+    def convert_local_files(
+        paths: list[Path],
+        *,
+        file_filter: str = "",
+        literal: bool = False,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """Convert local raw assets offline using bounded parallel worker processes."""
+        plan = prepare_local_conversion_plan(
+            paths,
+            file_filter=file_filter,
+            literal=literal,
+            settings=settings,
+        )
+        active = plan.active_settings
+        discovered = plan.discovered
+
+        summary = DatamineSummary(total_targets=len(discovered))
+        if not discovered:
+            _emit_log(
+                callbacks,
+                "warn",
+                "No .unity3d, .awb, or .usm files were found in the selected location.",
+            )
+            return summary
+
+        workers = _conversion_worker_count(active, len(discovered))
+        _emit_stage(
+            callbacks,
+            f"Local Conversion ({len(discovered)} files · {workers} process worker(s))...",
+        )
+        _emit_log(
+            callbacks,
+            "info",
+            f"Starting offline conversion for {len(discovered)} local files "
+            f"(conversion workers={workers}; download workers are separate).",
+        )
+
+        jobs = list(plan.jobs)
+        _emit_telemetry(
+            callbacks,
+            {
+                "kind": "batch_start",
+                "dl_targets": [],
+                "proc_ids": list(plan.telemetry_proc_ids),
+                "stage2_enabled": False,
+            },
+        )
+
+        completed = 0
+        local_failed_records: list[dict[str, Any]] = []
+        resolved_local_records: list[dict[str, Any]] = []
+        try:
+            for index, result, error in _iter_worker_results(
+                _convert_target_worker,
+                jobs,
+                max_workers=workers,
+                cancel_event=cancel_event,
+            ):
+                completed += 1
+                file_path = discovered[index]
+                kind = jobs[index][0]
+                worker_errors: list[str] = []
+                if error is not None:
+                    if _is_external_process_cancelled(error, ()):
+                        summary.cancelled = True
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "proc_settled",
+                                "target_id": canonical_telemetry_target_id(
+                                    kind, str(file_path.resolve()), "", "local"
+                                ),
+                                "outcome": "cancelled",
+                                "name": file_path.name,
+                            },
+                        )
+                        continue
+                    worker_errors.append(
+                        f"Conversion worker failed for {file_path.name}: "
+                        f"{type(error).__name__}: {error}"
+                    )
+                else:
+                    result = result or {}
+                    raw_errors = [
+                        str(value) for value in (result.get("errors") or ())
+                    ]
+                    if _is_external_process_cancelled(None, raw_errors):
+                        summary.cancelled = True
+                        for level, message in result.get("logs", ()) or ():
+                            _emit_log(callbacks, level, message)
+                        _emit_telemetry(
+                            callbacks,
+                            {
+                                "kind": "proc_settled",
+                                "target_id": canonical_telemetry_target_id(
+                                    kind, str(file_path.resolve()), "", "local"
+                                ),
+                                "outcome": "cancelled",
+                                "name": file_path.name,
+                            },
+                        )
+                        continue
+                    summary.converted += int(result["converted"])
+                    summary.skipped_convert += int(result["skipped"])
+                    for level, message in result["logs"]:
+                        _emit_log(callbacks, level, message)
+                    worker_errors.extend(raw_errors)
+
+                if worker_errors:
+                    summary.failed_converts += len(worker_errors)
+                    summary.errors.extend(worker_errors)
+                    for err_msg in worker_errors:
+                        _emit_log(callbacks, "error", f"[CONV-FAIL] {err_msg}")
+
+                if _conversion_enabled_for_kind(kind, active):
+                    record = build_local_conversion_record(
+                        kind,
+                        file_path,
+                        file_filter=file_filter,
+                        literal=literal,
+                        content_profile=active.asset_content_profile,
+                    )
+                    if worker_errors:
+                        local_failed_records.append({**record, "error": "; ".join(worker_errors)})
+                    else:
+                        resolved_local_records.append(record)
+
+                _emit_telemetry(
+                    callbacks,
+                    {
+                        "kind": "proc_settled",
+                        "target_id": canonical_telemetry_target_id(
+                            kind, str(file_path.resolve()), "", "local"
+                        ),
+                        "outcome": (
+                            "failed_convert"
+                            if worker_errors
+                            else (
+                                "converted"
+                                if int(result.get("converted", 0) or 0) > 0
+                                else "skipped_convert"
+                            )
+                        ),
+                        "name": file_path.name,
+                    },
+                )
+                _emit_progress(
+                    callbacks, "convert", completed, len(discovered), file_path.name, summary
+                )
+                if completed % 25 == 0:
+                    gc.collect()
+        except KeyboardInterrupt:
+            summary.cancelled = True
+            _emit_log(callbacks, "warn", "[!] Conversion cancelled by user (Ctrl+C).")
+
+        if cancel_event is not None and cancel_event.is_set():
+            summary.cancelled = True
+            _emit_log(callbacks, "warn", "Conversion cancelled; active files were allowed to finish safely.")
+
+        Dataminer._save_failed_records(
+            local_failed_records,
+            resolved_records=resolved_local_records,
+        )
+        _emit_stage(callbacks, "Cancelled." if summary.cancelled else "Completed.")
+        return summary
+
+    def download_spine_dependencies(
+        self,
+        unit_id: int,
+        *,
+        settings: RuntimeSettings | None = None,
+        callbacks: DatamineCallbacks | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DatamineSummary:
+        """
+        One-click helper that downloads & extracts all required Spine .cysp bundles
+        (000000 base, common class motions, and unit variants) for a given 6-digit unit_id.
+        """
+        base = settings or self._settings
+        spine_settings = replace(
+            base,
+            enable_convert=True,
+            convert_text=False,
+            convert_spine=True,
+            convert_images=False,
+            convert_storydata=False,
+            convert_audio=False,
+            convert_video=False,
+            asset_content_profile=BundleContentProfile.SPINE_ONLY.value,
+            skip_unindexed_content_bundles=False,
+        )
+        prefix = str(unit_id // 100)
+        bundle_regex = rf"(?:000000|common|{prefix}[0-9]{{2}})"
+        _emit_log(
+            callbacks,
+            "info",
+            f"Downloading Spine .cysp dependencies for Unit {unit_id} (pattern: {bundle_regex})...",
+        )
+        return self.datamine(
+            manifest_filter="spine",
+            assetbundle_filter=bundle_regex,
+            file_filter="cysp",
+            literal=False,
+            settings=spine_settings,
+            callbacks=callbacks,
+            cancel_event=cancel_event,
+        )
+
