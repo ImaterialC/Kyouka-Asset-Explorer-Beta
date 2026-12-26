@@ -7,6 +7,7 @@ persistence remain in ``Dataminer``.
 """
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -27,7 +28,7 @@ from .progress_telemetry import (
 )
 
 RetryScope = tuple[str, bool, str]
-RetryTaskKey = tuple[str, str, str, str, bool, str]
+RetryTaskKey = tuple[str, str, str, str, bool, str, str, str, str]
 RetryTarget = AssetBundle | CdbFile | SoundFile | MovieFile
 ConvertibleRetryTarget = AssetBundle | SoundFile | MovieFile
 ConversionRetryJob = tuple[str, str, str, RuntimeSettings, str, bool, str]
@@ -98,7 +99,7 @@ def retry_task_key(
     record: Mapping[str, Any],
     default_content_profile: str,
 ) -> RetryTaskKey:
-    """Return the 6-field retry pairing key (distinct from persisted 11-field identity)."""
+    """Return the 9-field retry pairing key (distinct from persisted 11-field identity)."""
     raw_path = str(record.get("raw_path") or record.get("local_path") or "")
     return (
         str(record.get("kind", "") or "").casefold(),
@@ -107,6 +108,9 @@ def retry_task_key(
         str(record.get("file_filter", "") or ""),
         bool(record.get("literal", False)),
         str(record.get("asset_content_profile", default_content_profile)),
+        str(record.get("content_md5") or "").casefold(),
+        str(record.get("manifest_name") or "").casefold(),
+        str(record.get("truth_version") or ""),
     )
 
 
@@ -152,6 +156,8 @@ def build_retry_target(
         _ = item.path
         return kind, item
     if kind == "cdb":
+        if size <= 0:
+            raise ValueError("CDB manifest entries must declare a positive exact size.")
         raw_truth_version = record.get("truth_version")
         if isinstance(raw_truth_version, bool):
             raise ValueError("CDB truth_version must be an integer.")
@@ -215,6 +221,25 @@ def plan_retry_groups(
                 f"[RETRY] Unknown CDN failure stage '{stage}' remains queued."
             )
     return groups
+
+
+def _raw_is_current(item: RetryTarget) -> bool:
+    """Require every available manifest integrity check before local conversion."""
+    try:
+        path = item.path
+        actual = path.stat().st_size if path.is_file() else 0
+        if actual <= 0 or (item.size > 0 and actual != item.size):
+            return False
+        expected = str(getattr(item, "content_md5", "") or "").strip().casefold()
+        if not expected:
+            return True
+        digest = hashlib.md5(usedforsecurity=False)
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest() == expected
+    except OSError:
+        return False
 
 
 def build_retry_telemetry_plan(
@@ -290,16 +315,7 @@ def build_retry_telemetry_plan(
             if paired:
                 plan_proc_ids.append(rtid)
                 continue
-            try:
-                act_sz = (
-                    probe_item.path.stat().st_size
-                    if probe_item.path.is_file()
-                    else 0
-                )
-                is_curr = act_sz > 0 and (rsize <= 0 or act_sz == rsize)
-            except OSError:
-                is_curr = False
-            if not is_curr:
+            if not _raw_is_current(probe_item):
                 plan_dl_targets.append((rtid, rsize))
             plan_proc_ids.append(rtid)
 
@@ -425,15 +441,7 @@ def plan_cdn_conversion_retry_group(
         if not isinstance(built, (AssetBundle, SoundFile, MovieFile)):
             continue
         item: ConvertibleRetryTarget = built
-        size = max(0, int(getattr(item, "size", 0) or 0))
-
-        try:
-            actual_size = item.path.stat().st_size if item.path.is_file() else 0
-            raw_is_current = actual_size > 0 and (size <= 0 or actual_size == size)
-        except OSError:
-            raw_is_current = False
-
-        if raw_is_current:
+        if _raw_is_current(item):
             plan.ready_targets.append((kind, item, record))
         elif paired_download_retry:
             # The matching download stage has already attempted recovery.
@@ -443,7 +451,7 @@ def plan_cdn_conversion_retry_group(
                     "warn",
                     (
                         f"[RETRY] {item.name}: raw file is still missing or does not match "
-                        "the manifest size after the download retry; conversion remains queued."
+                        "the manifest size/MD5 after the download retry; conversion remains queued."
                     ),
                 )
             )

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
 import shutil
+import tempfile
 import threading
+import time
 import uuid
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -14,12 +19,58 @@ from typing import Any
 
 from .bundle_content_index import BundleContentProfile
 
+_SETTINGS_LOCK = threading.RLock()
 _UNITYPY_CONFIG_LOCK = threading.Lock()
 _UNITYPY_CONFIGURED = False
 DEFAULT_FALLBACK_UNITY_VERSION = "6000.0.58f2"
 
 # Check package availability without importing heavy UnityPy C-extensions at startup.
 HAS_UNITYPY = importlib.util.find_spec("UnityPy") is not None
+
+
+@contextmanager
+def process_file_lock(lock_path: Path) -> Iterator[None]:
+    """Lock a persistent sidecar. Removing it could split writers across inodes."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+
+            # Lock byte zero beyond EOF without a racing sentinel write.
+            stream.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def staged_path(target: Path) -> Iterator[Path]:
+    """Reserve a unique sibling and close its handle before Path operations."""
+    fd, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    temporary = Path(name)
+    try:
+        os.close(fd)
+        yield temporary
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def configure_unitypy() -> bool:
@@ -394,17 +445,13 @@ class RuntimeSettings:
         """Atomically save settings to the stable application config location."""
         target = Path(path) if path is not None else SETTINGS_PATH
         self.image_format = normalize_image_format(self.image_format)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(target.name + ".tmp")
-        try:
+        lock = target.with_name(f".{target.name}.lock")
+        with _SETTINGS_LOCK, process_file_lock(lock), staged_path(target) as temporary:
             temporary.write_text(
                 json.dumps(asdict(self), indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
-            temporary.replace(target)
-        finally:
-            if temporary.exists():
-                temporary.unlink()
+            os.replace(temporary, target)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "RuntimeSettings":

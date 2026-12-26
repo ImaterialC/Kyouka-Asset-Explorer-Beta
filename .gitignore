@@ -70,6 +70,8 @@ assets/Untitled-1.psd
 
 # Persistent cross-process Master DB updater lock files
 *.update.lock
+.versions.json.lock
+.kyouka_config.json.lock
 .failed_tasks.json.lock
 
 # External / proprietary sample fixtures (post-purge guards)

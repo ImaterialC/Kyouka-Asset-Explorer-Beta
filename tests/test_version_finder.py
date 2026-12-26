@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import tempfile
 import threading
 import time
@@ -207,7 +208,31 @@ class VersionFinderCancellationTests(unittest.TestCase):
 
 
 
+def _publish_series(path, host, versions):
+    with patch.object(vf, "runtime_state_path", return_value=path):
+        for version in versions:
+            result = vf._VersionResult(host, vf._issue_sequence(host), version, "endpoint")
+            if "failed" in vf._publish_version(result).diagnostic:
+                raise RuntimeError("cache publication failed")
+
+
 class EvidenceTests(unittest.TestCase):
+    def assert_cache_files(self):
+        self.assertFalse(list(self.path.parent.glob("*.tmp")))
+        self.assertEqual({p.name for p in self.path.parent.iterdir()},
+                         {self.path.name, f".{self.path.name}.lock"})
+
+    def test_spawned_publishers_merge_hosts_and_keep_highest_version(self):
+        with multiprocessing.get_context("spawn").Pool(2, maxtasksperchild=1) as pool:
+            pool.starmap_async(_publish_series, [
+                (self.path, PricoHost.JP, [101, 301, 201]),
+                (self.path, PricoHost.EN, [102, 202, 302]),
+            ]).get(timeout=30)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")),
+                         {PricoHost.JP.value: 301, PricoHost.EN.value: 302})
+        self.assert_cache_files()
+
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -278,13 +303,15 @@ class EvidenceTests(unittest.TestCase):
         write = Path.write_text
 
         def stage(path, *args, **kwargs):
+            self.assertTrue(path.name.startswith(".versions.json."))
+            self.assertEqual(path.suffix, ".tmp")
             write(path, *args, **kwargs)
             cancel.set()
 
         with patch.object(Path, "write_text", stage), self.assertRaises(VersionDetectionCancelled):
             vf._publish_version(result, cancel)
         self.assertEqual(get_cached_version(self.host), 100)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assert_cache_files()
 
     def test_replace_failure_preserves_previous_cache(self):
         result = self.discover(100, 200, 200)
@@ -293,7 +320,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(accepted.confirmed)
         self.assertIn("failed", accepted.diagnostic)
         self.assertEqual(get_cached_version(self.host), 100)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assert_cache_files()
 
     def test_serial_scan_uses_one_session_and_never_an_executor(self):
         with (

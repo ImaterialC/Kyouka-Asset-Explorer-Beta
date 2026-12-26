@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from src import raw_cleanup
 from src.asset_bundle import AssetBundle
 from src.asset_inventory import AssetInventory, INVENTORY_FILENAME
 from src.bundle_content_index import (
@@ -36,6 +37,7 @@ from src.dataminer import (
 )
 from src.files import CdbFile, MovieFile, SoundFile
 from src.gui import KyoukaAssetExplorerApp
+from src.failed_task_store import load_failed_records, save_failed_records
 from src.raw_cleanup import RawCleanup, RunCancellation, capture_outputs, note_output
 from src.path_safety import _normalize_resolved_path
 from src.process_control import ExternalProcessCancelledError
@@ -104,12 +106,37 @@ def _spawn_probe_convert_worker(payload):
 
 
 class PipelinedDataminerTests(unittest.TestCase):
+    def test_startup_exceptions_release_allocated_resources(self):
+        for failure in ("telemetry", "stage", "pool"):
+            with (
+                self.subTest(failure=failure), tempfile.TemporaryDirectory() as td,
+                patch("src.dataminer.RobustDownloader") as downloader,
+                patch("src.dataminer.ThreadPoolExecutor") as downloads,
+                patch("src.dataminer._StreamingStagePool") as stages,
+            ):
+                settings = RuntimeSettings(output_dir=td)
+                inspect, convert = Mock(), Mock()
+                stages.side_effect = [inspect, RuntimeError("pool") if failure == "pool" else convert]
+                callbacks = DatamineCallbacks()
+                if failure != "pool":
+                    setattr(callbacks, f"on_{failure}", Mock(side_effect=RuntimeError(failure)))
+                with self.assertRaisesRegex(RuntimeError, failure):
+                    Dataminer(version=100, settings=settings)._run_pipeline(
+                        sounds=[SoundFile("v/a.awb", "hash", 5, base_dir=Path(td))],
+                        movies=[], bundles=[], settings=settings, workers=1,
+                        file_filter="", literal=False, callbacks=callbacks,
+                    )
+                downloader.return_value.close.assert_called_once_with()
+                if failure != "telemetry":
+                    for pool in [downloads.return_value, inspect] + ([convert] if failure == "stage" else []):
+                        pool.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+
     def test_cleanup_requires_fresh_verified_outputs_and_a_clean_terminal_run(self):
         for scenario in (
             "success", "off", "skip", "zero", "disabled", "worker_error", "partial",
             "missing", "changed", "output_changed", "late_cancel", "scan", "inventory",
             "shutdown", "plain_event", "missing_identity", "bad_local",
-            "inventory_open", "locked", "retry", "ambiguous", "late_failure",
+            "inventory_open", "locked", "retry", "ambiguous", "late_failure", "during_digest",
         ):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
@@ -165,6 +192,23 @@ class PipelinedDataminerTests(unittest.TestCase):
                     if stage == "convert" and scenario == "late_cancel":
                         cancel.set()
 
+                integrity = raw_cleanup._local_file_integrity
+                digests = 0
+
+                def verify(*args, integrity=integrity, queue_path=queue, **kwargs):
+                    nonlocal digests
+                    digests += 1
+                    if scenario == "during_digest" and digests == 2:
+                        def enqueue(queue_path=queue_path, raw_path=raw.raw_path):
+                            load_failed_records(queue_path)
+                            save_failed_records(queue_path, [{"raw_path": raw_path}])
+
+                        writer = threading.Thread(target=enqueue, daemon=True)
+                        writer.start()
+                        writer.join(5)
+                        self.assertFalse(writer.is_alive(), "queue blocked during verification")
+                    return integrity(*args, **kwargs)
+
                 original_shutdown = _StreamingStagePool.shutdown
 
                 def shutdown(pool, **kwargs):
@@ -174,8 +218,8 @@ class PipelinedDataminerTests(unittest.TestCase):
 
                 original_unlink = Path.unlink
 
-                def unlink(path, *args, **kwargs):
-                    if scenario == "locked" and path.resolve() == raw.path.resolve():
+                def unlink(path, *args, scenario=scenario, raw_path=raw.path, **kwargs):
+                    if scenario == "locked" and path.resolve() == raw_path.resolve():
                         raise PermissionError("in use")
                     return original_unlink(path, *args, **kwargs)
 
@@ -187,6 +231,7 @@ class PipelinedDataminerTests(unittest.TestCase):
                     patch.object(SoundFile, "convert", convert),
                     patch.object(Dataminer, "preview_targets", return_value=preview),
                     patch.object(Path, "unlink", unlink),
+                    patch.object(raw_cleanup, "_local_file_integrity", verify),
                     patch.object(_StreamingStagePool, "shutdown", shutdown),
                 ):
                     callbacks = DatamineCallbacks(
@@ -217,6 +262,8 @@ class PipelinedDataminerTests(unittest.TestCase):
                     self.assertTrue(cancel.is_set())
                 else:
                     self.assertEqual(raw.path.read_bytes(), b"newer" if scenario == "changed" else b"valid")
+                if scenario == "during_digest":
+                    self.assertEqual(load_failed_records(queue), [{"raw_path": raw.raw_path}])
                 if scenario == "locked":
                     self.assertTrue(any("in use" in line for line in logs))
                     self.assertEqual((result.converted, result.failed_converts), (1, 0))
@@ -603,7 +650,7 @@ class PipelinedDataminerTests(unittest.TestCase):
                             "container": "assets/sample_text.txt",
                             "name_error": "",
                             "japanese_texts": [
-                                {"field_path": "m_Script", "source_text": "こんにちは"}
+                                {"field_path": "m_Script", "source_text": "\u3053\u3093\u306b\u3061\u306f"}
                             ],
                         }
                     ],
@@ -1481,7 +1528,7 @@ class PipelinedDataminerTests(unittest.TestCase):
                 data = SimpleNamespace(m_Name=name, m_Script=pptr)
                 tree = {
                     "m_Name": name,
-                    "recordList": [{"time": 0.0, "text": "こんにちは"}],
+                    "recordList": [{"time": 0.0, "text": "\u3053\u3093\u306b\u3061\u306f"}],
                 }
                 return SimpleNamespace(
                     type=SimpleNamespace(name="MonoBehaviour"),

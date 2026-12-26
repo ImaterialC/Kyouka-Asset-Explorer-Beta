@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import stat
 import threading
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -171,16 +171,10 @@ class RawCleanup:
             self._written.add(dest)
         self.outputs[id(item)] = outputs
 
-    def remove_verified(
-        self,
+    @staticmethod
+    def _pending_paths(
         failures: list[dict[str, Any]],
-        warn: Callable[[str], None],
-        cancel: threading.Event,
-    ) -> None:
-        """Hold the retry queue lock in the caller until the last unlink."""
-        if self.blocked or not isinstance(cancel, RunCancellation):
-            warn("Cleanup skipped: unsafe tracking state or missing cancellation gate.")
-            return
+    ) -> tuple[set[str], set[Path]]:
         pending: set[str] = set()
         local: set[Path] = set()
         for record in failures:
@@ -190,14 +184,38 @@ class RawCleanup:
                 or "\0" in record[k] or ".." in Path(record[k]).parts
                 for k in keys
             ):
-                warn("Cleanup skipped: malformed failed-task identity.")
-                return
+                raise ValueError("malformed failed-task identity")
             if "raw_path" in keys:
                 pending.add(record["raw_path"].replace(chr(92), "/").casefold())
             if "local_path" in keys:
                 local.add(_normalize_resolved_path(Path(record["local_path"]).resolve()))
+        return pending, local
+
+    def _check_outputs(self, key: int) -> None:
+        for name, stamp in self.outputs[key]:
+            dest = self._checked_path(Path(name))
+            if dest in self._raw_paths or dest in self._shared or _stamp(dest) != stamp:
+                raise ValueError("output changed or is shared")
+
+    def remove_verified(
+        self,
+        failures: list[dict[str, Any]],
+        warn: Callable[[str], None],
+        cancel: threading.Event,
+        *,
+        locked_failures: Callable[[], AbstractContextManager[list[dict[str, Any]]]] | None = None,
+    ) -> None:
+        """Hash outside queue locks, then revalidate under the writer lock."""
+        if self.blocked or not isinstance(cancel, RunCancellation):
+            warn("Cleanup skipped: unsafe tracking state or missing cancellation gate.")
+            return
+        try:
+            pending, local = self._pending_paths(failures)
+        except ValueError as exc:
+            warn(f"Cleanup skipped: {exc}.")
+            return
         committed = False
-        for key, outputs in self.outputs.items():
+        for key in self.outputs:
             if cancel.is_set():
                 return
             original = self.originals[key]
@@ -205,25 +223,36 @@ class RawCleanup:
             if original.raw_key in pending or path in local:
                 continue
             try:
-                for name, stamp in outputs:
-                    dest = self._checked_path(Path(name))
-                    if dest in self._raw_paths or dest in self._shared or _stamp(dest) != stamp:
-                        raise ValueError("output changed or is shared")
+                self._check_outputs(key)
                 self._checked_path(path)
                 digest = _local_file_integrity(
                     path, expected_size=original.stamp[2], manifest_content_md5=""
                 )[2]
-                if digest != original.digest or original.stamp != _stamp(self._checked_path(path)):
+                if digest != original.digest:
                     raise ValueError("download changed")
-                # Remain cancellable through verification, right up to the
-                # first irreversible operation. GUI cancellation and close use
-                # the same gate and cannot turn a committed run into a cancel.
-                if not committed:
-                    if not cancel.commit_cleanup():
+            except (OSError, ValueError, RuntimeError) as exc:
+                warn(f"Kept raw file {path}: {exc}")
+                continue
+
+            if cancel.is_set():
+                return
+            try:
+                with locked_failures() if locked_failures else nullcontext(failures) as latest:
+                    current, current_local = self._pending_paths(latest)
+                    if original.raw_key in current or path in current_local:
+                        continue
+                    self._check_outputs(key)
+                    if original.stamp != _stamp(self._checked_path(path)):
+                        raise ValueError("download changed")
+                    # Remain cancellable through verification, right up to the
+                    # first irreversible operation. GUI cancellation and close use
+                    # the same gate and cannot turn a committed run into a cancel.
+                    if not committed:
+                        if not cancel.commit_cleanup():
+                            return
+                        committed = True
+                    if cancel.is_set():
                         return
-                    committed = True
-                if cancel.is_set():
-                    return
-                path.unlink()
+                    path.unlink()
             except (OSError, ValueError, RuntimeError) as exc:
                 warn(f"Kept raw file {path}: {exc}")

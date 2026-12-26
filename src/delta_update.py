@@ -7,12 +7,12 @@ import re
 import sqlite3
 import tempfile
 import threading
-import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
+from .config import process_file_lock, staged_path
 from .download_handoff import is_cdb_or_sig_path
 from .files import CdbFile
 from .metadata_asset_links import MetadataAssetMatch
@@ -34,40 +34,9 @@ def _state_transaction_lock(path: Path) -> Iterator[None]:
     The lock file is deliberately persistent: unlinking it after release can
     let another process lock a different inode at the same path.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f"{path.name}.lock")
-    with _STATE_LOCK:
-        with lock_path.open("a+b") as lock_file:
-            if os.name == "nt":
-                import msvcrt
-
-                # msvcrt.locking can lock a byte range beyond EOF. Do not
-                # write an initialization byte here: competing processes may
-                # open the persistent lock file at the same time, and Windows
-                # can deny the later flush because of the other open handle.
-                lock_file.seek(0)
-                while True:
-                    try:
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        # LK_LOCK has a finite retry window on Windows. Poll
-                        # non-blocking instead so long DB snapshots cannot make
-                        # a healthy competing process fail after ten seconds.
-                        time.sleep(0.05)
-                try:
-                    yield
-                finally:
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    with _STATE_LOCK, process_file_lock(lock_path):
+        yield
 
 
 UNIT_RECORD_FIELDS: dict[str, tuple[str, ...]] = {
@@ -669,6 +638,17 @@ def export_changed_master_translation_entries(
         connection.close()
 
     output_path = Path(destination)
+    # Serialize the merge as well as publication so concurrent scans retain both sets.
+    try:
+        with process_file_lock(output_path.with_name(f".{output_path.name}.lock")):
+            return _merge_translation_export(output_path, entries)
+    except OSError:
+        return 0, None
+
+
+def _merge_translation_export(
+    output_path: Path, entries: list[dict[str, Any]],
+) -> tuple[int, Path | None]:
     existing_entries: list[dict[str, Any]] = []
     try:
         existing_data = json.loads(output_path.read_text(encoding="utf-8"))
@@ -714,9 +694,7 @@ def export_changed_master_translation_entries(
             merged[entry_id] = refreshed
             new_entries += 1
     all_entries = list(merged.values())
-    temporary = output_path.with_name(output_path.name + ".tmp")
-    try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+    with staged_path(output_path) as temporary:
         temporary.write_text(
             json.dumps(
                 {
@@ -731,11 +709,7 @@ def export_changed_master_translation_entries(
             ),
             encoding="utf-8",
         )
-        temporary.replace(output_path)
-    except OSError:
-        return 0, None
-    finally:
-        temporary.unlink(missing_ok=True)
+        os.replace(temporary, output_path)
     return new_entries, output_path
 
 
@@ -879,18 +853,18 @@ def _load_state(path: Path) -> dict[str, Any]:
         "pending_master_translation_records": list,
         "pending_targets": list,
     }
-    for field, expected_type in expected_fields.items():
-        if field not in raw:
+    for field_name, expected_type in expected_fields.items():
+        if field_name not in raw:
             continue
-        value = raw[field]
+        value = raw[field_name]
         if not isinstance(value, expected_type):
             raise RuntimeError(
-                f"Delta state field {field!r} must be {expected_type.__name__}; "
+                f"Delta state field {field_name!r} must be {expected_type.__name__}; "
                 f"refusing to reset pending work: {path}"
             )
         if expected_type is list and any(not isinstance(item, Mapping) for item in value):
             raise RuntimeError(
-                f"Delta state field {field!r} contains a non-object entry; "
+                f"Delta state field {field_name!r} contains a non-object entry; "
                 f"refusing to reset pending work: {path}"
             )
     return raw

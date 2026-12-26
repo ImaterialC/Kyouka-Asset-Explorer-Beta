@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,25 @@ from unittest.mock import patch
 import src.config as config_module
 
 
+def _save_settings(path, workers):
+    settings = config_module.RuntimeSettings(max_workers=workers, output_dir=str(workers))
+    for _ in range(5):
+        settings.save(path)
+
+
 class SettingsMigrationTests(unittest.TestCase):
+    def test_spawned_saves_publish_one_complete_settings_object(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "kyouka_config.json"
+            with multiprocessing.get_context("spawn").Pool(2, maxtasksperchild=1) as pool:
+                pool.starmap_async(_save_settings, [(path, 2), (path, 3)]).get(timeout=30)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn(data["max_workers"], (2, 3))
+            self.assertEqual(data["output_dir"], str(data["max_workers"]))
+            self.assertEqual((path.parent / ".kyouka_config.json.lock").stat().st_size, 0)
+            self.assertFalse(list(path.parent.glob("*.tmp")))
+
+
     def test_non_object_config_root_falls_back_without_crashing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "kyouka_config.json"
