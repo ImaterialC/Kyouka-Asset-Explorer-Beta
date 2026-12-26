@@ -1,0 +1,429 @@
+def _compute_fingerprint(
+    *,
+    mode: str,
+    file_digests: Sequence[tuple[str, int, str]],
+    unitypy_version: str,
+    unity_version: str,
+    api_available: bool,
+) -> str:
+    payload = {
+        "schema": 1,
+        "mode": mode,
+        "unitypy_version": unitypy_version,
+        "unity_version": unity_version,
+        "api_available": bool(api_available),
+        "files": [
+            {"name": name, "size": size, "sha256": sha}
+            for name, size, sha in file_digests
+        ],
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"{mode}:{hashlib.sha256(encoded).hexdigest()}"
+
+
+def preflight_typetree_path(
+    typetree_path: Path | str | None,
+    *,
+    strict: bool = False,
+) -> TypeTreeProvider:
+    """Fast UI preflight using lstat(), bounded scandir, and find_spec() only.
+
+    Performs zero file opens/reads, zero SHA-256 hashing, and zero ``import UnityPy``.
+    """
+    raw = str(typetree_path or "").strip()
+    if not raw:
+        return DISABLED_TYPETREE_PROVIDER
+
+    try:
+        root = Path(raw).expanduser()
+        mode, files = _discover_provider_files(root)
+        total_bytes = 0
+        for file_path in files:
+            if _is_reparse_or_symlink(file_path):
+                raise TypeTreeProviderError(
+                    f"Symlink/reparse TypeTree file is not allowed: {file_path}"
+                )
+            st = file_path.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                raise TypeTreeProviderError(
+                    f"TypeTree entry is not a regular file: {file_path}"
+                )
+            if st.st_size > MAX_TYPETREE_FILE_BYTES:
+                raise TypeTreeProviderError(
+                    f"TypeTree file exceeds maximum size ({MAX_TYPETREE_FILE_BYTES} bytes): {file_path.name}"
+                )
+            total_bytes += st.st_size
+            if total_bytes > MAX_TYPETREE_TOTAL_BYTES:
+                raise TypeTreeProviderError(
+                    f"Total TypeTree byte size exceeds cap ({MAX_TYPETREE_TOTAL_BYTES} bytes)."
+                )
+
+        if mode == "json":
+            return TypeTreeProvider(
+                mode="json",
+                status="ready",
+                active=True,
+                typetree_path=str(root),
+                file_count=len(files),
+            )
+
+        try:
+            has_unitypy_spec = importlib.util.find_spec("UnityPy") is not None
+        except Exception:
+            has_unitypy_spec = False
+        try:
+            has_api_spec = importlib.util.find_spec("TypeTreeGeneratorAPI") is not None
+        except Exception:
+            has_api_spec = False
+        if not has_unitypy_spec or not has_api_spec:
+            missing_label = "UnityPy" if not has_unitypy_spec else "TypeTreeGeneratorAPI"
+            return TypeTreeProvider(
+                mode="dummydll",
+                status="unavailable_dependency",
+                active=False,
+                typetree_path=str(root),
+                file_count=len(files),
+                warnings=(
+                    f"DummyDll TypeTree generation is unavailable ({missing_label} not installed); "
+                    "continuing without generated MonoBehaviour TypeTrees.",
+                ),
+            )
+        return TypeTreeProvider(
+            mode="dummydll",
+            status="ready",
+            active=True,
+            typetree_path=str(root),
+            file_count=len(files),
+        )
+    except TypeTreeProviderError as exc:
+        if strict:
+            raise
+        err_msg = str(exc)[:400]
+        return TypeTreeProvider(
+            mode="error",
+            status="error",
+            active=False,
+            typetree_path=raw,
+            warnings=(f"TypeTree provider error: {err_msg}",),
+            error=err_msg,
+        )
+    except OSError as exc:
+        if strict:
+            raise TypeTreeProviderError(str(exc)) from exc
+        err_msg = f"{type(exc).__name__}: {exc}"[:400]
+        return TypeTreeProvider(
+            mode="error",
+            status="error",
+            active=False,
+            typetree_path=raw,
+            warnings=(f"TypeTree provider error: {err_msg}",),
+            error=err_msg,
+        )
+
+
+def load_typetree_provider(
+    typetree_path: Path | str | None,
+    *,
+    unity_version: str = "",
+    strict: bool = False,
+) -> TypeTreeProvider:
+    """Load and validate an opt-in read-only TypeTree JSON or DummyDll provider.
+
+    When ``typetree_path`` is empty/None, returns ``DISABLED_TYPETREE_PROVIDER``
+    with ``typetree_fingerprint == ""``.
+    When ``strict=False`` (default for runtime/pipeline), configuration errors
+    return a ``status="error"`` provider with bounded message instead of
+    crashing raw downloads.
+    """
+    raw = str(typetree_path or "").strip()
+    if not raw:
+        return DISABLED_TYPETREE_PROVIDER
+
+    caps = _detect_unitypy_capabilities()
+    unitypy_ver = str(caps["unitypy_version"])
+    resolved_unity_ver = str(
+        unity_version or caps["fallback_unity_version"] or DEFAULT_FALLBACK_UNITY_VERSION
+    ).strip()
+
+    try:
+        root = Path(raw).expanduser()
+        mode, files = _discover_provider_files(root)
+        stat_stamps = _stat_stamps_for_paths(files)
+        caps_key = tuple(sorted((str(k), repr(v)) for k, v in caps.items()))
+        limits_key = (
+            MAX_TYPETREE_FILES,
+            MAX_TYPETREE_SCAN_ENTRIES,
+            MAX_TYPETREE_FILE_BYTES,
+            MAX_TYPETREE_TOTAL_BYTES,
+            MAX_TYPETREE_DEFINITIONS,
+            MAX_TYPETREE_NODES_PER_TYPE,
+            MAX_TYPETREE_TOTAL_NODES,
+            MAX_TYPETREE_NODE_DEPTH,
+        )
+        cache_key = (mode, str(root), resolved_unity_ver, stat_stamps, caps_key, limits_key)
+        if stat_stamps is not None:
+            with _CACHE_LOCK:
+                cached_provider = _PROVIDER_CACHE.get(cache_key)
+                if cached_provider is not None:
+                    _PROVIDER_CACHE.move_to_end(cache_key)
+            if cached_provider is not None and _digests_match(cached_provider._file_digests):
+                return cached_provider
+
+        total_bytes = 0
+        file_digests: list[tuple[str, int, str]] = []
+
+        if mode == "json":
+            definitions: dict[tuple[str, str], tuple[dict[str, Any], ...]] = {}
+            total_nodes = 0
+            for file_path in files:
+                size, sha, raw_bytes = _hash_and_read_bounded_file(
+                    file_path,
+                    max_file_bytes=MAX_TYPETREE_FILE_BYTES,
+                    read_bytes=True,
+                )
+                total_bytes += size
+                if total_bytes > MAX_TYPETREE_TOTAL_BYTES:
+                    raise TypeTreeProviderError(
+                        f"Total TypeTree byte size exceeds cap ({MAX_TYPETREE_TOTAL_BYTES} bytes)."
+                    )
+                file_digests.append((file_path.name, size, sha))
+                if raw_bytes is None:
+                    raise TypeTreeProviderError(
+                        f"Failed to read JSON TypeTree bytes: {file_path.name}"
+                    )
+                try:
+                    decoded = raw_bytes.decode("utf-8-sig")
+                    parsed = json.loads(decoded)
+                except (UnicodeDecodeError, ValueError, RecursionError, MemoryError) as exc:
+                    raise TypeTreeProviderError(
+                        f"Invalid JSON TypeTree file {file_path.name}: {exc}"
+                    ) from exc
+
+                raw_defs = _parse_json_typetree_payload(parsed, file_path.name)
+                for assembly, fullname, raw_nodes in raw_defs:
+                    norm_assembly = _normalize_assembly_key(assembly)
+                    if not norm_assembly:
+                        raise TypeTreeProviderError(
+                            f"{file_path.name}: TypeTree definition for '{fullname or '(unknown)'}' has empty assembly name."
+                        )
+                    if not fullname:
+                        raise TypeTreeProviderError(
+                            f"{file_path.name}: TypeTree definition for assembly '{assembly}' has empty class fullname."
+                        )
+                    key = (norm_assembly, fullname)
+                    if key in definitions:
+                        raise TypeTreeProviderError(
+                            f"Ambiguous duplicate TypeTree definition for ({assembly}, {fullname}) in {file_path.name}."
+                        )
+                    if len(definitions) >= MAX_TYPETREE_DEFINITIONS:
+                        raise TypeTreeProviderError(
+                            f"TypeTree definition count exceeds cap ({MAX_TYPETREE_DEFINITIONS})."
+                        )
+                    norm_nodes = _validate_and_normalize_nodes(
+                        raw_nodes,
+                        assembly=assembly,
+                        fullname=fullname,
+                    )
+                    total_nodes += len(norm_nodes)
+                    if total_nodes > MAX_TYPETREE_TOTAL_NODES:
+                        raise TypeTreeProviderError(
+                            f"Aggregate TypeTree node count exceeds cap ({MAX_TYPETREE_TOTAL_NODES})."
+                        )
+                    definitions[key] = norm_nodes
+
+            if not definitions:
+                raise TypeTreeProviderError(
+                    f"JSON TypeTree provider contains zero type definitions: {root}"
+                )
+
+            fp = _compute_fingerprint(
+                mode="json",
+                file_digests=file_digests,
+                unitypy_version=unitypy_ver,
+                unity_version=resolved_unity_ver,
+                api_available=True,
+            )
+            provider = TypeTreeProvider(
+                mode="json",
+                status="ready",
+                active=True,
+                typetree_path=str(root),
+                typetree_fingerprint=fp,
+                unitypy_version=unitypy_ver,
+                unity_version=resolved_unity_ver,
+                file_count=len(files),
+                definition_count=len(definitions),
+                _json_definitions=definitions,
+                _file_digests=tuple(
+                    (path, size, sha) for path, (_, size, sha) in zip(files, file_digests)
+                ),
+            )
+            post_stamps = _stat_stamps_for_paths(files)
+            if post_stamps is not None and post_stamps == stat_stamps:
+                with _CACHE_LOCK:
+                    _cache_put(
+                        _PROVIDER_CACHE,
+                        cache_key,
+                        provider,
+                        MAX_TYPETREE_PROVIDER_CACHE_ENTRIES,
+                    )
+            return provider
+
+        # mode == "dummydll"
+        dll_digests: list[tuple[Path, int, str]] = []
+        for file_path in files:
+            size, sha, _ = _hash_and_read_bounded_file(
+                file_path,
+                max_file_bytes=MAX_TYPETREE_FILE_BYTES,
+                read_bytes=False,
+            )
+            total_bytes += size
+            if total_bytes > MAX_TYPETREE_TOTAL_BYTES:
+                raise TypeTreeProviderError(
+                    f"Total DummyDll byte size exceeds cap ({MAX_TYPETREE_TOTAL_BYTES} bytes)."
+                )
+            file_digests.append((file_path.name, size, sha))
+            dll_digests.append((file_path, size, sha))
+
+        api_ready = bool(
+            caps["unitypy_installed"]
+            and caps["has_env_typetree_generator"]
+            and caps["has_typetree_generator_cls"]
+            and caps["has_get_nodes_up"]
+            and caps["has_load_dll"]
+            and caps["has_typetree_generator_api"]
+        )
+        fp = _compute_fingerprint(
+            mode="dummydll",
+            file_digests=file_digests,
+            unitypy_version=unitypy_ver,
+            unity_version=resolved_unity_ver,
+            api_available=api_ready,
+        )
+        if not api_ready:
+            missing_parts: list[str] = []
+            if not caps["unitypy_installed"]:
+                missing_parts.append("UnityPy")
+            elif not caps["has_typetree_generator_api"]:
+                missing_parts.append("TypeTreeGeneratorAPI")
+            elif not caps["has_env_typetree_generator"]:
+                missing_parts.append("UnityPy.Environment.typetree_generator")
+            else:
+                missing_parts.append("UnityPy.helpers.TypeTreeGenerator")
+            missing_label = ", ".join(missing_parts)
+            provider = TypeTreeProvider(
+                mode="dummydll",
+                status="unavailable_dependency",
+                _file_digests=tuple(dll_digests),
+                active=False,
+                typetree_path=str(root),
+                typetree_fingerprint=fp,
+                unitypy_version=unitypy_ver,
+                unity_version=resolved_unity_ver,
+                file_count=len(files),
+                warnings=(
+                    f"DummyDll TypeTree generation is unavailable ({missing_label} not installed); "
+                    "continuing without generated MonoBehaviour TypeTrees.",
+                ),
+            )
+        else:
+            provider = TypeTreeProvider(
+                mode="dummydll",
+                status="ready",
+                active=True,
+                typetree_path=str(root),
+                typetree_fingerprint=fp,
+                unitypy_version=unitypy_ver,
+                unity_version=resolved_unity_ver,
+                file_count=len(files),
+                _dll_paths=files,
+                _file_digests=tuple(dll_digests),
+            )
+        post_stamps = _stat_stamps_for_paths(files)
+        if post_stamps is not None and post_stamps == stat_stamps:
+            with _CACHE_LOCK:
+                _cache_put(
+                    _PROVIDER_CACHE,
+                    cache_key,
+                    provider,
+                    MAX_TYPETREE_PROVIDER_CACHE_ENTRIES,
+                )
+        return provider
+    except TypeTreeProviderError as exc:
+        if strict:
+            raise
+        err_msg = str(exc)[:400]
+        err_fp = (
+            "error:"
+            + hashlib.sha256(
+                f"{raw}|{unitypy_ver}|{resolved_unity_ver}|{err_msg}".encode("utf-8")
+            ).hexdigest()
+        )
+        return TypeTreeProvider(
+            mode="error",
+            status="error",
+            active=False,
+            typetree_path=raw,
+            typetree_fingerprint=err_fp,
+            unitypy_version=unitypy_ver,
+            unity_version=resolved_unity_ver,
+            warnings=(f"TypeTree provider error: {err_msg}",),
+            error=err_msg,
+        )
+    except (OSError, MemoryError, RecursionError) as exc:
+        if strict:
+            raise TypeTreeProviderError(str(exc)) from exc
+        err_msg = f"{type(exc).__name__}: {exc}"[:400]
+        err_fp = (
+            "error:"
+            + hashlib.sha256(
+                f"{raw}|{unitypy_ver}|{resolved_unity_ver}|{err_msg}".encode("utf-8")
+            ).hexdigest()
+        )
+        return TypeTreeProvider(
+            mode="error",
+            status="error",
+            active=False,
+            typetree_path=raw,
+            typetree_fingerprint=err_fp,
+            unitypy_version=unitypy_ver,
+            unity_version=resolved_unity_ver,
+            warnings=(f"TypeTree provider error: {err_msg}",),
+            error=err_msg,
+        )
+
+
+def resolve_typetree_fingerprint(
+    typetree_path: Path | str | None,
+    *,
+    unity_version: str = "",
+) -> str:
+    """Return deterministic cache-freshness fingerprint ('' when disabled)."""
+    raw = str(typetree_path or "").strip()
+    if not raw:
+        return ""
+    return load_typetree_provider(raw, unity_version=unity_version, strict=False).typetree_fingerprint
+
+
+__all__ = [
+    "DISABLED_TYPETREE_PROVIDER",
+    "DummyDllTypeTreeGeneratorAdapter",
+    "JsonTypeTreeGenerator",
+    "MAX_TYPETREE_DEFINITIONS",
+    "MAX_TYPETREE_FILES",
+    "MAX_TYPETREE_FILE_BYTES",
+    "MAX_TYPETREE_GENERATOR_CACHE_ENTRIES",
+    "MAX_TYPETREE_NODES_PER_TYPE",
+    "MAX_TYPETREE_NODE_DEPTH",
+    "MAX_TYPETREE_PROVIDER_CACHE_ENTRIES",
+    "MAX_TYPETREE_SCAN_ENTRIES",
+    "MAX_TYPETREE_TOTAL_BYTES",
+    "MAX_TYPETREE_TOTAL_NODES",
+    "TypeTreeProvider",
+    "TypeTreeProviderError",
+    "clear_typetree_caches",
+    "load_typetree_provider",
+    "preflight_typetree_path",
+    "resolve_env_unity_version",
+    "resolve_typetree_fingerprint",
+]

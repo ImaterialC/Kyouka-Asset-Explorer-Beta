@@ -1,0 +1,478 @@
+    def test_visible_ui_hides_robo_ninon_while_preserving_internal_key(self) -> None:
+        self.assertEqual(
+            MASTER_DB_PROVIDER_LABELS,
+            (
+                ("Official Direct CDN (0003.cdb)", "official_cdb"),
+                ("Third-Party Mirror", MASTER_DB_SOURCE_ROBO_NINON),
+                ("Custom URL", "custom"),
+            ),
+        )
+        short, detail = KyoukaAssetExplorerApp._format_master_db_badge_status(
+            MASTER_DB_SOURCE_ROBO_NINON, {}
+        )
+        self.assertEqual(short, "OK (Third-Party Mirror)")
+        self.assertNotIn("Robo Ninon", short)
+        self.assertNotIn("Robo Ninon", detail)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            legacy_db = root / "master.db"
+            legacy_db.write_bytes(b"sqlite")
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_ROBO_NINON)
+            app.master_db_status_var = FakeValue("")
+            app.master_db_info_label = Mock()
+            app._set_metadata_availability = Mock()
+            fake_updater = Mock()
+            fake_updater.get_local_metadata.return_value = {
+                "source": "Robo Ninon",
+                "source_url": "https://roboninon.win/db/download",
+                "version": "10071800",
+            }
+            with (
+                patch("src.gui.MASTER_DB_PATH", legacy_db),
+                patch("src.gui.DatabaseUpdater", return_value=fake_updater),
+            ):
+                KyoukaAssetExplorerApp._refresh_master_db_status(app)
+            self.assertNotIn("Robo Ninon", app.master_db_status_var.get())
+            self.assertIn("Third-Party Mirror", app.master_db_status_var.get())
+
+    def test_stage2_pruned_builtin_presets_contract(self) -> None:
+        from src.asset_bundle import AssetBundle
+        from src.preset_resolver import resolve_preset_targets
+
+        expected_asset_presets = {
+            "Story Dialogue Scripts (storydata -> .json)": (
+                "storydata2_assetmanifest",
+                "storydata_1036001.unity3d",
+                "storydata_still_103600701.unity3d",
+            ),
+            "Movie Subtitles (storydata_movie_)": (
+                "storydata2_assetmanifest",
+                "storydata_movie_210800901.unity3d",
+                "storydata_1036001.unity3d",
+            ),
+            "UI & System Text (consttext)": (
+                "consttext2_assetmanifest",
+                "consttext_consttext.unity3d",
+                "consttext_other.unity3d",
+            ),
+            "NGUI UI Texture Atlases (atlasngui)": (
+                "atlasngui2_assetmanifest",
+                "atlasngui_ui.unity3d",
+                "other_atlasngui.unity3d",
+            ),
+            "Story & Bond CG Illustrations (storydata_still_*)": (
+                "storydata2_assetmanifest",
+                "storydata_still_103600701.unity3d",
+                "storydata_spine_still_103600701.unity3d",
+            ),
+            "Visual Novel Backgrounds (bg_bg_*)": (
+                "bg2_assetmanifest",
+                "bg_bg_500001.unity3d",
+                "bg_still_unit_103631.unity3d",
+            ),
+            "Spine2D Chibi Rigs (spine)": (
+                "spine2_assetmanifest",
+                "spine_sdnormal_103631.unity3d",
+                "other_spine_103631.unity3d",
+            ),
+        }
+        expected_media_presets = {
+            "Character Voice Audio (v/ - vo_*)": (
+                "SoundManifest",
+                "soundmanifest",
+                "v/",
+                PresetCapabilityKind.SOUND,
+                "vo_cmn_103601.awb",
+                "bgm_0001.awb",
+            ),
+            "Background Music / BGM (b/ - bgm_*)": (
+                "SoundManifest",
+                "soundmanifest",
+                "b/",
+                PresetCapabilityKind.SOUND,
+                "bgm_0001.awb",
+                "se_btl_001.acb",
+            ),
+            "Sound Effects / SE (s/ - se_*)": (
+                "SoundManifest",
+                "soundmanifest",
+                "s/",
+                PresetCapabilityKind.SOUND,
+                "se_btl_001.acb",
+                "amb_adv_bugs_noise_01.acb",
+            ),
+            "Union Burst Cut-Ins (m/ - cutin_*)": (
+                "MovieManifest",
+                "movie2manifest",
+                "m/",
+                PresetCapabilityKind.MOVIE,
+                "cutin_103601.usm",
+                "story_000044201.usm",
+            ),
+            "Story Cutscene Videos (m/ - story_*)": (
+                "MovieManifest",
+                "movie2manifest",
+                "m/",
+                PresetCapabilityKind.MOVIE,
+                "story_000044201.usm",
+                "cutin_103601.usm",
+            ),
+        }
+
+        by_label = {preset["label"]: preset for preset in PRESETS}
+        self.assertEqual(len(PRESETS), 15)
+        self.assertEqual(PRESETS[0].get("target_family"), "cdb")
+        self.assertEqual(PRESETS[-1].get("manifest_filter"), "__CUSTOM__")
+        for removed in ("card2_assetmanifest", "hatsune", "shiori", "mypage", "icon2_assetmanifest", "unit2_assetmanifest"):
+            self.assertFalse(any(removed in str(p) for p in PRESETS), f"Unexpected legacy token {removed!r}")
+
+        for label, (manifest_name, good_name, bad_name) in expected_asset_presets.items():
+            with self.subTest(label=label):
+                self.assertIn(label, by_label)
+                preset = by_label[label]
+                self.assertEqual(preset["cdn"], "a/")
+                self.assertEqual(preset["file_filter"], "")
+                self.assertTrue(preset["assetbundle_filter"])
+                self.assertEqual(
+                    resolve_preset_capability(preset).kind,
+                    PresetCapabilityKind.ASSET_BUNDLE,
+                )
+                re.compile(preset["manifest_filter"])
+                re.compile(preset["assetbundle_filter"])
+
+                class FakeManifest:
+                    def __init__(self, m_name: str, names: tuple[str, ...]) -> None:
+                        self.name = m_name
+                        self._bundles = [
+                            AssetBundle(f"a/{n}", "hash", 123, manifest_name=m_name)
+                            for n in names
+                        ]
+
+                    def get_files(self, pattern: str = "") -> list[AssetBundle]:
+                        return [
+                            b for b in self._bundles
+                            if not pattern or re.search(pattern, b.name)
+                        ]
+
+                FakeManifest.__name__ = "Manifest"
+                resolution = resolve_preset_targets(
+                    preset,
+                    [FakeManifest(manifest_name, (good_name, bad_name))],
+                )
+                self.assertEqual(resolution.total_targets, 1)
+                self.assertEqual(resolution.manifest_names, (manifest_name,))
+
+        for label, (m_kind, manifest_name, cdn, cap_kind, good_name, bad_name) in expected_media_presets.items():
+            with self.subTest(label=label):
+                self.assertIn(label, by_label)
+                preset = by_label[label]
+                self.assertEqual(preset["cdn"], cdn)
+                self.assertEqual(preset["assetbundle_filter"], "")
+                self.assertTrue(preset["file_filter"])
+                self.assertEqual(resolve_preset_capability(preset).kind, cap_kind)
+                re.compile(preset["manifest_filter"])
+                re.compile(preset["file_filter"])
+
+                class FakeMediaManifest:
+                    def __init__(self, m_name: str, root: str, names: tuple[str, ...]) -> None:
+                        self.name = m_name
+                        self._items = [
+                            SimpleNamespace(name=n, raw_path=f"{root}{n}") for n in names
+                        ]
+
+                    def get_files(self, pattern: str = "") -> list[object]:
+                        return [
+                            item for item in self._items
+                            if not pattern or re.search(pattern, item.name)
+                        ]
+
+                FakeMediaManifest.__name__ = m_kind
+                resolution = resolve_preset_targets(
+                    preset,
+                    [FakeMediaManifest(manifest_name, cdn, (good_name, bad_name))],
+                )
+                self.assertEqual(resolution.total_targets, 1)
+                self.assertEqual(resolution.manifest_names, (manifest_name,))
+
+    def test_real_tk_cdb_panel_renders_12_categories_toggles_and_legacy_apply(self) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+        from src.cdb_anchor_map import EXPORT_CATEGORIES
+        from src.ui.download_right_panel import (
+            CDB_EXPORT_CATEGORY_LABELS,
+            build_download_right_panel,
+        )
+
+        self.assertEqual(
+            tuple(key for key, _lbl in CDB_EXPORT_CATEGORY_LABELS),
+            EXPORT_CATEGORIES,
+        )
+
+        try:
+            root = tk.Tk()
+            root.withdraw()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+
+        try:
+            container = ttk.Frame(root)
+            container.pack(fill="both", expand=True)
+            tooltip_callbacks = {}
+            panel = build_download_right_panel(
+                container,
+                colors={
+                    "surface": "#FFFFFF",
+                    "surface_alt": "#F5F2FB",
+                    "text": "#221E33",
+                    "muted": "#6F6782",
+                    "accent": "#9474C8",
+                    "success": "#438866",
+                    "gold": "#9A6700",
+                },
+                cdn_path_choices=[("a/ — Unity AssetBundles", "a/")],
+                bundle_content_options={"All supported": "all"},
+                initial_filter_scope="Manifest + Bundle",
+                initial_mode="skip",
+                on_manual_filter_edit=lambda: None,
+                on_validate_filters=lambda: None,
+                on_content_profile_changed=lambda: None,
+                on_quick_mode_changed=lambda: None,
+                on_quick_conv_toggled=lambda: None,
+                on_push_quick_settings=lambda: None,
+                on_run_delta=lambda: None,
+                on_run_cdb_local=lambda: None,
+                bind_tooltip=lambda widget, callback: tooltip_callbacks.__setitem__(widget, callback),
+            )
+            panel.apply_capability(resolve_preset_capability(PRESETS[0]))
+            root.update_idletasks()
+
+            self.assertEqual(tuple(panel.cdb_category_checks.keys()), EXPORT_CATEGORIES)
+            self.assertEqual(len(panel.cdb_category_checks), 12)
+            self.assertIn("12 CDB Categories", str(panel.cdb_export_nonstory_check.cget("text")))
+            export_tip = tooltip_callbacks[panel.cdb_export_nonstory_check](None)
+            self.assertIn("Talent / Knight", export_tip)
+            self.assertIn("Abyss / Deep", export_tip)
+            self.assertNotIn("[optional]", export_tip)
+            local_run_tip = tooltip_callbacks[panel.btn_cdb_local_run](None)
+            self.assertIn("C1/C2/C3/M-04A", local_run_tip)
+            self.assertIn("all 12 categories", local_run_tip)
+            self.assertNotIn("Phase C2 non-Story export", local_run_tip)
+            # Verify 4x3 grid coordinates (rows 1..3, cols 0..3)
+            coords = [
+                (
+                    int(panel.cdb_category_checks[cat].grid_info()["row"]),
+                    int(panel.cdb_category_checks[cat].grid_info()["column"]),
+                )
+                for cat in EXPORT_CATEGORIES
+            ]
+            self.assertEqual(
+                coords,
+                [(1 + idx // 4, idx % 4) for idx in range(12)],
+            )
+            self.assertEqual(len(panel.cdb_category_toggle_buttons), 2)
+            self.assertEqual(
+                [str(btn.cget("text")) for btn in panel.cdb_category_toggle_buttons],
+                ["Select All", "None"],
+            )
+
+            # Toggle buttons disabled until export_nonstory is enabled
+            for btn in panel.cdb_category_toggle_buttons:
+                self.assertEqual(str(btn.cget("state")), "disabled")
+
+            panel.cdb_export_nonstory_check.invoke()
+            root.update_idletasks()
+            for btn in panel.cdb_category_toggle_buttons:
+                self.assertEqual(str(btn.cget("state")), "normal")
+
+            btn_all, btn_none = panel.cdb_category_toggle_buttons
+            btn_none.invoke()
+            self.assertEqual([k for k, v in panel.cdb_category_vars.items() if v.get()], [])
+
+            btn_all.invoke()
+            self.assertEqual(
+                [k for k, v in panel.cdb_category_vars.items() if v.get()],
+                list(EXPORT_CATEGORIES),
+            )
+
+            # _collect_cdb_panel_options forwards selected C3 categories
+            btn_none.invoke()
+            panel.cdb_category_vars["item"].set(True)
+            panel.cdb_category_vars["furniture"].set(True)
+            panel.cdb_skip_signature_var.set(True)
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = root
+            app._download_right_panel = panel
+            opts = KyoukaAssetExplorerApp._collect_cdb_panel_options(app)
+            self.assertEqual(opts["categories"], ["item", "furniture"])
+
+            # Applying legacy 4-category recipe selects only those 4 categories
+            KyoukaAssetExplorerApp._apply_cdb_panel_fields(
+                app,
+                {
+                    "cdb_decode_sqlite": True,
+                    "cdb_export_nonstory": True,
+                    "cdb_export_categories": ["homescreen", "guildhouse", "skill", "monster"],
+                    "cdb_export_format": "csv",
+                    "cdb_skip_signature": True,
+                },
+            )
+            self.assertEqual(
+                [k for k, v in panel.cdb_category_vars.items() if v.get()],
+                ["homescreen", "guildhouse", "skill", "monster"],
+            )
+
+            # Applying legacy 10-category recipe selects only those 10 categories (leaving Option A cats unchecked)
+            legacy_10_cats = [
+                "homescreen",
+                "guildhouse",
+                "skill",
+                "monster",
+                "item",
+                "equipment",
+                "ex_equipment",
+                "furniture",
+                "caravan",
+                "profile_ui",
+            ]
+            KyoukaAssetExplorerApp._apply_cdb_panel_fields(
+                app,
+                {
+                    "cdb_decode_sqlite": True,
+                    "cdb_export_nonstory": True,
+                    "cdb_export_categories": legacy_10_cats,
+                    "cdb_export_format": "csv",
+                    "cdb_skip_signature": True,
+                },
+            )
+            self.assertEqual(
+                [k for k, v in panel.cdb_category_vars.items() if v.get()],
+                legacy_10_cats,
+            )
+        finally:
+            root.destroy()
+
+    def test_completion_dialog_formats_optional_missing_category_status(self) -> None:
+        from src.gui import KyoukaAssetExplorerApp
+        from src.ui.completion_dialog import DownloadCompleteDialog
+
+        cdb_info = {
+            "outcome": "complete",
+            "export_nonstory": True,
+            "export_dir": "out/cdb",
+            "by_category": {
+                "item": {"status": "resolved", "table_rows": 10, "exported_entries": 20},
+                "ex_equipment": {"status": "partial", "table_rows": 3, "exported_entries": 6},
+                "caravan": {"status": "optional_missing", "table_rows": 0, "exported_entries": 0},
+            },
+            "category_statuses": {
+                "item": "resolved",
+                "ex_equipment": "partial",
+                "caravan": "optional_missing",
+            },
+            "total_exported_entries": 26,
+            "warnings": [
+                "Optional table caravan_dish (caravan) is absent or empty; skipped.",
+                "Warning 2",
+                "Warning 3",
+                "Warning 4",
+                "Warning 5",
+            ],
+        }
+        lines = DownloadCompleteDialog._format_cdb_lines(cdb_info)
+        joined = "\n".join(lines)
+        self.assertIn("item=20", joined)
+        self.assertIn("ex_equipment=6 (partial)", joined)
+        self.assertIn("caravan=0 (optional_missing)", joined)
+        self.assertIn("Warnings:", joined)
+        self.assertIn("(+2 more)", joined)
+
+        gui_detail = KyoukaAssetExplorerApp._format_cdb_completion_detail(None, cdb_info)
+        self.assertIn("ex_equipment=6 (partial)", gui_detail)
+        self.assertIn("caravan=0 (optional_missing)", gui_detail)
+        self.assertIn("(+2 more)", gui_detail)
+
+    def test_story_capability_survives_movie_highlight_and_failed_verification(self):
+        app, panel = self._make_capability_app()
+        app.version_var = FakeValue("10071800")
+        app.notebook = Mock()
+        app.preview_tab = object()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_summary_var = FakeValue("")
+        app._run_in_background = Mock()
+        app._get_dataminer = Mock()
+        story = next(i for i, p in enumerate(app._preset_entries)
+                     if p["label"].startswith("Story Dialogue"))
+        movie = next(i for i, p in enumerate(app._preset_entries)
+                     if p["label"].startswith("Union Burst"))
+        entry = app._preset_entries[story]
+        app.preset_tree.selection_set(str(story))
+        app._on_preset_selected()
+        app._apply_selected_quick_preset()
+        app._run_in_background.call_args.kwargs["on_done"](("resolved", SimpleNamespace(
+            manifest_filter=entry["manifest_filter"], manifest_names=["storydata2_assetmanifest"],
+            total_targets=4,
+        )))
+        app.preset_tree.selection_set(str(movie))
+        app._on_preset_selected()
+        self.assertTrue(panel.selected_preset_notice_frame.mapped)
+        self.assertEqual(app._active_capability_profile().kind, PresetCapabilityKind.ASSET_BUNDLE)
+        self.assertEqual(app._effective_filters()[1], entry["assetbundle_filter"])
+        self.assertEqual(app._download_state.applied_label, entry["label"])
+        for start, method in ((app._start_preview, "preview_targets"), (app._start_download, "datamine")):
+            start()
+            task = app._run_in_background.call_args.args[0]
+            task(Mock(), threading.Event())
+            call = getattr(app._get_dataminer.return_value, method).call_args
+            self.assertEqual(call.kwargs["assetbundle_filter"], entry["assetbundle_filter"])
+            self.assertEqual(call.kwargs["cdn_path_filter"], "a/")
+        app._apply_selected_quick_preset()
+        with patch("src.gui.messagebox.showerror"):
+            app._run_in_background.call_args.kwargs["on_error"](RuntimeError("cancelled"))
+        self.assertEqual(app._effective_filters()[1], entry["assetbundle_filter"])
+        self.assertFalse(panel.selected_preset_notice_frame.mapped)
+        app.preset_tree.selection_set(str(movie))
+        app._on_preset_selected()
+        app._apply_selected_quick_preset()
+        app._run_in_background.call_args.kwargs["on_done"](("resolved", SimpleNamespace(
+            manifest_filter="movie2manifest", manifest_names=["movie2manifest"], total_targets=1,
+        )))
+        self.assertEqual(app._active_capability_profile().kind, PresetCapabilityKind.MOVIE)
+        self.assertEqual(app._effective_filters()[1], "")
+
+    def test_empty_selection_restores_applied_filters_and_preserves_parked_queue(self):
+        app, panel = self._make_capability_app()
+        match = MetadataAssetMatch("manifest", "example", "asset_bundle", 10, "a/example")
+        app._queue_metadata_targets([match], origin="explorer", source_truth_version=100)
+        app._preset_entries.append(dict(preset_type="custom", name="Saved", label="Saved"))
+        app.manifest_filter_var.set("storydata")
+        app._on_manual_filter_edit()
+        applied = app._download_state
+        filters = app._effective_filters()
+        for index in (len(app._preset_entries) - 1, 0, 1):
+            with self.subTest(index=index):
+                app.preset_tree.selection_set(str(index))
+                app._on_preset_selected()
+                if index == 0:
+                    self.assertTrue(panel.delta_panel.mapped)
+                    self.assertEqual(app.delta_include_media_check.state, "normal")
+                elif index == 1:
+                    self.assertTrue(panel.cdb_panel.mapped)
+                else:
+                    self.assertTrue(panel.selected_preset_notice_frame.mapped)
+                    self.assertEqual(app.btn_delete_preset.state, "normal")
+                app.preset_tree.selection_remove(str(index))
+                app._on_preset_selected(object())
+                self.assertEqual(app._download_state, applied)
+                self.assertEqual(app._effective_filters(), filters)
+                self.assertTrue(panel.standard_panel.mapped)
+                self.assertFalse(panel.selected_preset_notice_frame.mapped)
+                self.assertFalse(panel.delta_panel.mapped or panel.cdb_panel.mapped)
+                self.assertFalse(app._queue_active())
+                self.assertEqual([item.match for item in app._queued_download_items], [match])
+                for widget in (app.btn_delete_preset, app.btn_run_delta, app.delta_include_media_check):
+                    self.assertEqual(widget.state, "disabled")
+

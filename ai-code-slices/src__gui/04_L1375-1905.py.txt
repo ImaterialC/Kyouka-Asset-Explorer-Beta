@@ -1,0 +1,531 @@
+    def _build_layout(self) -> None:
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(1, weight=1)
+        self.root.rowconfigure(2, weight=0)
+        self.version_var = tk.StringVar(value="auto")
+        self.version_status_var = tk.StringVar(value="")
+        self.master_db_status_var = tk.StringVar(value="Checking local Master DB state...")
+
+        header = ttk.Frame(self.root, style="Card.TFrame", padding=(12, 5))
+        header.grid(row=0, column=0, sticky="ew")
+        # Let the subtitle yield space before clipping the version and badges.
+        header.columnconfigure(0, weight=1)
+        title_box = ttk.Frame(header, style="Card.TFrame")
+        title_box.grid(row=0, column=0, sticky="ew")
+        ttk.Label(title_box, text="Kyouka Asset Explorer Beta", style="Title.TLabel").pack(anchor="w")
+        subtitle = ttk.Label(
+            title_box,
+            text="Explore, download, extract, and convert Princess Connect! Re:Dive assets",
+            style="Muted.TLabel",
+        )
+        subtitle.pack(anchor="w")
+        title_box.bind("<Configure>", lambda event: subtitle.configure(wraplength=max(1, event.width)))
+        right_box = ttk.Frame(header, style="Card.TFrame")
+        right_box.grid(row=0, column=2, sticky="e")
+        badge_row = ttk.Frame(right_box, style="Card.TFrame")
+        badge_row.pack(anchor="e")
+        self.master_db_info_label = tk.Label(
+            badge_row, text="Master DB: Checking… ⓘ", padx=8, pady=2,
+            font=("Segoe UI", 8, "bold"), cursor="hand2",
+            bg="#E8EAF7", fg="#634699",
+        )
+        self.master_db_info_label.pack(side="left", padx=3)
+        self.master_db_info_label.bind(
+            "<Button-1>", lambda _event: self._start_master_db_update()
+        )
+        self._master_db_tooltip = HoverTooltip(
+            self.master_db_info_label,
+            lambda _event: self.master_db_status_var.get(),
+            delay_ms=90,
+        )
+        self.badge_unity = tk.Label(
+            badge_row, text="UnityPy", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+        )
+        self.badge_unity.pack(side="left", padx=3)
+        self.badge_vgm = tk.Label(
+            badge_row, text="Audio codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+        )
+        self.badge_vgm.pack(side="left", padx=3)
+        self.badge_vgm.configure(cursor="hand2")
+        self.badge_vgm.bind("<Button-1>", lambda _event: self._open_vgmstream_repository())
+        self.badge_usm = tk.Label(
+            badge_row, text="Video codec", padx=8, pady=2, font=("Segoe UI", 8, "bold")
+        )
+        self.badge_usm.pack(side="left", padx=3)
+        self.badge_usm.configure(cursor="hand2")
+        self.badge_usm.bind("<Button-1>", lambda _event: self._open_usmtoolkit_repository())
+        HoverTooltip(
+            self.badge_unity,
+            lambda _event: (
+                "UnityPy reads and inspects Unity AssetBundle (.unity3d) containers. It is required for "
+                "Unity object parsing and extraction; raw downloads do not require it."
+            ),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.badge_vgm,
+            lambda _event: self._audio_codec_badge_tooltip(),
+            delay_ms=90,
+        )
+        HoverTooltip(
+            self.badge_usm,
+            lambda _event: self._video_codec_badge_tooltip(),
+            delay_ms=90,
+        ) 
+
+        version_action_row = ttk.Frame(right_box, style="Card.TFrame")
+        version_action_row.pack(anchor="e", pady=(3, 0))
+        ttk.Label(
+            version_action_row, text="TruthVersion:", style="Muted.TLabel"
+        ).pack(side="left")
+        self.version_info_label = ttk.Label(
+            version_action_row, textvariable=self.version_var,
+            style="Section.TLabel", cursor="hand2",
+        )
+        self.version_info_label.pack(side="left", padx=(5, 0))
+        version_status = ttk.Label(
+            version_action_row, textvariable=self.version_status_var,
+            style="Muted.TLabel", cursor="hand2",
+        )
+        version_status.pack(side="left", padx=(4, 0))
+        version_status.bind("<Double-Button-1>", lambda _event: self._start_version_detection())
+        self.version_info_label.bind(
+            "<Double-Button-1>",
+            lambda _event: self._start_version_detection(),
+        )
+        HoverTooltip(
+            self.version_info_label,
+            lambda _event: (
+                "TruthVersion identifies the current game data/CDN release used to resolve manifests. "
+                "It is separate from the Kyouka application version shown in the window title. "
+                "Auto checks run in the background. Cached versions remain usable. Double-click to check again without changing a pin."
+            ),
+            delay_ms=90,
+        )
+
+
+        workspace = ttk.Frame(self.root)
+        workspace.grid(row=1, column=0, sticky="nsew", padx=10, pady=(8, 6))
+        workspace.columnconfigure(0, weight=1)
+        workspace.rowconfigure(0, weight=1)
+        self.notebook = ttk.Notebook(workspace, style="Main.TNotebook")
+        self.notebook.grid(row=0, column=0, sticky="nsew")
+        self._build_tab_download()
+        self._build_tab_explorer()
+        self._build_tab_manifests()
+        self._build_tab_local_converter()
+        self._build_tab_glossary()
+        self._build_tab_retry()
+        self._build_tab_spine()
+        self._build_tab_settings()
+        self._build_tab_metadata()
+        self._build_tab_log()
+
+        footer = ttk.Frame(self.root, style="Card.TFrame", padding=(10, 4))
+        footer.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
+        self._telemetry_footer = build_progress_telemetry_footer(
+            footer,
+            colors=COLORS,
+            on_minimize_tray=self._minimize_to_tray,
+            on_cancel=self._request_cancel,
+            bind_tooltip=self._bind_tooltip_provider,
+            can_resume=lambda: not (
+                getattr(self, "_in_tray", False) or self._is_window_minimized()
+            ),
+        )
+        self.stage_var = self._telemetry_footer.stage_var
+        self.stats_var = self._telemetry_footer.stats_var
+        self.progress_bar = self._telemetry_footer.compat_progress_facade()
+        self.progress_bar.set_single_bar_observer(self._on_single_bar_changed)
+        self.progress_pct_var = self._telemetry_footer.total_pct_var
+        self.btn_minimize_tray = self._telemetry_footer.btn_minimize_tray
+        self.btn_cancel = self._telemetry_footer.btn_cancel
+
+
+    def _build_tab_log(self) -> None:
+        """Create a dedicated activity workspace without reducing other tabs."""
+        self._log_tab_ui = LogTab(
+            self.notebook,
+            colors=COLORS,
+            on_clear=self._clear_log,
+            on_save=self._save_log,
+        )
+        self.notebook.add(self._log_tab_ui.frame, text="Log")
+        self.log_tab = self._log_tab_ui.frame
+        self.btn_clear_log = self._log_tab_ui.btn_clear
+        self.btn_save_log = self._log_tab_ui.btn_save
+        self.log_text = self._log_tab_ui.text
+
+    # ------------------------------------------------------------------
+    # Tab 1: Quick Download & Presets
+    # ------------------------------------------------------------------
+    def _build_tab_download(self) -> None:
+        """Build a compact download workspace with persistent primary actions."""
+        bundle_content_options = {
+            BundleContentProfile.label(profile): profile
+            for profile in BundleContentProfile.choices()
+        }
+
+        def _download_button_tooltip(_event: Any = None) -> str:
+            if self._queue_active():
+                return f"{self._queue_summary().source_badge}. Confirm and download the exact queued targets."
+            active = getattr(self, "_active_capability", None)
+            if active is not None and active.panel_mode == "cdb":
+                return (
+                    "Stage A raw download: fetch or update the official locked Master Data "
+                    "0003.cdb / 0004.cdb and detached .sig files under your Output Folder. "
+                    "When Decode 0003.cdb -> SQLite or Export Non-Story Text is checked, "
+                    "those read-only C1/C2/C3 steps run automatically after Stage A completes."
+                )
+            return (
+                "Download the exact targets selected by the Manifest, AssetBundle, File, and Exclude "
+                "filters currently shown. This is the manual-filter action; it does not resolve or "
+                "apply a selected Quick Target Preset. Preview first when you are unsure what the "
+                "current filters match."
+            )
+
+        def _preview_tooltip(_event: Any) -> str:
+            if self._queue_active():
+                return f"{self._queue_summary().source_badge}. Inspect queued paths and sizes without downloading."
+            if self._active_capability_profile().panel_mode == "cdb":
+                return "Preview the locked Stage A CDB and signature targets."
+            return "Resolve the applied filters and review exact paths and sizes before downloading."
+
+        self._download_tab_ui = DownloadTab(
+            self.notebook,
+            preset_entries=self._preset_entries,
+            tag_for_entry=_preset_tree_tag,
+            preset_tooltip_text=self._preset_tooltip_text,
+            on_preset_selected=self._on_preset_selected,
+            on_preset_double_click=self._on_preset_double_click,
+            on_browse_explorer=self._open_explorer_tab,
+            on_save_preset=self._save_current_preset,
+            on_delete_preset=self._delete_selected_preset,
+            cdn_path_choices=CDN_PATH_CHOICES,
+            bundle_content_options=bundle_content_options,
+            initial_filter_scope=describe_filter_scope(r"^storydata2_assetmanifest$", "a/"),
+            initial_mode=DownloadMode.SKIP.value,
+            on_apply_selected_preset=self._apply_selected_quick_preset,
+            on_toggle_advanced=self._toggle_advanced,
+            on_except_filter_edit=self._on_except_filter_edit,
+            on_queue_resume=self._resume_queue,
+            on_queue_clear=self._clear_metadata_queue,
+            on_queue_return=self._return_to_queue_source,
+            on_manual_filter_edit=self._on_manual_filter_edit,
+            on_validate_filters=self._validate_filters_live,
+            on_content_profile_changed=self._on_asset_content_profile_changed,
+            on_quick_mode_changed=self._on_quick_mode_changed,
+            on_quick_conv_toggled=self._on_quick_conv_toggled,
+            on_push_quick_settings=self._push_quick_settings,
+            on_run_delta=self._start_delta_update,
+            on_run_cdb_local=self._start_cdb_local_action,
+            on_flatten_toggled=self._on_flatten_toggled,
+            on_preview=self._start_preview,
+            on_download=self._start_download,
+            preview_tooltip_provider=_preview_tooltip,
+            download_tooltip_provider=_download_button_tooltip,
+            on_filter_scope_changed=self._update_filter_scope_hint,
+            bind_tooltip=self._bind_tooltip_provider,
+            colors=COLORS,
+        )
+        ui = self._download_tab_ui
+        self.download_tab = ui.frame
+        self.targets_tab = ui.targets_tab
+        self.notebook.add(ui.frame, text="Download")
+
+        self._preview_tab_ui = PreviewTab(self.notebook)
+        self.preview_tab = self._preview_tab_ui.frame
+        self.preview_summary_var = self._preview_tab_ui.summary_var
+        self.preview_tree = self._preview_tab_ui.tree
+        self.notebook.add(self._preview_tab_ui.frame, text="Preview")
+
+        self.preset_tree = ui.preset_tree
+        self.preset_desc_var = tk.StringVar(
+            master=self.root,
+            value=(
+                "Delta Update is first: compare current CDN and Master DB changes. "
+                "Apply a standard preset to change filters. Saved presets also restore processing options."
+            ),
+        )
+        self.btn_browse_explorer = ui.btn_browse_explorer
+        self.btn_save_preset = ui.btn_save_preset
+        self.btn_delete_preset = ui.btn_delete_preset
+
+        self.download_filter_canvas = ui.canvas
+        self.download_filter_scrollbar = ui.scrollbar
+        self._sync_right_filter_scroll_fn = ui.sync_scroll
+        self._right_scroll_controller: SubtreeScrollController = ui.scroll_controller
+
+        panel: DownloadRightPanelWidgets = ui.right_panel
+        self._download_right_panel = panel
+        self.delta_scope_var = panel.delta_scope_var
+        self.delta_legacy_scope_var = panel.delta_legacy_scope_var
+        self.delta_legacy_scope_label = panel.delta_legacy_scope_label
+        self.delta_include_media_var = panel.delta_include_media_var
+        self.delta_include_media_check = panel.delta_include_media_check
+        self.btn_run_delta = panel.btn_run_delta
+
+        self.cdb_mode_combo = panel.cdb_mode_combo
+        self.cdb_decode_sqlite_var = panel.cdb_decode_sqlite_var
+        self.cdb_output_sqlite_var = panel.cdb_output_sqlite_var
+        self.cdb_export_nonstory_var = panel.cdb_export_nonstory_var
+        self.cdb_category_vars = panel.cdb_category_vars
+        self.cdb_export_format_var = panel.cdb_export_format_var
+        self.cdb_export_scope_var = panel.cdb_export_scope_var
+        self.cdb_export_dir_var = panel.cdb_export_dir_var
+        self.cdb_skip_signature_var = panel.cdb_skip_signature_var
+        self.cdb_overwrite_var = panel.cdb_overwrite_var
+        self.cdb_cert_path_var = panel.cdb_cert_path_var
+        self.cdb_tally_path_var = panel.cdb_tally_path_var
+        self.cdb_local_input_var = panel.cdb_local_input_var
+        self.btn_cdb_local_run = panel.btn_cdb_local_run
+
+        self.manifest_filter_var = panel.manifest_filter_var
+        self.bundle_filter_var = panel.bundle_filter_var
+        self.file_filter_var = panel.file_filter_var
+        self.except_filter_var = panel.except_filter_var
+        self.literal_search_var = panel.literal_search_var
+        self.filter_scope_var = panel.filter_scope_var
+        self.regex_check = panel.regex_check
+        self.filter_status_label = panel.filter_status_label
+        self.cdn_path_display_var = panel.cdn_path_display_var
+        self.cdn_path_combo = panel.cdn_path_combo
+        self.manifest_filter_entry = panel.manifest_filter_entry
+        self.bundle_filter_entry = panel.bundle_filter_entry
+        self.file_filter_entry = panel.file_filter_entry
+        self.except_filter_entry = panel.except_filter_entry
+        self.asset_content_profile_var = panel.asset_content_profile_var
+        self.asset_content_profile_options = panel.asset_content_profile_options
+        self.asset_content_profile_combo = panel.asset_content_profile_combo
+        self.skip_unindexed_content_var = panel.skip_unindexed_content_var
+        self.skip_unindexed_content_check = panel.skip_unindexed_content_check
+        self.quick_mode_var = panel.quick_mode_var
+        self.quick_mode_combo = panel.quick_mode_combo
+        self.quick_delete_raw_var = panel.quick_delete_raw_var
+        self.quick_delete_raw_check = panel.quick_delete_raw_check
+        self.quick_enable_conv_var = panel.quick_enable_conv_var
+        self.quick_enable_conv_check = panel.quick_enable_conv_check
+        self.quick_conv_img = panel.quick_conv_img
+        self.quick_conv_story = panel.quick_conv_story
+        self.quick_conv_text = panel.quick_conv_text
+        self.quick_conv_spine = panel.quick_conv_spine
+        self.quick_conv_audio = panel.quick_conv_audio
+        self.quick_conv_video = panel.quick_conv_video
+        self._quick_conv_checks = panel.quick_conv_checks
+        self.quick_flatten_output_var = panel.quick_flatten_output_var
+        self.quick_prefix_filenames_var = panel.quick_prefix_filenames_var
+
+        self.action_target_summary_var = ui.action_target_summary_var
+        self.action_preview_summary_var = ui.action_preview_summary_var
+        self.action_target_summary_label = ui.action_target_summary_label
+        self.action_preview_summary_label = ui.action_preview_summary_label
+        self.btn_preview = ui.btn_preview
+        self.btn_download = ui.btn_download
+
+        # Select the first preset so the initial capability panel matches Delta Update.
+        self.preset_tree.selection_set("0")
+        self._on_preset_selected()
+
+    # ------------------------------------------------------------------
+    # Tab 1B: Virtual CDN Folder Tree Explorer (Stage 3, Issue #146)
+    # ------------------------------------------------------------------
+    def _build_tab_explorer(self) -> None:
+        widgets = build_explorer_tab(
+            self.notebook,
+            on_load_manifests=lambda force: self._start_load_explorer_manifests(
+                force_refresh=force
+            ),
+            on_send_selection=self._handle_explorer_send_to_download,
+            resolve_alias_catalog=self._get_explorer_alias_catalog,
+            resolve_intent_resolver=self._get_intent_resolver,
+            on_open_alias_inspector=self._open_glossary_search_aliases,
+            on_edit_user_aliases=self._edit_user_aliases,
+            bind_tooltip=self._bind_tooltip_provider,
+            is_busy=lambda: bool(getattr(self, "_busy", False)),
+            border_color=COLORS["border"],
+            surface_color=COLORS["surface"],
+        )
+        self.explorer_tab = widgets.container
+        self._explorer_tab_widgets = widgets
+        self.notebook.add(self.explorer_tab, text="Explorer")
+
+    def _invalidate_explorer_alias_cache(self) -> None:
+        self._explorer_alias_catalog_cache = None
+        self._intent_resolver_cache = None
+        widgets = getattr(self, "_explorer_tab_widgets", None)
+        if widgets is not None and getattr(widgets, "model", None) is not None:
+            has_filter = False
+            if callable(getattr(widgets, "has_active_filter", None)):
+                try:
+                    has_filter = bool(widgets.has_active_filter())
+                except (tk.TclError, AttributeError):
+                    has_filter = False
+            else:
+                try:
+                    has_filter = bool(str(widgets.search_var.get() or "").strip())
+                except (tk.TclError, AttributeError):
+                    has_filter = False
+            if has_filter:
+                try:
+                    widgets.apply_filter(origin="refresh")
+                except TypeError:
+                    try:
+                        widgets.apply_filter()
+                    except (tk.TclError, AttributeError):
+                        pass
+                except (tk.TclError, AttributeError):
+                    pass
+        if hasattr(self, "_refresh_glossary_aliases_panel"):
+            self._refresh_glossary_aliases_panel()
+
+    def _get_explorer_alias_catalog(self) -> AliasCatalog:
+        cached = getattr(self, "_explorer_alias_catalog_cache", None)
+        if cached is not None:
+            return cached
+        catalog: AliasCatalog | None = None
+        if hasattr(self, "_active_master_db_path"):
+            try:
+                active_db = self._active_master_db_path()
+                if active_db.is_file():
+                    catalog = AliasCatalog.from_sqlite(active_db)
+            except Exception:
+                catalog = None
+        if catalog is None:
+            catalog = AliasCatalog()
+        self._explorer_alias_catalog_cache = catalog
+        return catalog
+
+    def _get_intent_resolver(self) -> IntentResolver:
+        cached = getattr(self, "_intent_resolver_cache", None)
+        if cached is not None:
+            return cached
+        catalog = self._get_explorer_alias_catalog()
+        sqlite_path: Path | None = None
+        if hasattr(self, "_active_master_db_path"):
+            try:
+                active_db = self._active_master_db_path()
+                if active_db.is_file():
+                    sqlite_path = active_db
+            except Exception:
+                sqlite_path = None
+        resolver = IntentResolver(
+            alias_catalog=catalog,
+            sqlite_path=sqlite_path,
+        )
+        self._intent_resolver_cache = resolver
+        return resolver
+
+    def _refresh_glossary_aliases_panel(self) -> None:
+        widgets = getattr(self, "_glossary_aliases_widgets", None)
+        if widgets is not None and getattr(widgets, "is_populated", False):
+            try:
+                widgets.refresh()
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _open_glossary_search_aliases(self) -> None:
+        """Jump from Explorer's G-06 banner straight to Glossary -> Search Aliases."""
+        glossary_ui = self._glossary_tab_ui
+        if glossary_ui is None:
+            return
+        try:
+            self.notebook.select(glossary_ui.frame)
+            glossary_ui.select_search_aliases()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _start_load_explorer_manifests(self, *, force_refresh: bool = False) -> None:
+        if getattr(self, "_busy", False):
+            messagebox.showinfo(
+                "Task in Progress",
+                "Wait for the current task to finish or click Cancel.",
+                parent=getattr(self, "root", None),
+            )
+            return
+
+        load_token = int(getattr(self, "_explorer_load_token", 0)) + 1
+        self._explorer_load_token = load_token
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> tuple[int, CdnExplorerTree]:
+            if cancel.is_set():
+                raise InterruptedError("CDN Explorer manifest load cancelled.")
+            dm = self._get_dataminer(cb, cancel)
+            output_dir = self.settings.resolve_output_dir()
+            cb.on_stage("Fetching CDN manifest index for Explorer...")
+            if force_refresh:
+                dm.refresh_manifests()
+            mode = DownloadMode.REDOWNLOAD if force_refresh else DownloadMode.SKIP
+            manifest_downloader = RobustDownloader(
+                self.settings,
+                cancel_event=cancel,
+                on_log=cb.on_log,
+                telemetry=getattr(cb, "transfer_mailbox", None),
+            )
+            try:
+                manifests = dm.get_manifests(
+                    "",
+                    downloader=manifest_downloader,
+                    mode=mode,
+                    base_dir=output_dir,
+                )
+                if cancel.is_set():
+                    raise InterruptedError("CDN Explorer manifest load cancelled.")
+
+                def _on_progress(idx: int, total: int, name: str) -> None:
+                    cb.on_stage(f"Indexing Explorer manifests ({idx}/{total}): {name}...")
+
+                tree = CdnExplorerTree.from_manifests(
+                    manifests,
+                    truth_version=dm.version,
+                    base_dir=output_dir,
+                    cancel_event=cancel,
+                    on_manifest_progress=_on_progress,
+                )
+                return load_token, tree
+            finally:
+                manifest_downloader.close()
+
+        def _done(result: tuple[int, CdnExplorerTree]) -> None:
+            result_token, tree = result
+            if result_token != getattr(self, "_explorer_load_token", None):
+                return
+            widgets = getattr(self, "_explorer_tab_widgets", None)
+            if widgets is not None:
+                widgets.set_tree(tree)
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(
+                    f"Explorer loaded {tree.total_file_count:,} CDN entries across "
+                    f"{tree.manifest_count} manifest(s)."
+                )
+            if hasattr(self, "progress_bar"):
+                self.progress_bar.configure(maximum=100, value=100)
+            if hasattr(self, "progress_pct_var"):
+                self.progress_pct_var.set("100.00%")
+            self._append_log(
+                "success",
+                f"CDN Explorer indexed {tree.total_file_count:,} file(s) from "
+                f"{tree.manifest_count} manifest(s) (TruthVersion {tree.truth_version}).",
+            )
+
+        def _error(exc: Exception) -> None:
+            if load_token != getattr(self, "_explorer_load_token", None):
+                return
+            cancel_ev = getattr(self, "_cancel_event", None)
+            if isinstance(exc, (InterruptedError, DownloadCancelledError)) or (
+                cancel_ev is not None and cancel_ev.is_set()
+            ):
+                if hasattr(self, "stage_var"):
+                    self.stage_var.set("CDN Explorer manifest load cancelled.")
+                self._append_log("warn", "CDN Explorer manifest load cancelled.")
+                return
+            if hasattr(self, "stage_var"):
+                self.stage_var.set(f"CDN Explorer load failed: {exc}")
+            self._append_log("error", f"CDN Explorer load failed: {exc}")
+            messagebox.showerror(
+                "Explorer Load Failed",
+                str(exc),
+                parent=getattr(self, "root", None),
+            )
+
+        self._run_in_background(_task, on_done=_done, on_error=_error, show_log=False)
+

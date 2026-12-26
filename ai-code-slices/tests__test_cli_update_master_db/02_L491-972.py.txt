@@ -1,0 +1,482 @@
+    def test_check_only_update_available_leaves_files_byte_identical(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            updater = self._make_official_updater(root)
+            db_sha = _create_valid_master_db(updater.db_path, extra_tables=20, marker="stay")
+            cdb_bytes = b"local-cdb-bytes-for-check"
+            cdb_md5 = hashlib.md5(cdb_bytes).hexdigest()
+            cdb_sha = hashlib.sha256(cdb_bytes).hexdigest()
+            meta_path, prov_path = _write_official_cdb_sidecars(
+                updater.db_path,
+                version="10071900",
+                db_sha256=db_sha,
+                content_md5=cdb_md5,
+                source_cdb_sha256=cdb_sha,
+                table_count=35,
+            )
+            before_db = updater.db_path.read_bytes()
+            before_meta = meta_path.read_bytes()
+            before_prov = prov_path.read_bytes()
+
+            # Case 1: remote version is newer
+            newer_remote = RemoteDatabaseInfo(
+                url="https://prd-priconne-redive.akamaized.net/dl/pool/AssetBundles/00/newer",
+                filename="masterdata_master_0003.cdb",
+                version="10071920",
+                size_bytes=len(cdb_bytes),
+                etag="b" * 32,
+                content_md5="b" * 32,
+                pool_token="beefcafe",
+                raw_path="a/masterdata_master_0003.cdb",
+                provider=MASTER_DB_SOURCE_OFFICIAL_CDB,
+            )
+            with patch.object(updater, "inspect_remote", return_value=newer_remote):
+                res_newer = updater.ensure_latest_detailed(
+                    check_only=True, on_log=lambda *_: None
+                )
+            self.assertEqual(res_newer.status, "update_available")
+            self.assertFalse(res_newer.updated)
+            self.assertEqual(res_newer.previous_truth_version, "10071900")
+            self.assertEqual(res_newer.truth_version, "10071920")
+            self.assertEqual(updater.db_path.read_bytes(), before_db)
+            self.assertEqual(meta_path.read_bytes(), before_meta)
+            self.assertEqual(prov_path.read_bytes(), before_prov)
+
+            # Case 2: contract is stale -> update_available without modifying files
+            _write_official_cdb_sidecars(
+                updater.db_path,
+                version="10071900",
+                db_sha256=db_sha,
+                content_md5=cdb_md5,
+                source_cdb_sha256=cdb_sha,
+                table_count=35,
+                contract_sha256="2" * 64,
+            )
+            stale_meta = meta_path.read_bytes()
+            stale_prov = prov_path.read_bytes()
+            same_remote = RemoteDatabaseInfo(
+                url="https://prd-priconne-redive.akamaized.net/dl/pool/AssetBundles/00/same",
+                filename="masterdata_master_0003.cdb",
+                version="10071900",
+                size_bytes=len(cdb_bytes),
+                etag=cdb_md5,
+                content_md5=cdb_md5,
+                pool_token="beefcafe",
+                raw_path="a/masterdata_master_0003.cdb",
+                provider=MASTER_DB_SOURCE_OFFICIAL_CDB,
+            )
+            with patch.object(updater, "inspect_remote", return_value=same_remote):
+                res_stale = updater.ensure_latest_detailed(
+                    check_only=True, on_log=lambda *_: None
+                )
+            self.assertEqual(res_stale.status, "update_available")
+            self.assertFalse(res_stale.updated)
+            self.assertEqual(meta_path.read_bytes(), stale_meta)
+            self.assertEqual(prov_path.read_bytes(), stale_prov)
+
+            # Case 3: offline with verified local 0003.cdb available to rebuild
+            local_cdb = updater._cdb_cache_dir() / "a" / "masterdata_master_0003.cdb"
+            local_cdb.parent.mkdir(parents=True, exist_ok=True)
+            local_cdb.write_bytes(cdb_bytes)
+            with patch.object(
+                updater, "inspect_remote", side_effect=DatabaseUpdateError("offline")
+            ):
+                res_offline_avail = updater.ensure_latest_detailed(
+                    check_only=True, on_log=lambda *_: None
+                )
+            self.assertEqual(res_offline_avail.status, "update_available")
+            self.assertFalse(res_offline_avail.updated)
+            self.assertTrue(res_offline_avail.warnings)
+            self.assertEqual(updater.db_path.read_bytes(), before_db)
+            self.assertEqual(meta_path.read_bytes(), stale_meta)
+            self.assertEqual(prov_path.read_bytes(), stale_prov)
+
+    def test_non_cdb_provider_leaves_cdb_fields_null(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "master.db"
+            db_sha = _create_valid_master_db(db_path, extra_tables=48, marker="mirror")
+            meta_path = db_path.with_name(db_path.name + ".meta.json")
+            meta_path.write_text(
+                json.dumps(
+                    {
+                        "source": "Third-Party Mirror",
+                        "source_url": ROBONINON_DATABASE_URL,
+                        "version": "10071910",
+                        "etag": '"etag-10071910"',
+                        "sha256": db_sha,
+                        "table_count": 63,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            updater = DatabaseUpdater(
+                db_path,
+                remote_url=ROBONINON_DATABASE_URL,
+                source_name="Third-Party Mirror",
+                provider=MASTER_DB_SOURCE_ROBO_NINON,
+            )
+            remote = RemoteDatabaseInfo(
+                url=ROBONINON_DATABASE_URL,
+                filename="PriconneMasterDatabase_10071910.db",
+                version="10071910",
+                size_bytes=db_path.stat().st_size,
+                etag='"etag-10071910"',
+            )
+            with patch.object(updater, "inspect_remote", return_value=remote):
+                res = updater.ensure_latest_detailed(on_log=lambda *_: None)
+
+            self.assertEqual(res.status, "up_to_date")
+            self.assertEqual(res.provider, MASTER_DB_SOURCE_ROBO_NINON)
+            self.assertIsNone(res.adapter_schema_version)
+            self.assertIsNone(res.adapter_contract_sha256)
+            self.assertIsNone(res.rsa_signature_status)
+            self.assertIsNone(res.aes_gcm_status)
+            self.assertEqual(res.table_count, 63)
+
+    def test_validation_guards_on_ensure_latest_detailed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            updater = self._make_official_updater(Path(tmp))
+            with self.assertRaises(ValueError):
+                updater.ensure_latest_detailed(force=True, check_only=True)
+            for bad_timeout in (0, -1, float("nan"), float("inf"), True):
+                with self.subTest(bad_timeout=bad_timeout), self.assertRaises(ValueError):
+                    updater.ensure_latest_detailed(check_only=True, lock_timeout=bad_timeout)
+
+
+class LockTimeoutTests(unittest.TestCase):
+    def test_bounded_lock_timeout_across_processes_and_cli_json(self) -> None:
+        ctx = multiprocessing.get_context("spawn")
+        acquired = ctx.Event()
+        release = ctx.Event()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "master_cdb_derived.db"
+            proc = ctx.Process(
+                target=_hold_master_db_lock_process,
+                args=(str(db_path), acquired, release),
+            )
+            proc.start()
+            try:
+                self.assertTrue(acquired.wait(10), "Child process did not acquire lock")
+                updater = DatabaseUpdater(
+                    db_path,
+                    remote_url=OFFICIAL_CDB_SOURCE_URL,
+                    provider=MASTER_DB_SOURCE_OFFICIAL_CDB,
+                )
+                started = time.monotonic()
+                with self.assertRaises(DatabaseUpdateError) as exc_ctx:
+                    updater.ensure_latest_detailed(lock_timeout=0.2, on_log=lambda *_: None)
+                elapsed = time.monotonic() - started
+                self.assertIn("Timed out", str(exc_ctx.exception))
+                self.assertLess(elapsed, 5.0)
+
+                # Cancellation takes precedence over lock timeout
+                cancel_ev = threading.Event()
+                cancel_ev.set()
+                with self.assertRaises(DatabaseUpdateCancelledError):
+                    updater.ensure_latest_detailed(
+                        lock_timeout=0.2,
+                        cancel_event=cancel_ev,
+                        on_log=lambda *_: None,
+                    )
+
+                # CLI --json surfaces lock timeout as exit 1 + valid JSON status="error"
+                out_buf = io.StringIO()
+                err_buf = io.StringIO()
+                settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB)
+                with (
+                    patch("src.cli.RuntimeSettings.load", return_value=settings),
+                    patch("src.config.get_master_db_path", return_value=db_path),
+                    contextlib.redirect_stdout(out_buf),
+                    contextlib.redirect_stderr(err_buf),
+                    self.assertRaises(SystemExit) as sys_exit,
+                ):
+                    cli_main(["--update-master-db", "--json", "--lock-timeout", "0.2"])
+                self.assertEqual(sys_exit.exception.code, 1)
+                payload = json.loads(out_buf.getvalue())
+                self.assertEqual(payload["schema_version"], MASTER_DB_UPDATE_SCHEMA_VERSION)
+                self.assertEqual(payload["status"], "error")
+                self.assertFalse(payload["updated"])
+                self.assertIn("Timed out", payload["error"])
+            finally:
+                release.set()
+                proc.join(10)
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(5)
+
+
+class CliUpdateMasterDbTests(unittest.TestCase):
+    def test_cli_exit_codes_for_all_runtime_statuses(self) -> None:
+        settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB)
+        db_path = Path(tempfile.gettempdir()) / "master_cdb_derived.db"
+
+        for status, updated in (
+            ("up_to_date", False),
+            ("updated", True),
+            ("rebuilt_local", True),
+            ("offline_fallback", False),
+            ("update_available", False),
+        ):
+            with self.subTest(status=status):
+                fake_result = MasterDbUpdateResult(
+                    status=status,
+                    updated=updated,
+                    provider=MASTER_DB_SOURCE_OFFICIAL_CDB,
+                    db_path=db_path,
+                    previous_truth_version="10071900",
+                    truth_version="10071910",
+                    table_count=380,
+                )
+                out_buf = io.StringIO()
+                err_buf = io.StringIO()
+                with (
+                    patch("src.cli.RuntimeSettings.load", return_value=settings),
+                    patch(
+                        "src.db_updater.DatabaseUpdater.ensure_latest_detailed",
+                        return_value=fake_result,
+                    ),
+                    contextlib.redirect_stdout(out_buf),
+                    contextlib.redirect_stderr(err_buf),
+                    self.assertRaises(SystemExit) as sys_exit,
+                ):
+                    cli_main(["--update-master-db", "--json"])
+                self.assertEqual(sys_exit.exception.code, 0)
+                payload = json.loads(out_buf.getvalue())
+                self.assertEqual(set(payload.keys()), REQUIRED_JSON_KEYS)
+                self.assertEqual(payload["schema_version"], 1)
+                self.assertEqual(payload["application_version"], __version__)
+                self.assertEqual(payload["status"], status)
+                self.assertEqual(payload["updated"], updated)
+
+    def test_cli_error_and_cancelled_exit_codes_with_best_effort_prestate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "master_cdb_derived.db"
+            db_sha = _create_valid_master_db(db_path, extra_tables=20, marker="prestate")
+            _write_official_cdb_sidecars(
+                db_path,
+                version="10071910",
+                db_sha256=db_sha,
+                content_md5="a" * 32,
+                source_cdb_sha256="b" * 64,
+                table_count=35,
+            )
+            settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB)
+
+            for exc, expected_code, expected_status in (
+                (DatabaseUpdateError("boom"), 1, "error"),
+                (RuntimeError("unexpected"), 1, "error"),
+                (KeyboardInterrupt(), 130, "cancelled"),
+                (DatabaseUpdateCancelledError("user cancelled"), 130, "cancelled"),
+            ):
+                with self.subTest(exc=type(exc).__name__):
+                    out_buf = io.StringIO()
+                    err_buf = io.StringIO()
+                    with (
+                        patch("src.cli.RuntimeSettings.load", return_value=settings),
+                        patch("src.config.get_master_db_path", return_value=db_path),
+                        patch(
+                            "src.db_updater.DatabaseUpdater.ensure_latest_detailed",
+                            side_effect=exc,
+                        ),
+                        contextlib.redirect_stdout(out_buf),
+                        contextlib.redirect_stderr(err_buf),
+                        self.assertRaises(SystemExit) as sys_exit,
+                    ):
+                        cli_main(["--update-master-db", "--json"])
+                    self.assertEqual(sys_exit.exception.code, expected_code)
+                    payload = json.loads(out_buf.getvalue())
+                    self.assertEqual(set(payload.keys()), REQUIRED_JSON_KEYS)
+                    self.assertEqual(payload["status"], expected_status)
+                    self.assertFalse(payload["updated"])
+                    self.assertEqual(payload["previous_truth_version"], "10071910")
+                    self.assertEqual(payload["previous_sha256"], db_sha)
+                    self.assertTrue(payload["error"])
+
+    def test_cli_argparse_validation_errors_exit_2(self) -> None:
+        invalid_invocations = (
+            ["--json"],
+            ["--force"],
+            ["--check-only"],
+            ["--lock-timeout", "5"],
+            ["--update-master-db", "--check-only", "--force"],
+            ["--update-master-db", "--lock-timeout", "0"],
+            ["--update-master-db", "--lock-timeout", "-1"],
+            ["--update-master-db", "--lock-timeout", "nan"],
+            ["--update-master-db", "--lock-timeout", "inf"],
+            ["--update-master-db", "--manifest", "story"],
+            ["--update-master-db", "--resolve-alias", "kyouka"],
+            ["--update-master-db", "--gui"],
+            ["--update-master-db", "--cli"],
+        )
+        for argv in invalid_invocations:
+            with self.subTest(argv=argv):
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as sys_exit:
+                    cli_main(argv)
+                self.assertEqual(sys_exit.exception.code, 2)
+
+    def test_json_stdout_purity_and_readonly_config(self) -> None:
+        settings = RuntimeSettings(master_db_source=MASTER_DB_SOURCE_OFFICIAL_CDB)
+        db_path = Path(tempfile.gettempdir()) / "master_cdb_derived.db"
+
+        def _noisy_ensure_latest_detailed(self_upd, *, on_log=None, **kwargs):
+            if on_log is not None:
+                on_log("info", "Checking JP CDN TruthVersion...")
+            print("stray noise from transitive library")
+            return MasterDbUpdateResult(
+                status="up_to_date",
+                updated=False,
+                provider=MASTER_DB_SOURCE_OFFICIAL_CDB,
+                db_path=db_path,
+                previous_truth_version="10071910",
+                truth_version="10071910",
+                table_count=380,
+            )
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            patch("src.cli.RuntimeSettings.load", return_value=settings),
+            patch(
+                "src.config.RuntimeSettings.save",
+                side_effect=AssertionError("RuntimeSettings.save() must never be called"),
+            ),
+            patch(
+                "src.db_updater.DatabaseUpdater.ensure_latest_detailed",
+                new=_noisy_ensure_latest_detailed,
+            ),
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+            self.assertRaises(SystemExit) as sys_exit,
+        ):
+            cli_main(["--update-master-db", "--json"])
+
+        self.assertEqual(sys_exit.exception.code, 0)
+        raw_stdout = out_buf.getvalue().strip()
+        # Exactly one JSON object on stdout; zero stray noise or log lines
+        self.assertEqual(len(raw_stdout.splitlines()), 1)
+        payload = json.loads(raw_stdout)
+        self.assertEqual(set(payload.keys()), REQUIRED_JSON_KEYS)
+        self.assertNotIn("stray noise", raw_stdout)
+        self.assertNotIn("[INFO]", raw_stdout)
+        # Diagnostics and redirected stray print landed on stderr
+        stderr_text = err_buf.getvalue()
+        self.assertIn("[INFO] Checking JP CDN TruthVersion...", stderr_text)
+        self.assertIn("stray noise from transitive library", stderr_text)
+
+    def test_backward_compat_run_noninteractive_namespace_without_new_attrs(self) -> None:
+        legacy_ns = Namespace(
+            validate_sample=None,
+            explain="storydata_100101.unity3d",
+            mode=None,
+            convert=False,
+            no_convert=False,
+            workers=None,
+            convert_workers=None,
+            version=None,
+            output=None,
+            content_profile=None,
+            skip_unindexed_content_bundles=False,
+            retry_failed=False,
+            manifest=None,
+            bundle="",
+            file="",
+            except_filter="",
+            literal=False,
+        )
+        out_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            code = _run_noninteractive(legacy_ns, RuntimeSettings())
+        self.assertEqual(code, 0)
+
+    def test_missing_requests_emits_valid_json_error_in_entrypoint(self) -> None:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            patch("importlib.util.find_spec", return_value=None),
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+            self.assertRaises(SystemExit) as sys_exit,
+        ):
+            priconne_asset_extractor._ensure_requests(["--update-master-db", "--json"])
+        self.assertEqual(sys_exit.exception.code, 1)
+        payload = json.loads(out_buf.getvalue())
+        self.assertEqual(set(payload.keys()), REQUIRED_JSON_KEYS)
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["status"], "error")
+        self.assertFalse(payload["updated"])
+        self.assertIn("requests", payload["error"])
+        self.assertEqual(err_buf.getvalue(), "")
+
+    def test_subprocess_import_isolation_never_loads_gui_or_heavy_libs(self) -> None:
+        snippet = """
+import json
+import sys
+from unittest.mock import patch
+from src.cli import main
+from src.db_updater import DatabaseUpdater, RemoteDatabaseInfo
+
+remote = RemoteDatabaseInfo(
+    url="https://prd-priconne-redive.akamaized.net/dl/pool/AssetBundles/00/iso",
+    filename="masterdata_master_0003.cdb",
+    version="10071910",
+    size_bytes=1234,
+    etag="a" * 32,
+    content_md5="a" * 32,
+    pool_token="deadbeef",
+    raw_path="a/masterdata_master_0003.cdb",
+    provider="official_cdb",
+)
+exit_code = 0
+with patch.object(DatabaseUpdater, "inspect_remote", return_value=remote):
+    try:
+        main(["--update-master-db", "--check-only", "--json"])
+    except SystemExit as exc:
+        exit_code = int(exc.code or 0)
+
+forbidden = ("tkinter", "src.gui", "UnityPy", "PIL", "pystray")
+loaded_forbidden = [name for name in forbidden if name in sys.modules]
+if loaded_forbidden:
+    print(f"FORBIDDEN_IMPORTED={loaded_forbidden}", file=sys.stderr)
+    sys.exit(99)
+sys.exit(exit_code)
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Subprocess failed (rc={proc.returncode}): stderr={proc.stderr!r}, stdout={proc.stdout!r}",
+        )
+        payload = json.loads(proc.stdout.strip())
+        self.assertEqual(set(payload.keys()), REQUIRED_JSON_KEYS)
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertIn(payload["status"], {"up_to_date", "update_available"})
+
+    def test_zero_raw_japanese_characters_in_touched_files(self) -> None:
+        targets = (
+            REPO_ROOT / "src" / "db_updater.py",
+            REPO_ROOT / "src" / "cli.py",
+            REPO_ROOT / "priconne_asset_extractor.py",
+            REPO_ROOT / "tests" / "test_cli_update_master_db.py",
+        )
+        for path in targets:
+            with self.subTest(path=path.name):
+                content = path.read_text(encoding="utf-8")
+                match = _JP_CHAR_RE.search(content)
+                self.assertIsNone(
+                    match,
+                    f"Unexpected raw Japanese character in {path.name}: {match.group(0) if match else ''!r}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

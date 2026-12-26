@@ -1,0 +1,542 @@
+def export_cdb_nonstory_texts(
+    input_path: str | Path,
+    export_dir: str | Path,
+    *,
+    categories: Sequence[str] | None = None,
+    export_format: str = "csv",
+    export_scope: str = "tier1",
+    certificate_path: str | Path | None = None,
+    tally_path: str | Path | None = None,
+    skip_signature: bool = False,
+    output_sqlite_path: str | Path | None = None,
+    report_json_path: str | Path | None = None,
+    overwrite: bool = False,
+    expected_size: int | None = None,
+    expected_md5: str | None = None,
+    expected_sha256: str | None = None,
+    expected_output_sha256: str | None = None,
+    anchor_specs: Sequence[TableAnchorSpec] | None = None,
+    limits: ReadLimits = ReadLimits(),
+) -> dict[str, Any]:
+    """Decode (if V3 ``.cdb``) or validate (if ``.sqlite``) and export non-Story texts read-only."""
+    active_specs = tuple(DEFAULT_ANCHOR_SPECS if anchor_specs is None else anchor_specs)
+    source = Path(input_path).expanduser()
+    dest_dir = Path(export_dir).expanduser()
+    provenance_path = dest_dir / PROVENANCE_FILENAME
+
+    report: dict[str, Any] = {
+        "format": "Kyouka CDB Non-Story Text Export",
+        "application_version": __version__,
+        "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+        "outcome": "failed",
+        "exit_code": 1,
+        "first_failed_stage": None,
+        "message": "",
+        "export_dir": str(dest_dir),
+        "export_scope": str(export_scope or "tier1"),
+        "input": {"path": str(source)},
+        "cdb_decryption": {
+            "rsa_signature": {"status": "not_reached"},
+            "aes_gcm": {"status": "not_reached"},
+            "output_sqlite_retained": False,
+            "output_sqlite_reused_identical": False,
+            "output_sqlite_path": None,
+        },
+        "sqlite": {},
+        "requested_categories": [],
+        "export_format": str(export_format or "csv"),
+        "category_statuses": {},
+        "table_statuses": {},
+        "anchor_resolution": {
+            "status": "not_reached",
+            "resolved_tables": {},
+            "unresolved_tables": {},
+            "table_statuses": {},
+        },
+        "exported_row_counts": {
+            "by_category": {},
+            "by_table": {},
+            "total_table_rows": 0,
+            "total_exported_entries": 0,
+        },
+        "output_files": {},
+        "warnings": [],
+    }
+
+    can_write_provenance = False
+    temp_dir_ctx: tempfile.TemporaryDirectory[str] | None = None
+    all_staged_promotions: list[
+        tuple[Path, Path, os.stat_result, str, str, str, int, str, int]
+    ] = []
+
+    try:
+        selected_scope = normalize_export_scope(export_scope)
+        selected_format = _normalize_export_format(export_format)
+        formats = _formats_for_mode(selected_format)
+        report["export_scope"] = selected_scope
+        report["export_format"] = selected_format
+
+        if selected_scope == "full_jp":
+            has_explicit_categories = (
+                bool(categories.strip())
+                if isinstance(categories, str)
+                else (categories is not None and len(categories) > 0)
+            )
+            if has_explicit_categories:
+                raise CdbError(
+                    "export_config",
+                    "categories cannot be combined with export_scope='full_jp'.",
+                )
+            selected_categories: tuple[str, ...] = ()
+            report["requested_categories"] = []
+        else:
+            active_specs = _validate_unique_anchor_specs(active_specs, stage="export_config")
+            selected_categories = _normalize_categories(categories)
+            report["requested_categories"] = list(selected_categories)
+            grouped_tables = _group_logical_tables_by_category(active_specs)
+            unconfigured_categories = [
+                category for category in selected_categories if not grouped_tables.get(category)
+            ]
+            if unconfigured_categories:
+                for category in unconfigured_categories:
+                    report["category_statuses"][category] = "failed"
+                raise CdbError(
+                    "export_config",
+                    "No anchor specs configured for requested category(ies): "
+                    + ", ".join(unconfigured_categories)
+                    + ".",
+                )
+
+        _reject_link_components(source)
+        _validate_export_dir(dest_dir)
+        _validate_output_target(provenance_path, overwrite=overwrite, stage="export_write")
+        target_paths: dict[str, Path | None] = {
+            "input": source,
+            "provenance": provenance_path,
+            "output_sqlite": Path(output_sqlite_path).expanduser() if output_sqlite_path is not None else None,
+            "report_json": Path(report_json_path).expanduser() if report_json_path is not None else None,
+            "certificate": Path(certificate_path).expanduser() if certificate_path is not None else None,
+            "tally": Path(tally_path).expanduser() if tally_path is not None else None,
+        }
+        for cat in selected_categories:
+            for fmt in formats:
+                out_file = dest_dir / f"{cat}.{fmt}"
+                _validate_output_target(out_file, overwrite=overwrite, stage="export_write")
+                target_paths[f"export:{cat}.{fmt}"] = out_file
+
+        export_stem = export_stem_for_scope(selected_scope)
+        if export_stem is not None:
+            coverage_path = dest_dir / COVERAGE_FILENAME
+            _validate_output_target(coverage_path, overwrite=overwrite, stage="export_write")
+            target_paths["coverage"] = coverage_path
+            for fmt in formats:
+                full_out = dest_dir / f"{export_stem}.{fmt}"
+                _validate_output_target(full_out, overwrite=overwrite, stage="export_write")
+                target_paths[f"export:{export_stem}.{fmt}"] = full_out
+
+        _ensure_distinct_paths(target_paths)
+        can_write_provenance = True
+
+        src_stat = source.lstat()
+        if _is_reparse_or_symlink(source) or not stat.S_ISREG(src_stat.st_mode):
+            raise CdbError("input_read", "Input must be a regular non-symlink file.")
+
+        with source.open("rb") as stream:
+            prefix = stream.read(len(SQLITE_MAGIC))
+
+        is_sqlite_input = prefix == SQLITE_MAGIC
+        report["input"]["type"] = "sqlite" if is_sqlite_input else "cdb"
+
+        if is_sqlite_input:
+            if certificate_path is not None or tally_path is not None or skip_signature or output_sqlite_path is not None:
+                raise CdbError(
+                    "export_config",
+                    "Options --cdb-cert, --cdb-tally, --cdb-skip-signature, and --cdb-output apply only to V3 .cdb inputs.",
+                )
+            exp_md5 = _hash_expected(expected_md5, 32, "Expected manifest MD5")
+            exp_sha256 = _hash_expected(expected_sha256, 64, "Expected input SHA-256")
+            exp_out_sha256 = _hash_expected(expected_output_sha256, 64, "Expected output SHA-256")
+            if expected_size is not None and expected_size < 1:
+                raise CdbError("manifest_integrity", "Expected size must be positive.")
+
+            input_size, input_sha256 = _hash_staged_file(source, limits)
+            md5_digest = hashlib.md5(usedforsecurity=False)
+            with source.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    md5_digest.update(chunk)
+            input_md5 = md5_digest.hexdigest()
+
+            report["input"].update({"size_bytes": input_size, "md5": input_md5, "sha256": input_sha256})
+            mismatches: list[str] = []
+            if expected_size is not None and input_size != expected_size:
+                mismatches.append("size")
+            if exp_md5 is not None and input_md5 != exp_md5:
+                mismatches.append("MD5")
+            if exp_sha256 is not None and input_sha256 != exp_sha256:
+                mismatches.append("SHA-256")
+            if exp_out_sha256 is not None and input_sha256 != exp_out_sha256:
+                mismatches.append("output SHA-256")
+            if mismatches:
+                raise CdbError("manifest_integrity", "Input SQLite identity mismatch: " + ", ".join(mismatches) + ".")
+
+            sqlite_info = validate_obfuscated_sqlite(source, limits)
+            report["cdb_decryption"] = {
+                "rsa_signature": {"status": "not_applicable"},
+                "aes_gcm": {"status": "not_applicable"},
+                "output_sqlite_retained": False,
+                "output_sqlite_path": None,
+            }
+            report["sqlite"] = {
+                "sha256": input_sha256,
+                "size_bytes": input_size,
+                "quick_check": sqlite_info["quick_check"],
+                "table_count": sqlite_info["table_count"],
+                "v1_table_count": sqlite_info["v1_table_count"],
+            }
+            active_sqlite_path = source
+            base_outcome = "complete"
+            base_exit_code = 0
+            base_message = "SQLite validated and non-Story text export completed."
+        else:
+            if output_sqlite_path is None:
+                temp_dir_ctx = tempfile.TemporaryDirectory(prefix="kyouka-cdb-text-")
+                active_sqlite_path = Path(temp_dir_ctx.name) / f"{source.stem}.sqlite"
+                cdb_overwrite = False
+            else:
+                active_sqlite_path = Path(output_sqlite_path).expanduser()
+                cdb_overwrite = overwrite
+
+            cdb_report = inspect_cdb_v3(
+                source,
+                active_sqlite_path,
+                certificate_path=certificate_path,
+                tally_path=tally_path,
+                skip_signature=skip_signature,
+                overwrite=cdb_overwrite,
+                expected_size=expected_size,
+                expected_md5=expected_md5,
+                expected_sha256=expected_sha256,
+                expected_output_sha256=expected_output_sha256,
+                limits=limits,
+            )
+            if "input" in cdb_report:
+                report["input"].update(cdb_report["input"])
+            out_info = cdb_report.get("output") or {}
+            sqlite_retained = output_sqlite_path is not None and bool(
+                out_info.get("promoted") or out_info.get("reused_identical")
+            )
+            report["cdb_decryption"] = {
+                "rsa_signature": cdb_report.get("rsa_signature", {}),
+                "aes_gcm": cdb_report.get("aes_gcm", {}),
+                "manifest_integrity": (cdb_report.get("stages") or {}).get("manifest_integrity", {}),
+                "output_sqlite_sha256": out_info.get("sha256"),
+                "output_sqlite_size_bytes": out_info.get("size_bytes"),
+                "output_sqlite_retained": sqlite_retained,
+                "output_sqlite_reused_identical": bool(out_info.get("reused_identical", False)),
+                "output_sqlite_path": str(active_sqlite_path) if sqlite_retained else None,
+            }
+            if cdb_report.get("warnings"):
+                report["warnings"].extend(str(w) for w in cdb_report["warnings"])
+
+            base_outcome = str(cdb_report.get("outcome", "failed"))
+            base_exit_code = int(cdb_report.get("exit_code", 1))
+            base_message = str(cdb_report.get("message", ""))
+
+            if base_outcome not in {"complete", "partial"}:
+                report["outcome"] = base_outcome
+                report["exit_code"] = base_exit_code
+                report["first_failed_stage"] = cdb_report.get("first_failed_stage")
+                report["message"] = base_message
+                return report
+
+            sqlite_summary = cdb_report.get("sqlite") or {}
+            report["sqlite"] = {
+                "sha256": (cdb_report.get("output") or {}).get("sha256"),
+                "size_bytes": (cdb_report.get("output") or {}).get("size_bytes"),
+                "quick_check": sqlite_summary.get("quick_check"),
+                "table_count": sqlite_summary.get("table_count"),
+                "v1_table_count": sqlite_summary.get("v1_table_count"),
+            }
+
+        counts_summary: dict[str, Any] = {
+            "by_category": {},
+            "by_table": {},
+            "total_table_rows": 0,
+            "total_exported_entries": 0,
+        }
+        excluded_table_columns: dict[str, set[str]] | None = None
+        tier1_logical_by_phys: dict[str, str] | None = None
+        tier1_subtraction_summary: dict[str, Any] | None = None
+
+        if selected_scope == "full_jp":
+            report["anchor_resolution"] = {
+                "status": "skipped_by_scope",
+                "v1_table_count": report.get("sqlite", {}).get("v1_table_count", 0),
+                "resolved_tables": {},
+                "unresolved_tables": {},
+                "table_statuses": {},
+            }
+        else:
+            specs_by_name = {spec.logical_name: spec for spec in active_specs}
+            grouped_tables = _group_logical_tables_by_category(active_specs)
+            required_logical_tables = [
+                tbl
+                for category in selected_categories
+                for tbl in grouped_tables.get(category, ())
+                if not specs_by_name[tbl].optional
+            ]
+            required_logical_set = set(required_logical_tables)
+            anchor_result = resolve_cdb_anchor_map(
+                active_sqlite_path,
+                categories=selected_categories,
+                required_tables=required_logical_tables,
+                anchor_specs=active_specs,
+                limits=limits,
+            )
+            table_statuses = dict(anchor_result.get("table_statuses") or {})
+            category_statuses: dict[str, str] = {}
+            for category in selected_categories:
+                cat_tables = grouped_tables.get(category, ())
+                cat_tbl_statuses = [
+                    table_statuses.get(
+                        tbl,
+                        "optional_missing" if tbl not in required_logical_set else "failed",
+                    )
+                    for tbl in cat_tables
+                ]
+                if any(st == "failed" for st in cat_tbl_statuses):
+                    category_statuses[category] = "failed"
+                elif any(st == "resolved" for st in cat_tbl_statuses):
+                    if any(st == "optional_missing" for st in cat_tbl_statuses):
+                        category_statuses[category] = "partial"
+                    else:
+                        category_statuses[category] = "resolved"
+                else:
+                    category_statuses[category] = "optional_missing"
+
+            report["table_statuses"] = table_statuses
+            report["category_statuses"] = category_statuses
+            report["anchor_resolution"] = {
+                "status": anchor_result["status"],
+                "v1_table_count": anchor_result["v1_table_count"],
+                "resolved_tables": anchor_result["resolved_tables"],
+                "unresolved_tables": anchor_result["unresolved_tables"],
+                "table_statuses": table_statuses,
+            }
+            if anchor_result.get("warnings"):
+                report["warnings"].extend(anchor_result["warnings"])
+
+            if anchor_result["status"] != "passed":
+                unresolved_names = ", ".join(sorted(anchor_result["unresolved_tables"].keys()))
+                report["outcome"] = "failed"
+                report["exit_code"] = 1
+                report["first_failed_stage"] = "anchor_resolution"
+                report["message"] = f"Failed to resolve obfuscated table(s): {unresolved_names}."
+                return report
+
+            counts_summary, tier1_staged = _stage_categories_from_sqlite(
+                active_sqlite_path,
+                dest_dir,
+                categories=selected_categories,
+                formats=formats,
+                anchor_result=anchor_result,
+                anchor_specs=active_specs,
+                limits=limits,
+            )
+            all_staged_promotions.extend(tier1_staged)
+
+            if selected_scope == "tier1_plus_residual":
+                excluded_table_columns = {}
+                tier1_logical_by_phys = {}
+                exported_pair_count = 0
+                resolved_tables = anchor_result.get("resolved_tables") or {}
+                for logical_name, tbl_info in resolved_tables.items():
+                    spec = specs_by_name.get(logical_name)
+                    cols_by_tbl = tbl_info.get("columns_by_table") or {}
+                    for phys_tbl in tbl_info.get("twin_tables") or ():
+                        tier1_logical_by_phys[str(phys_tbl)] = logical_name
+                    if spec is None or not spec.export_fields or spec.category not in selected_categories:
+                        continue
+                    for phys_tbl, phys_col_map in cols_by_tbl.items():
+                        target_set = excluded_table_columns.setdefault(str(phys_tbl), set())
+                        for field_name in spec.export_fields:
+                            phys_col = phys_col_map.get(field_name)
+                            if phys_col:
+                                if str(phys_col) not in target_set:
+                                    exported_pair_count += 1
+                                target_set.add(str(phys_col))
+                tier1_subtraction_summary = {
+                    "enabled": True,
+                    "requested_categories": list(selected_categories),
+                    "tier1_resolved_logical_tables": len(resolved_tables),
+                    "tier1_exported_physical_table_columns": exported_pair_count,
+                }
+
+        full_summary: dict[str, Any] | None = None
+        full_warnings: list[str] = []
+        if selected_scope in {"tier1_plus_residual", "full_jp"}:
+            tier2_staged, full_summary, _coverage_report, full_warnings = stage_cdb_jp_texts(
+                active_sqlite_path,
+                dest_dir,
+                export_scope=selected_scope,
+                formats=formats,
+                limits=limits,
+                input_meta=report.get("input"),
+                sqlite_meta=report.get("sqlite"),
+                excluded_table_columns=excluded_table_columns,
+                tier1_logical_by_phys=tier1_logical_by_phys,
+                tier1_subtraction_summary=tier1_subtraction_summary,
+            )
+            all_staged_promotions.extend(tier2_staged)
+            tier1_entries = int(counts_summary.get("total_exported_entries", 0) or 0)
+            full_entries = int(full_summary.get("jp_cells_exported", 0) or 0)
+            counts_summary["tier1_exported_entries"] = tier1_entries
+            counts_summary["full_jp_exported_entries"] = full_entries
+            counts_summary["total_exported_entries"] = tier1_entries + full_entries
+
+        output_files, promo_warnings = _promote_staged_outputs(
+            all_staged_promotions, overwrite=overwrite
+        )
+        all_staged_promotions.clear()
+        if full_summary is not None:
+            report["full_jp_extract"] = _sanitize_no_jp(full_summary)
+            report["coverage_report_path"] = str(dest_dir / COVERAGE_FILENAME)
+            if full_warnings:
+                report["warnings"].extend(_sanitize_no_jp(full_warnings))
+        if promo_warnings:
+            report["warnings"].extend(_sanitize_no_jp(promo_warnings))
+        report["exported_row_counts"] = counts_summary
+        report["output_files"] = output_files
+        report["outcome"] = base_outcome
+        report["exit_code"] = base_exit_code
+        report["message"] = base_message
+        return report
+
+    except CdbError as exc:
+        report["outcome"] = "unsupported" if exc.code == "unsupported" else "failed"
+        report["exit_code"] = 3 if exc.code == "unsupported" else 1
+        report["first_failed_stage"] = report.get("first_failed_stage") or exc.stage
+        report["message"] = str(exc)
+        return report
+    except Exception as exc:
+        report["outcome"] = "failed"
+        report["exit_code"] = 1
+        report["first_failed_stage"] = report.get("first_failed_stage") or "internal"
+        report["message"] = f"{type(exc).__name__}: {exc}"
+        return report
+    finally:
+        for item in all_staged_promotions:
+            item[0].unlink(missing_ok=True)
+        if temp_dir_ctx is not None:
+            temp_dir_ctx.cleanup()
+        if can_write_provenance:
+            try:
+                report["warnings"] = _sanitize_no_jp(report.get("warnings") or [])
+                report["provenance_path"] = str(provenance_path)
+                _write_json_atomic(provenance_path, report, overwrite=overwrite)
+            except Exception as exc:
+                report.pop("provenance_path", None)
+                err_msg = f"{type(exc).__name__}: {exc}"
+                report["provenance_write_error"] = err_msg
+                report["warnings"].append(f"Provenance JSON could not be saved: {err_msg}")
+
+
+def format_cdb_export_summary(report: Mapping[str, Any]) -> str:
+    """Format a concise human-readable summary of a CDB non-Story text export run."""
+    lines = [
+        f"Outcome: {str(report.get('outcome', 'failed')).upper()} (exit {report.get('exit_code', 1)})",
+        f"Input ({report.get('input', {}).get('type', 'unknown')}): {report.get('input', {}).get('path', '')}",
+    ]
+    if report.get("input", {}).get("sha256"):
+        lines.append(f"Input SHA-256: {report['input']['sha256']}")
+    cdb_dec = report.get("cdb_decryption") or {}
+    if cdb_dec.get("rsa_signature", {}).get("status") not in (None, "not_applicable", "not_reached"):
+        lines.append(f"CDB RSA: {cdb_dec['rsa_signature'].get('status')}")
+    if cdb_dec.get("aes_gcm", {}).get("status") not in (None, "not_applicable", "not_reached"):
+        lines.append(f"CDB AES-GCM: {cdb_dec['aes_gcm'].get('status')}")
+    sqlite_info = report.get("sqlite") or {}
+    if sqlite_info.get("sha256"):
+        lines.append(
+            f"SQLite SHA-256: {sqlite_info['sha256']} "
+            f"(v1 tables: {sqlite_info.get('v1_table_count', 0)})"
+        )
+    counts = report.get("exported_row_counts") or {}
+    by_cat = counts.get("by_category") or {}
+    cat_statuses = report.get("category_statuses") or {}
+    if by_cat:
+        lines.append("Exported categories:")
+        for cat, cat_counts in by_cat.items():
+            status = cat_statuses.get(cat) or cat_counts.get("status")
+            status_note = f" [{status}]" if status and status != "resolved" else ""
+            lines.append(
+                f"  - {cat}{status_note}: {cat_counts.get('table_rows', 0):,} table rows -> "
+                f"{cat_counts.get('exported_entries', 0):,} exported entries"
+            )
+    if report.get("export_scope") and report.get("export_scope") != "tier1":
+        lines.append(f"Export scope: {report['export_scope']}")
+    full_jp = report.get("full_jp_extract") or {}
+    if full_jp:
+        label = "All JP (anchor-free)" if full_jp.get("export_scope") == "full_jp" else "Residual JP (M-04B)"
+        lines.append(
+            f"{label}: {int(full_jp.get('canonical_tables_exported', 0)):,} tables, "
+            f"{int(full_jp.get('jp_columns_exported', 0)):,} cols, "
+            f"{int(full_jp.get('jp_cells_exported', 0)):,} entries "
+            f"({int(full_jp.get('unique_jp_strings_by_sha256', 0)):,} unique)"
+        )
+        anomalies = []
+        if int(full_jp.get("singleton_count", 0) or 0):
+            anomalies.append(f"singletons={int(full_jp['singleton_count'])}")
+        if int(full_jp.get("divergent_count", 0) or 0):
+            anomalies.append(f"divergent={int(full_jp['divergent_count'])}")
+        if int(full_jp.get("ambiguous_count", 0) or 0):
+            anomalies.append(f"ambiguous={int(full_jp['ambiguous_count'])}")
+        if int(full_jp.get("unexpected_jp_table_count", 0) or 0):
+            anomalies.append(f"unexpected={int(full_jp['unexpected_jp_table_count'])}")
+        if anomalies:
+            lines.append("  Anomalies (exported in full): " + ", ".join(anomalies))
+    if report.get("export_dir"):
+        lines.append(f"Export dir: {report['export_dir']}")
+    if report.get("coverage_report_path"):
+        lines.append(f"Coverage JSON: {report['coverage_report_path']}")
+    if cdb_dec.get("output_sqlite_path"):
+        reused_note = " (reused identical SHA-256)" if cdb_dec.get("output_sqlite_reused_identical") else ""
+        lines.append(f"SQLite output: {cdb_dec['output_sqlite_path']}{reused_note}")
+    if report.get("provenance_path"):
+        lines.append(f"Provenance JSON: {report['provenance_path']}")
+    warnings = report.get("warnings") or []
+    if warnings:
+        lines.append(f"Warnings ({len(warnings)}):")
+        for warning in warnings[:10]:
+            lines.append(f"  - {warning}")
+    if report.get("message"):
+        lines.append(f"Message: {report['message']}")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "ALL_CDB_CATEGORIES",
+    "AnchorDigestPair",
+    "CATEGORY_LOGICAL_TABLES",
+    "CDB_EXPORT_TABLE_FIELDS",
+    "COVERAGE_FILENAME",
+    "CompositeAnchorDigestPair",
+    "DEFAULT_ANCHOR_SPECS",
+    "EXPORT_CATEGORIES",
+    "EXPORT_FORMATS",
+    "EXPORT_SCOPES",
+    "FULL_EXPORT_STEM",
+    "MASTER_ADAPTER_ANCHOR_SPECS",
+    "OPTION_A_ANCHOR_SPECS",
+    "PROVENANCE_FILENAME",
+    "RESIDUAL_EXPORT_STEM",
+    "StrKeyAnchorDigestPair",
+    "TableAnchorSpec",
+    "anchor_digest",
+    "anchor_digest_composite",
+    "anchor_digest_str_key",
+    "anchor_digest_value",
+    "export_cdb_nonstory_texts",
+    "format_cdb_export_summary",
+    "resolve_cdb_anchor_map",
+    "resolve_default_cdb_export_dir",
+]

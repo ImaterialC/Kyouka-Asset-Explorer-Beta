@@ -1,0 +1,422 @@
+    def test_delta_review_search_and_page_clamping_are_consistent(self) -> None:
+        targets = [
+            SimpleNamespace(
+                asset_name="voice_100101.awb",
+                manifest_name="soundmanifest",
+                kind="sound",
+                cdn_path="v/voice_100101.awb",
+                reason="added",
+                tags=("unit",),
+                evidence=("unit_id:100101",),
+            ),
+            SimpleNamespace(
+                asset_name="bgm_001.awb",
+                manifest_name="soundmanifest",
+                kind="sound",
+                cdn_path="b/bgm_001.awb",
+                reason="changed",
+                tags=(),
+                evidence=(),
+            ),
+        ]
+
+        page, page_index, page_count, total = _delta_review_page_indices(
+            targets, query="unit_id:100101", page=99, page_size=1
+        )
+
+        self.assertEqual(page, [0])
+        self.assertEqual(page_index, 0)
+        self.assertEqual(page_count, 1)
+        self.assertEqual(total, 1)
+
+    def test_help_menu_commands_have_beginner_tooltips(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        menu = Mock()
+        menu.index.return_value = 0
+        menu.type.return_value = "command"
+        menu.entrycget.return_value = "Quick Guide"
+        app.help_menu = menu
+
+        tooltip = KyoukaAssetExplorerApp._help_menu_tooltip_text(
+            app, SimpleNamespace(x=10, y=12)
+        )
+
+        self.assertIn("beginner guide", tooltip)
+        menu.index.assert_called_once_with("@10,12")
+
+    def test_preview_display_rows_include_every_real_target(self) -> None:
+        bundles = [
+            SimpleNamespace(
+                name=f"bundle_{index}.unity3d",
+                path=Path("downloads") / f"bundle_{index}.unity3d",
+                size=100 + index,
+            )
+            for index in range(15)
+        ]
+        sounds = [
+            SimpleNamespace(
+                name="voice.awb",
+                path=Path("downloads/audio/voice.awb"),
+                size=250,
+            )
+        ]
+        movies = [
+            SimpleNamespace(
+                name="movie.usm",
+                path=Path("downloads/movie.usm"),
+                size=500,
+            )
+        ]
+        preview = SimpleNamespace(
+            bundles=bundles,
+            sounds=sounds,
+            movies=movies,
+        )
+
+        rows = _preview_display_rows(preview)
+
+        self.assertEqual(len(rows), 17)
+        self.assertEqual(rows[0][1], "bundle_0.unity3d")
+        self.assertEqual(rows[14][1], "bundle_14.unity3d")
+        self.assertEqual(rows[15][0], "Audio (.awb)")
+        self.assertEqual(rows[16][0], "Video (.usm)")
+        self.assertTrue(rows[0][2].endswith("bundle_0.unity3d"))
+
+    def test_start_preview_switches_to_main_preview_tab_before_running(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._validate_filters_live = Mock(return_value=True)
+        app._effective_filters = Mock(return_value=("assetmanifest", "", "", False, "a/"))
+        app.except_filter_var = FakeValue("")
+        app._current_preview_key = Mock(return_value=("preview-key",))
+        app._settings_for_current_target = Mock(return_value=RuntimeSettings())
+        app.notebook = Mock()
+        app.preview_tab = object()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_summary_var = FakeValue("")
+        app._last_preview = object()
+        app._last_preview_key = object()
+        app._update_download_action_summary = Mock()
+        app._run_in_background = Mock()
+
+        KyoukaAssetExplorerApp._start_preview(app)
+
+        app.notebook.select.assert_called_once_with(app.preview_tab)
+        app._run_in_background.assert_called_once()
+
+    def test_master_db_status_has_compact_visible_state_and_tooltip_details(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.master_db_status_var = FakeValue("")
+        app.master_db_info_label = Mock()
+
+        KyoukaAssetExplorerApp._set_master_db_status(
+            app,
+            "Ready · 10071800",
+            "Validated database version 10071800 with 1,000 tables.",
+        )
+
+        self.assertEqual(
+            app.master_db_info_label.configure.call_args.kwargs["text"],
+            "Master DB: Ready · 10071800 ⓘ",
+        )
+        self.assertEqual(
+            app.master_db_status_var.get(),
+            "Validated database version 10071800 with 1,000 tables.",
+        )
+
+
+    def test_missing_master_db_disables_metadata_actions_but_shows_install_guidance(self) -> None:
+        controls = [Mock(), Mock(), Mock()]
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._metadata_db_controls = controls
+        app.metadata_db_notice_label = Mock()
+        app.metadata_db_notice_var = FakeValue("")
+        app.metadata_category_combo = Mock()
+        app.metadata_query_entry = Mock()
+        app.metadata_unit_combo = Mock()
+        app.metadata_unit_var = FakeValue("Unit")
+        app.metadata_count_var = FakeValue("")
+        app.metadata_detail_text = Mock()
+
+        KyoukaAssetExplorerApp._set_metadata_availability(app, False)
+
+        for control in controls:
+            control.configure.assert_called_with(state="disabled")
+        app.metadata_category_combo.configure.assert_called_with(state="disabled")
+        app.metadata_query_entry.configure.assert_called_with(state="disabled")
+        app.metadata_unit_combo.configure.assert_called_with(state="disabled", values=())
+        app.metadata_db_notice_label.grid.assert_called_once()
+        self.assertIn("Master DB is not installed", app.metadata_db_notice_var.get())
+        self.assertIn("indicator in the header", app.metadata_db_notice_var.get())
+        self.assertIn("local Unity tools remain available", app.metadata_db_notice_var.get())
+
+    def test_installed_master_db_hides_missing_notice_and_reenables_metadata(self) -> None:
+        controls = [Mock(), Mock()]
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._metadata_db_controls = controls
+        app.metadata_db_notice_label = Mock()
+        app.metadata_db_notice_var = FakeValue("")
+        app.metadata_category_combo = Mock()
+        app.metadata_query_entry = Mock()
+
+        KyoukaAssetExplorerApp._set_metadata_availability(app, True)
+
+        for control in controls:
+            control.configure.assert_called_with(state="normal")
+        app.metadata_category_combo.configure.assert_called_with(state="readonly")
+        app.metadata_query_entry.configure.assert_called_with(state="normal")
+        app.metadata_db_notice_label.grid_remove.assert_called_once()
+
+    def test_metadata_category_only_shows_skill_level_for_unit_skills(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_category_var = FakeValue("All metadata categories")
+        app.metadata_skill_level_bar = Mock()
+
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+        app.metadata_skill_level_bar.grid_remove.assert_called_once()
+
+        app.metadata_category_var.set("Unit skills")
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+        app.metadata_skill_level_bar.grid.assert_called_once()
+
+
+    def test_specific_unit_category_shows_dynamic_unit_picker(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_category_var = FakeValue("Specific Unit (ID)")
+        app.metadata_skill_level_bar = Mock()
+        app.metadata_unit_combo = Mock()
+        app.metadata_unit_label = Mock()
+        app.metadata_query_label = Mock()
+        app._refresh_metadata_unit_choices = Mock()
+
+        KyoukaAssetExplorerApp._on_metadata_category_changed(app)
+
+        app.metadata_unit_label.grid.assert_called_once()
+        app.metadata_unit_combo.grid.assert_called_once()
+        app.metadata_skill_level_bar.grid_remove.assert_called_once()
+        app.metadata_query_label.configure.assert_called_once_with(
+            text="Optional Japanese / English filter:"
+        )
+        app._refresh_metadata_unit_choices.assert_called_once_with()
+
+    def test_empty_metadata_query_prompts_to_browse_selected_category(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_query_var = FakeValue("")
+        app.metadata_category_var = FakeValue("Homescreen dialogue")
+        app._require_master_db = Mock(return_value=True)
+        app._run_in_background = Mock()
+
+        with patch("src.gui.messagebox.askyesno", return_value=True) as ask:
+            KyoukaAssetExplorerApp._start_metadata_search(app)
+
+        ask.assert_called_once()
+        self.assertIn("first 250", ask.call_args.args[1])
+        app._run_in_background.assert_called_once()
+
+    def test_cancelled_empty_metadata_browse_does_not_start_search(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_query_var = FakeValue("")
+        app.metadata_category_var = FakeValue("All metadata categories")
+        app._require_master_db = Mock(return_value=True)
+        app._run_in_background = Mock()
+
+        with patch("src.gui.messagebox.askyesno", return_value=False) as ask:
+            KyoukaAssetExplorerApp._start_metadata_search(app)
+
+        ask.assert_called_once()
+        app._run_in_background.assert_not_called()
+
+    def test_specific_unit_search_passes_selected_database_unit_id(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.metadata_query_var = FakeValue("")
+        app.metadata_category_var = FakeValue("Specific Unit (ID)")
+        app._require_master_db = Mock(return_value=True)
+        app.metadata_unit_var = FakeValue("\u30d2\u30e8\u30ea / Hiyori  [100101]")
+        app._metadata_units_by_label = {"\u30d2\u30e8\u30ea / Hiyori  [100101]": 100101}
+        app._metadata_units_loading = False
+        app._run_in_background = Mock()
+        catalog = Mock()
+        dm = SimpleNamespace(get_metadata_catalog=lambda: catalog)
+        app._get_dataminer = Mock(return_value=dm)
+
+        with patch("src.gui.messagebox.askyesno") as ask:
+            KyoukaAssetExplorerApp._start_metadata_search(app)
+
+        ask.assert_not_called()
+        task = app._run_in_background.call_args.args[0]
+        callbacks = SimpleNamespace(on_stage=Mock())
+        task(callbacks, threading.Event())
+        catalog.search.assert_called_once_with(
+            "",
+            category="Specific Unit (ID)",
+            limit=250,
+            skill_level=1,
+            unit_id=100101,
+            browse=False,
+        )
+
+    def test_metadata_queue_keeps_exact_path_and_hash_targets(self) -> None:
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        first = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 100, "a/same.unity3d", "hash-a"
+        )
+        duplicate = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 100, "a/same.unity3d", "hash-a"
+        )
+        different_path = MetadataAssetMatch(
+            "assetmanifest", "same.unity3d", "asset_bundle", 120, "b/same.unity3d", "hash-b"
+        )
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._metadata_download_queue = []
+        app.btn_download = Mock()
+        app.btn_preview = Mock()
+        app.notebook = Mock()
+        app.download_tab = object()
+        app.stage_var = FakeValue("")
+        app._append_log = Mock()
+
+        added = KyoukaAssetExplorerApp._queue_metadata_targets(
+            app, [first, duplicate, different_path]
+        )
+
+        self.assertEqual(added, 2)
+        self.assertEqual(len(app._metadata_download_queue), 2)
+        self.assertEqual(
+            {item.path for item in app._metadata_download_queue},
+            {"a/same.unity3d", "b/same.unity3d"},
+        )
+        app.notebook.select.assert_called_once_with(app.download_tab)
+        app.btn_download.configure.assert_called_with(text="Download Queue (2)")
+        app.btn_preview.configure.assert_called_with(text="Preview Queue")
+        self.assertEqual(app._queue_summary().source_badge, "From Metadata")
+
+    def test_metadata_results_retain_truth_version_when_settings_change(self):
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app._require_master_db = Mock(return_value=True)
+        app.settings = RuntimeSettings(version=100)
+        app.metadata_tree = Mock()
+        app.metadata_tree.selection.return_value = ("0",)
+        app._metadata_results = [object()]
+        app._set_metadata_detail = Mock()
+        app._run_in_background = Mock()
+        app._get_dataminer = Mock()
+        miner = app._get_dataminer.return_value
+        miner.version = 100
+        miner.find_cdn_asset_queries.return_value = []
+        miner.find_indexed_unity_objects.return_value = []
+        app._show_metadata_asset_matches = Mock()
+        with patch("src.gui.build_metadata_search_plan") as plan:
+            app._start_metadata_asset_search()
+            run = app._run_in_background.call_args
+            results = run.args[0](Mock(), threading.Event())
+            app.settings.version = 101
+            run.kwargs["on_done"](results)
+            app._show_metadata_asset_matches.assert_called_once_with([], plan.return_value, [], 100)
+
+    def test_queue_preview_version_warning_retry_and_cancel(self):
+        from src.download_handoff import DownloadTabEvent, queue_target_key
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings()
+        app._busy = False
+        app.notebook = Mock()
+        app.preview_tab = object()
+        app.download_tab = object()
+        app.stage_var = FakeValue("")
+        app.root = Mock()
+        app.version_var = FakeValue("100")
+        app.btn_preview = Mock()
+        app.btn_download = Mock()
+        app.preview_tree = Mock()
+        app.preview_tree.get_children.return_value = ()
+        app.preview_summary_var = FakeValue("")
+        app.action_target_summary_var = FakeValue("")
+        app.action_preview_summary_var = FakeValue("")
+        app._append_log = Mock()
+        app._run_in_background = Mock()
+        app._on_pipeline_finished = Mock()
+        app._get_dataminer = Mock()
+        matches = [MetadataAssetMatch("manifest", f"file{i}", "asset_bundle", 10, f"a/file{i}")
+                   for i in range(5)]
+        app._queue_metadata_targets(matches[:1], source_truth_version=100)
+        app._queue_metadata_targets(matches[1:], origin="explorer", source_truth_version=100)
+        self.assertEqual(app._queue_summary().source_badge, "From Explorer & Metadata")
+        app._dispatch_download_event(DownloadTabEvent("preset_highlighted", preset_kind="delta"))
+        self.assertFalse(app._queue_active())
+        self.assertEqual(app._queue_metadata_targets(matches, source_truth_version=100), 0)
+        self.assertTrue(app._queue_active())
+        app._start_preview()
+        self.assertEqual(app.preview_tree.insert.call_count, 5)
+        app.notebook.select.assert_called_with(app.preview_tab)
+        app._render_download_workspace()
+        self.assertIn("current", app.action_preview_summary_var.get())
+        generation = app._preview_render_generation
+        app._set_detected_truth_version(101)
+        self.assertGreater(app._preview_render_generation, generation)
+        self.assertIsNone(app._last_queue_preview_sig)
+        self.assertTrue(app._queue_summary().truth_version_mismatch)
+        with patch("src.gui.messagebox.showinfo"), patch("src.gui.simpledialog.askstring") as ask:
+            app._save_current_preset()
+            ask.assert_not_called()
+        with patch("src.gui.messagebox.askyesno", return_value=False) as confirm:
+            app._start_download()
+            self.assertIn("TruthVersion 100", confirm.call_args.args[1])
+            app._run_in_background.assert_not_called()
+        with patch("src.gui.messagebox.askyesno", return_value=True):
+            app._start_download()
+            launch = app._run_in_background.call_args
+            launch.args[0](Mock(), threading.Event())
+            worker = app._get_dataminer.return_value.download_cdn_assets
+            self.assertEqual(worker.call_args.args[0], matches)
+            self.assertEqual(worker.call_args.kwargs["settings"].asset_content_profile, "all")
+            launch.kwargs["on_done"](DatamineSummary(
+                failed_converts=2, satisfied_target_keys=list(map(queue_target_key, matches[:3]))
+            ))
+            self.assertEqual(app._metadata_download_queue, matches[3:])
+            app.btn_download.configure.assert_called_with(text="Download Queue (2)")
+            app._start_download()
+            app._run_in_background.call_args.kwargs["on_done"](DatamineSummary(cancelled=True))
+            self.assertTrue(app._queue_active())
+            self.assertEqual(app._metadata_download_queue, matches[3:])
+            app.manifest_filter_var = FakeValue("story")
+            app.bundle_filter_var = FakeValue("storydata")
+            app.file_filter_var = app.except_filter_var = FakeValue("")
+            app.literal_search_var = FakeValue(False)
+            app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+            app.asset_content_profile_var = FakeValue("All")
+            app._exact_target_requires_all_content = False
+            app._start_download()
+            app._run_in_background.call_args.kwargs["on_done"](DatamineSummary(downloaded=2))
+            self.assertFalse(app._queue_active())
+            self.assertEqual(app._metadata_download_queue, [])
+            app.btn_download.configure.assert_called_with(text="Start Download")
+
+    def test_invalid_filter_expands_on_action_only(self):
+        for action in ("_start_preview", "_start_download"):
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.manifest_filter_var = FakeValue("[")
+            app.bundle_filter_var = app.file_filter_var = app.except_filter_var = FakeValue("")
+            app.literal_search_var = FakeValue(False)
+            app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+            app.filter_status_label = Mock()
+            app._run_in_background = Mock()
+            self.assertFalse(app._validate_filters_live())
+            self.assertFalse(hasattr(app, "_download_state"))
+            with patch("src.gui.messagebox.showwarning"):
+                getattr(app, action)()
+            self.assertTrue(app._download_state.advanced_expanded)
+            app._run_in_background.assert_not_called()
+
+    def test_metadata_queue_identity_includes_hash(self) -> None:
+        from src.metadata_asset_links import MetadataAssetMatch
+
+        left = MetadataAssetMatch("m", "same.awb", "sound", 10, "audio/same.awb", "aaa")
+        right = MetadataAssetMatch("m", "same.awb", "sound", 10, "audio/same.awb", "bbb")
+        self.assertNotEqual(
+            KyoukaAssetExplorerApp._metadata_match_identity(left),
+            KyoukaAssetExplorerApp._metadata_match_identity(right),
+        )
+
+

@@ -1,0 +1,462 @@
+"""Fast synthetic unit tests for opt-in TypeTree provider, migrations, CLI, worker, and Settings UI."""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import tkinter as tk
+import unittest
+from pathlib import Path
+from tkinter import ttk
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import src.typetree_provider as ttp
+from src.asset_inventory import (
+    INVENTORY_SCHEMA_VERSION,
+    AssetInventory,
+    UnityObjectRecord,
+    UnityTextField,
+)
+from src.bundle_content_index import (
+    INDEX_FORMAT_VERSION,
+    BundleContentIndex,
+    BundleContentSummary,
+)
+from src.cli import _build_arg_parser, main as cli_main
+from src.config import RuntimeSettings
+from src.dataminer import (
+    DatamineCallbacks,
+    Dataminer,
+    _StreamingStagePool,
+    _inspect_bundle_content_worker,
+)
+from src.gui import KyoukaAssetExplorerApp
+from src.preset_capabilities import (
+    PresetCapabilityKind,
+    capability_profile_for_kind,
+    sanitize_settings_for_capability,
+)
+from src.typetree_provider import (
+    DISABLED_TYPETREE_PROVIDER,
+    TypeTreeProviderError,
+    clear_typetree_caches,
+    load_typetree_provider,
+    preflight_typetree_path,
+)
+from src.unity_text import (
+    TypeTreeAlignmentError,
+    has_game_specific_typetree,
+    read_monobehaviour_typetree_checked,
+)
+
+
+def _sample_nodes(extra_field: str = "mText") -> list[dict[str, object]]:
+    return [
+        {"m_Level": 0, "m_Type": "MonoBehaviour", "m_Name": "Base"},
+        {"m_Level": 1, "m_Type": "PPtr<GameObject>", "m_Name": "m_GameObject"},
+        {"m_Level": 1, "m_Type": "UInt8", "m_Name": "m_Enabled"},
+        {"m_Level": 1, "m_Type": "PPtr<MonoScript>", "m_Name": "m_Script"},
+        {"m_Level": 1, "m_Type": "string", "m_Name": "m_Name"},
+        {"m_Level": 1, "m_Type": "string", "m_Name": extra_field},
+    ]
+
+
+class TypeTreeProviderTests(unittest.TestCase):
+    def test_empty_path_returns_disabled_provider_with_empty_fingerprint(self) -> None:
+        for val in ("", "   ", None):
+            prov = load_typetree_provider(val)
+            self.assertEqual(prov, DISABLED_TYPETREE_PROVIDER)
+            self.assertFalse(prov.active)
+            self.assertEqual(prov.mode, "none")
+            self.assertEqual(prov.status, "disabled")
+            self.assertEqual(prov.typetree_fingerprint, "")
+
+    def test_json_provider_loads_canonical_formats_and_normalizes_assembly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            json_path = Path(td) / "types.json"
+            json_path.write_text(
+                json.dumps(
+                    {
+                        "definitions": [
+                            {
+                                "assembly": "Assembly-CSharp",
+                                "fullname": "Elements.CustomUILabel",
+                                "nodes": _sample_nodes("mText"),
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            prov = load_typetree_provider(json_path, strict=True)
+            self.assertTrue(prov.active)
+            self.assertEqual(prov.mode, "json")
+            self.assertEqual(prov.status, "ready")
+            self.assertEqual(prov.definition_count, 1)
+            self.assertTrue(prov.typetree_fingerprint.startswith("json:"))
+
+            gen = prov.create_generator()
+            self.assertIsNotNone(gen)
+            assert gen is not None
+            # Empty assembly must remain fail-closed.
+            self.assertIsNone(gen.get_nodes_up("", "Elements.CustomUILabel"))
+            # Lookup works with or without .dll suffix.
+            self.assertIsNotNone(gen.get_nodes_up("Assembly-CSharp.dll", "Elements.CustomUILabel"))
+            self.assertIsNotNone(gen.get_nodes_up("Assembly-CSharp", "Elements.CustomUILabel"))
+
+    def test_same_stamp_provider_rewrite_refreshes_definitions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "types.json"
+            data = json.dumps({"definitions": [{
+                "assembly": "Assembly-CSharp", "fullname": "Elements.Label",
+                "nodes": _sample_nodes("old"),
+            }]}).encode()
+            path.write_bytes(data)
+            before = load_typetree_provider(path, strict=True)
+            self.assertIs(before, load_typetree_provider(path, strict=True))
+            stamp = path.stat()
+            path.write_bytes(data.replace(b'"old"', b'"new"'))
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            after = load_typetree_provider(path, strict=True)
+            self.assertNotEqual(before.typetree_fingerprint, after.typetree_fingerprint)
+            self.assertEqual(next(iter(after._json_definitions.values()))[-1]["m_Name"], "new")
+
+    def test_json_provider_rejects_duplicate_definitions_and_invalid_nodes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dup_path = Path(td) / "dup.json"
+            dup_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "assembly": "Assembly-CSharp.dll",
+                            "fullname": "Foo.Bar",
+                            "nodes": _sample_nodes("a"),
+                        },
+                        {
+                            "assembly": "Assembly-CSharp",
+                            "fullname": "Foo.Bar",
+                            "nodes": _sample_nodes("b"),
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(TypeTreeProviderError):
+                load_typetree_provider(dup_path, strict=True)
+
+            bad_nodes_path = Path(td) / "bad_nodes.json"
+            bad_nodes_path.write_text(
+                json.dumps(
+                    {
+                        "assembly": "Assembly-CSharp.dll",
+                        "fullname": "Foo.Baz",
+                        "nodes": [{"m_Level": 0, "m_Type": "MonoBehaviour"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(TypeTreeProviderError):
+                load_typetree_provider(bad_nodes_path, strict=True)
+
+            empty_asm_path = Path(td) / "empty_asm.json"
+            empty_asm_path.write_text(
+                json.dumps(
+                    {
+                        "assembly": "",
+                        "fullname": "Foo.Baz",
+                        "nodes": _sample_nodes(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(TypeTreeProviderError):
+                load_typetree_provider(empty_asm_path, strict=True)
+
+    def test_json_provider_enforces_caps_and_symlink_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            small = root / "ok.json"
+            small.write_text(
+                json.dumps(
+                    {
+                        "assembly": "A.dll",
+                        "fullname": "T",
+                        "nodes": _sample_nodes(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(ttp, "MAX_TYPETREE_FILE_BYTES", 10):
+                with self.assertRaises(TypeTreeProviderError):
+                    load_typetree_provider(small, strict=True)
+
+            with patch.object(ttp, "MAX_TYPETREE_NODES_PER_TYPE", 2):
+                with self.assertRaises(TypeTreeProviderError):
+                    load_typetree_provider(small, strict=True)
+
+            with patch.object(ttp, "_is_reparse_or_symlink", side_effect=lambda p: p == small):
+                prov = load_typetree_provider(small, strict=False)
+                self.assertEqual(prov.status, "error")
+                self.assertFalse(prov.active)
+                self.assertIn("Symlink", prov.error)
+
+    def test_dummydll_unavailable_dependency_reports_truthfully_without_crashing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dll_dir = Path(td) / "DummyDll"
+            dll_dir.mkdir()
+            (dll_dir / "Assembly-CSharp.dll").write_bytes(b"MZ-fake-dll")
+            sub = dll_dir / "nested"
+            sub.mkdir()
+            (sub / "Ignored.dll").write_bytes(b"MZ-nested")
+
+            with patch.object(
+                ttp,
+                "_detect_unitypy_capabilities",
+                return_value={
+                    "unitypy_installed": True,
+                    "unitypy_version": "1.25.0",
+                    "fallback_unity_version": "6000.0.58f2",
+                    "has_env_typetree_generator": True,
+                    "has_typetree_generator_cls": True,
+                    "has_get_nodes_up": True,
+                    "has_load_dll": True,
+                    "has_typetree_node_from_list": True,
+                    "has_typetree_generator_api": False,
+                },
+            ):
+                prov = load_typetree_provider(dll_dir, strict=False)
+                self.assertEqual(prov.mode, "dummydll")
+                self.assertEqual(prov.status, "unavailable_dependency")
+                self.assertFalse(prov.active)
+                self.assertEqual(prov.file_count, 1)
+                self.assertTrue(prov.typetree_fingerprint.startswith("dummydll:"))
+                self.assertTrue(prov.warnings)
+                self.assertIn("TypeTreeGeneratorAPI", prov.warnings[0])
+                self.assertIsNone(prov.create_generator())
+
+    def test_dummydll_loads_non_recursive_dlls_via_per_file_load_dll(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dll_dir = Path(td) / "DummyDll"
+            dll_dir.mkdir()
+            (dll_dir / "A.dll").write_bytes(b"DLL-A")
+            (dll_dir / "B.dll").write_bytes(b"DLL-B")
+            nested = dll_dir / "sub"
+            nested.mkdir()
+            (nested / "C.dll").write_bytes(b"DLL-C")
+
+            loaded_bytes: list[bytes] = []
+
+            class FakeTypeTreeGenerator:
+                def __init__(self, unity_version: str) -> None:
+                    self.unity_version = unity_version
+
+                def load_dll(self, raw: bytes) -> None:
+                    loaded_bytes.append(raw)
+
+                def get_nodes_up(self, assembly: str, fullname: str):
+                    if assembly == "A.dll" and fullname == "Ns.Cls":
+                        return _sample_nodes("mText")
+                    return None
+
+            with (
+                patch.object(
+                    ttp,
+                    "_detect_unitypy_capabilities",
+                    return_value={
+                        "unitypy_installed": True,
+                        "unitypy_version": "1.25.0",
+                        "fallback_unity_version": "6000.0.58f2",
+                        "has_env_typetree_generator": True,
+                        "has_typetree_generator_cls": True,
+                        "has_get_nodes_up": True,
+                        "has_load_dll": True,
+                        "has_typetree_node_from_list": True,
+                        "has_typetree_generator_api": True,
+                    },
+                ),
+                patch(
+                    "UnityPy.helpers.TypeTreeGenerator.TypeTreeGenerator",
+                    FakeTypeTreeGenerator,
+                ),
+            ):
+                prov = load_typetree_provider(dll_dir, strict=False)
+                self.assertEqual(prov.status, "ready")
+                self.assertTrue(prov.active)
+                self.assertEqual(prov.file_count, 2)
+                gen = prov.create_generator("2022.3.10f1")
+                self.assertIsNotNone(gen)
+                self.assertEqual(loaded_bytes, [b"DLL-A", b"DLL-B"])
+                self.assertIsNone(gen.get_nodes_up("", "Ns.Cls"))
+                self.assertIsNotNone(gen.get_nodes_up("A.dll", "Ns.Cls"))
+
+    def test_dummydll_digest_mutation_rejection_per_dll_isolation_case_lookup_and_reuse(self) -> None:
+        clear_typetree_caches()
+        with tempfile.TemporaryDirectory() as td:
+            dll_dir = Path(td) / "DummyDll"
+            dll_dir.mkdir()
+            dll_a = dll_dir / "Assembly-CSharp.dll"
+            dll_b = dll_dir / "Corrupt.dll"
+            dll_a.write_bytes(b"DLL-GOOD-A")
+            dll_b.write_bytes(b"DLL-CORRUPT-B")
+
+            load_calls: list[bytes] = []
+            init_count = 0
+
+            class SelectiveGenerator:
+                def __init__(self, unity_version: str) -> None:
+                    nonlocal init_count
+                    init_count += 1
+                    self.unity_version = unity_version
+                    self.queried_assemblies: list[str] = []
+
+                def load_dll(self, raw: bytes) -> None:
+                    load_calls.append(raw)
+                    if raw == b"DLL-CORRUPT-B":
+                        raise RuntimeError("corrupt PE header")
+
+                def get_nodes_up(self, assembly: str, fullname: str):
+                    self.queried_assemblies.append(assembly)
+                    # Case-sensitive exact assembly name (no .dll suffix or lowercase)
+                    if assembly == "Assembly-CSharp" and fullname == "Elements.Label":
+                        return _sample_nodes("mText")
+                    return None
+
+            caps = {
+                "unitypy_installed": True,
+                "unitypy_version": "1.25.0",
+                "fallback_unity_version": "6000.0.58f2",
+                "has_env_typetree_generator": True,
+                "has_typetree_generator_cls": True,
+                "has_get_nodes_up": True,
+                "has_load_dll": True,
+                "has_typetree_node_from_list": True,
+                "has_typetree_generator_api": True,
+            }
+            with (
+                patch.object(ttp, "_detect_unitypy_capabilities", return_value=caps),
+                patch(
+                    "UnityPy.helpers.TypeTreeGenerator.TypeTreeGenerator",
+                    SelectiveGenerator,
+                ),
+            ):
+                prov = load_typetree_provider(dll_dir, strict=False)
+                self.assertEqual(prov.status, "ready")
+
+                # 1) Generator reuse across bundles + per-DLL failure isolation + case-preserving lookup
+                env1 = SimpleNamespace(assets=[SimpleNamespace(unity_version="2022.3.10f1")])
+                env2 = SimpleNamespace(assets=[SimpleNamespace(unity_version="2022.3.10f1")])
+                warnings1: list[str] = []
+                gen1 = prov.attach_to_environment(env1, warnings_out=warnings1)
+                gen2 = prov.attach_to_environment(env2)
+                self.assertIsNotNone(gen1)
+                self.assertIs(gen1, gen2)
+                self.assertEqual(init_count, 1)
+                self.assertEqual(len(load_calls), 2)
+                self.assertTrue(any("Corrupt.dll" in w for w in warnings1))
+
+                assert gen1 is not None
+                self.assertIsNotNone(gen1.get_nodes_up("Assembly-CSharp.dll", "Elements.Label"))
+                self.assertIsNone(gen1.get_nodes_up("assembly-csharp.dll", "Elements.Label"))
+
+                # 2) Digest-mutation rejection on reopen in create_generator()
+                dll_a.write_bytes(b"DLL-MUTATED-AFTER-FINGERPRINT")
+                with self.assertRaises(TypeTreeProviderError):
+                    prov.create_generator("2022.3.10f1")
+
+    def test_preflight_typetree_path_does_zero_reads_and_zero_unitypy_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            json_file = root / "types.json"
+            json_file.write_text("NOT_EVEN_READ_BY_PREFLIGHT", encoding="utf-8")
+            dll_dir = root / "DummyDll"
+            dll_dir.mkdir()
+            (dll_dir / "A.dll").write_bytes(b"MZ")
+
+            saved_unitypy = sys.modules.pop("UnityPy", None)
+            try:
+                with (
+                    patch("pathlib.Path.open", side_effect=AssertionError("preflight must not open files")),
+                    patch("os.open", side_effect=AssertionError("preflight must not os.open files")),
+                    patch.object(
+                        importlib.util,
+                        "find_spec",
+                        side_effect=lambda name: object() if name in {"UnityPy", "TypeTreeGeneratorAPI"} else None,
+                    ),
+                ):
+                    res_json = preflight_typetree_path(json_file)
+                    self.assertEqual(res_json.mode, "json")
+                    self.assertEqual(res_json.status, "ready")
+
+                    res_dll = preflight_typetree_path(dll_dir)
+                    self.assertEqual(res_dll.mode, "dummydll")
+                    self.assertEqual(res_dll.status, "ready")
+
+                    self.assertNotIn("UnityPy", sys.modules)
+            finally:
+                if saved_unitypy is not None:
+                    sys.modules["UnityPy"] = saved_unitypy
+
+
+class UnityTextAlignmentAndNodeCheckTests(unittest.TestCase):
+    def test_unitypy_typetreenode_m_children_generic_header_rejected(self) -> None:
+        from UnityPy.helpers.TypeTreeNode import TypeTreeNode
+
+        generic_node = TypeTreeNode.from_list(
+            [
+                {"m_Level": 0, "m_Type": "MonoBehaviour", "m_Name": "Base"},
+                {"m_Level": 1, "m_Type": "PPtr<GameObject>", "m_Name": "m_GameObject"},
+                {"m_Level": 1, "m_Type": "UInt8", "m_Name": "m_Enabled"},
+                {"m_Level": 1, "m_Type": "PPtr<MonoScript>", "m_Name": "m_Script"},
+                {"m_Level": 1, "m_Type": "string", "m_Name": "m_Name"},
+            ]
+        )
+        env = SimpleNamespace(
+            typetree_generator=SimpleNamespace(get_nodes_up=lambda _a, _f: generic_node)
+        )
+        obj = SimpleNamespace(serialized_type=SimpleNamespace(node=None))
+        self.assertFalse(
+            has_game_specific_typetree(
+                obj,
+                env,
+                script_name="Foo",
+                script_namespace="",
+                script_assembly="Assembly-CSharp.dll",
+            )
+        )
+
+    def test_generated_monobehaviour_rejects_m_script_misalignment(self) -> None:
+        generated_nodes = _sample_nodes("mText")
+        env = SimpleNamespace(
+            typetree_generator=SimpleNamespace(get_nodes_up=lambda _a, _f: generated_nodes)
+        )
+        base_data = SimpleNamespace(
+            m_GameObject=SimpleNamespace(m_FileID=0, m_PathID=10),
+            m_Script=SimpleNamespace(m_FileID=0, m_PathID=99),
+            m_Name="LabelObj",
+        )
+        misaligned_obj = SimpleNamespace(
+            serialized_type=SimpleNamespace(node=None),
+            read_typetree=lambda nodes=None, check_read=True: {
+                "m_GameObject": {"m_FileID": 0, "m_PathID": 10},
+                "m_Enabled": 1,
+                "m_Script": {"m_FileID": 0, "m_PathID": 12345},
+                "m_Name": "LabelObj",
+                "mText": "bad",
+            },
+        )
+        with self.assertRaises(TypeTreeAlignmentError):
+            read_monobehaviour_typetree_checked(
+                misaligned_obj,
+                env,
+                base_data=base_data,
+                script_name="UILabel",
+                script_namespace="",
+                script_assembly="Assembly-CSharp.dll",
+            )
+
+

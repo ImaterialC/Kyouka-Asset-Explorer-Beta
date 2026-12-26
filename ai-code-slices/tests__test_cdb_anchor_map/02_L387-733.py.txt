@@ -1,0 +1,347 @@
+class CdbAnchorMapTests(unittest.TestCase):
+    def test_anchor_declaration_compatibility_and_validation(self) -> None:
+        self.assertIs(cam.AnchorDigestPair, anchor_specs.AnchorDigestPair)
+        self.assertIs(cam.CompositeAnchorDigestPair, anchor_specs.CompositeAnchorDigestPair)
+        self.assertIs(cam.StrKeyAnchorDigestPair, anchor_specs.StrKeyAnchorDigestPair)
+        self.assertIs(cam.TableAnchorSpec, anchor_specs.TableAnchorSpec)
+        self.assertIs(cam._validate_unique_anchor_specs, anchor_specs._validate_unique_anchor_specs)
+        self.assertIs(cam._PHASE_C2_C3_ANCHOR_SPECS, base_anchors._PHASE_C2_C3_ANCHOR_SPECS)
+        self.assertIs(cam.OPTION_A_ANCHOR_SPECS, export_anchors.OPTION_A_ANCHOR_SPECS)
+        self.assertIs(cam.DEFAULT_ANCHOR_SPECS, export_anchors.DEFAULT_ANCHOR_SPECS)
+        self.assertIs(cam.EXPORT_CATEGORIES, export_anchors.EXPORT_CATEGORIES)
+        self.assertEqual(
+            cam.DEFAULT_ANCHOR_SPECS,
+            base_anchors._PHASE_C2_C3_ANCHOR_SPECS + export_anchors.OPTION_A_ANCHOR_SPECS,
+        )
+        spec = cam.DEFAULT_ANCHOR_SPECS[0]
+        invalid = replace(spec, optional_value_columns=("missing_column",))
+        invalid_str_arity = replace(
+            spec,
+            pk_arity=2,
+            str_column_anchors={("k", "t"): (cam.StrKeyAnchorDigestPair("a", "0" * 64),)},
+        )
+        invalid_str_type = replace(
+            spec,
+            pk_arity=1,
+            str_column_anchors={("k", "t"): (cam.StrKeyAnchorDigestPair(123, "0" * 64),)},  # type: ignore[arg-type]
+        )
+        for specs in ((spec, spec), (invalid,), (invalid_str_arity,), (invalid_str_type,)):
+            with self.subTest(specs=specs):
+                with self.assertRaises(cam.CdbError) as ctx:
+                    cam._validate_unique_anchor_specs(specs, stage="custom_stage")
+                self.assertEqual(ctx.exception.stage, "custom_stage")
+                self.assertEqual(ctx.exception.code, "failed")
+
+    def test_adapter_registry_ownership_and_overlap(self) -> None:
+        import src.cdb_master_adapter as adapter
+
+        registry = adapter_anchors.MASTER_ADAPTER_ANCHOR_SPECS
+        self.assertIs(cam.MASTER_ADAPTER_ANCHOR_SPECS, registry)
+        self.assertIs(adapter.MASTER_ADAPTER_ANCHOR_SPECS, registry)
+        self.assertIs(cam._build_master_adapter_anchor_specs, adapter_anchors._build_master_adapter_anchor_specs)
+        self.assertEqual(len(registry), 380)
+        self.assertFalse(any(s.isolate_optional for s in registry[:51]))
+        self.assertTrue(all(
+            s.optional and s.isolate_optional and s.exact_shape and s.require_twins
+            for s in registry[51:]
+        ))
+        exports = {spec.logical_name: spec for spec in cam.DEFAULT_ANCHOR_SPECS}
+        self.assertEqual(len(exports), 39)
+        shared = [spec for spec in registry if spec.logical_name in exports]
+        self.assertEqual(len(shared), 39)
+        self.assertEqual(
+            [spec.logical_name for spec in registry[34:51]],
+            [s.logical_name for s in cam.OPTION_A_ANCHOR_SPECS if s.logical_name != "caravan_navi_comment"],
+        )
+        content = {
+            "enemy_comment_override", "item_data", "equipment_data", "unique_equipment_data",
+            "room_item", "room_item_detail", "emblem_data", "tips", "quest_data",
+            "quest_area_data", "daily_mission_data",
+        }
+        for spec in registry[:34]:
+            if spec.logical_name in content:
+                self.assertTrue(spec.optional and spec.require_twins)
+                self.assertFalse(exports[spec.logical_name].optional)
+        self.assertEqual(
+            {s.logical_name for s in registry[:34] if not s.optional},
+            {"unit_data", "unit_enemy_data", "unit_profile", "unit_comments", "room_unit_comments",
+             "skill_data", "skill_action", "unit_skill_data", "story_detail", "event_story_detail",
+             "seven_story_data", "dear_story_detail", "tower_story_detail", "caravan_navi_comment",
+             "event_navi_comment", "seven_navi_comment"},
+        )
+        self.assertEqual(
+            {spec.logical_name for spec in shared if spec is not exports[spec.logical_name]},
+            content | {"unit_comments", "room_unit_comments", "skill_data", "skill_action",
+             "unit_enemy_data", "unit_data", "caravan_navi_comment"},
+        )
+
+    def test_shape_index_exact_and_legacy_candidates(self) -> None:
+        spec = cam.MASTER_ADAPTER_ANCHOR_SPECS[51]
+        integers = ("id",) * spec.min_int_cols
+        texts = ("text",) * spec.min_text_cols
+        exact = cam._TableSchema("v1_a", spec.min_cols, integers, texts, ("id",))
+        wider = cam._TableSchema("v1_b", spec.min_cols + 1, integers, texts, ("id",))
+        index = cam._SchemaIndex([exact, wider])
+        self.assertEqual(index.candidates(spec), [exact])
+        self.assertIs(index.candidates(spec), index.candidates(spec))
+        self.assertEqual(index.candidates(replace(spec, exact_shape=False)), [exact, wider])
+
+    def test_default_anchor_specs_contain_zero_japanese_dialogue(self) -> None:
+        japanese_re = re.compile(
+            r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9d]"
+        )
+        anchor_map = Path(cam.__file__)
+        for path in (
+            anchor_map,
+            anchor_map.with_name("cdb_anchor_specs.py"),
+            anchor_map.with_name("cdb_base_anchors.py"),
+            anchor_map.with_name("cdb_skill_anchors.py"),
+            anchor_map.with_name("cdb_export_anchors.py"),
+            anchor_map.with_name("cdb_adapter_anchors.py"),
+            anchor_map.with_name("cdb_wave1_data.py"),
+            anchor_map.with_name("cdb_wave2_data.py"),
+        ):
+            with self.subTest(source=path.name):
+                self.assertIsNone(japanese_re.search(path.read_text(encoding="utf-8")))
+        self.assertEqual(
+            cam.EXPORT_CATEGORIES,
+            (
+                "homescreen",
+                "guildhouse",
+                "skill",
+                "monster",
+                "item",
+                "equipment",
+                "ex_equipment",
+                "furniture",
+                "caravan",
+                "profile_ui",
+                "talent_knight",
+                "abyss_deep",
+            ),
+        )
+        self.assertEqual(tuple(cam.CATEGORY_LOGICAL_TABLES.keys()), cam.EXPORT_CATEGORIES)
+        self.assertEqual(len(cam.DEFAULT_ANCHOR_SPECS), 39)
+        self.assertEqual(len(cam.OPTION_A_ANCHOR_SPECS), 18)
+        self.assertEqual(len({s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS}), 39)
+        self.assertEqual(
+            [s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS],
+            [
+                "unit_comments",
+                "room_unit_comments",
+                "skill_data",
+                "skill_action",
+                "unit_enemy_data",
+                "enemy_comment_override",
+                "unit_data",
+                "item_data",
+                "equipment_data",
+                "unique_equipment_data",
+                "ex_equipment_data",
+                "ex_equipment_category",
+                "room_item",
+                "room_item_detail",
+                "caravan_dish",
+                "unit_profile",
+                "emblem_data",
+                "tips",
+                "quest_data",
+                "quest_area_data",
+                "daily_mission_data",
+                "talent",
+                "talent_quest_data",
+                "talent_quest_battle_effect",
+                "talent_quest_enemy_parameter",
+                "knight_mission_data",
+                "unit_role_type",
+                "unit_role_mastery_slot_data",
+                "abyss_schedule",
+                "abyss_quest_data",
+                "abyss_battle_effect",
+                "abyss_enemy_parameter",
+                "tdf_battle_effect",
+                "caravan_buddy",
+                "caravan_buff_disp",
+                "caravan_treasure",
+                "caravan_navi_comment",
+                "caravan_event_effect",
+                "caravan_rival_bonus",
+            ],
+        )
+        # Confirmed exclusions from M-04 Option A remain absent
+        default_names = {s.logical_name for s in cam.DEFAULT_ANCHOR_SPECS}
+        self.assertNotIn("talent_quest_area_data", default_names)
+        self.assertNotIn("talent_skill_title", default_names)
+        # Option A single-PK specs keep pk_columns=(), composite spec pins canonical PK order
+        for opt_spec in cam.OPTION_A_ANCHOR_SPECS:
+            self.assertTrue(opt_spec.optional, msg=opt_spec.logical_name)
+            if opt_spec.logical_name == "unit_role_mastery_slot_data":
+                self.assertEqual(opt_spec.pk_columns, ("slot_level", "mastery_id"))
+            else:
+                self.assertEqual(opt_spec.pk_columns, (), msg=opt_spec.logical_name)
+        # The expanded registry keeps its own caravan_navi_comment.
+        self.assertEqual(len({s.logical_name for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}), 380)
+        adapter_by_name = {s.logical_name: s for s in cam.MASTER_ADAPTER_ANCHOR_SPECS}
+        default_by_name = {s.logical_name: s for s in cam.DEFAULT_ANCHOR_SPECS}
+        self.assertFalse(adapter_by_name["caravan_navi_comment"].optional)
+        self.assertIn(("comment_id", "character_id"), adapter_by_name["caravan_navi_comment"].value_column_anchors)
+        self.assertIn(("comment_id", "voice_id"), adapter_by_name["caravan_navi_comment"].value_column_anchors)
+        self.assertTrue(default_by_name["caravan_navi_comment"].optional)
+        self.assertEqual(default_by_name["caravan_navi_comment"].export_fields, ("character_name", "description"))
+        for spec in cam.DEFAULT_ANCHOR_SPECS:
+            self.assertTrue(
+                bool(spec.column_anchors) or bool(spec.composite_column_anchors),
+                msg=spec.logical_name,
+            )
+            for pairs in spec.column_anchors.values():
+                self.assertEqual(len(pairs), 3, msg=spec.logical_name)
+                for pair in pairs:
+                    self.assertRegex(pair.sha256, r"^[0-9a-f]{64}$")
+            for pairs in spec.composite_column_anchors.values():
+                self.assertEqual(len(pairs), 3, msg=spec.logical_name)
+                for pair in pairs:
+                    self.assertRegex(pair.sha256, r"^[0-9a-f]{64}$")
+
+    def test_synthetic_twin_dedup_multi_text_mapping_and_formula_hardening(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, twins = _build_synthetic_obfuscated_sqlite(tmp_path / "synth.sqlite")
+            export_dir = tmp_path / "export_all"
+
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=cam.EXPORT_CATEGORIES[:4],
+                export_format="all",
+                anchor_specs=specs,
+            )
+
+            self.assertEqual(report["outcome"], "complete")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["anchor_resolution"]["status"], "passed")
+            resolved = report["anchor_resolution"]["resolved_tables"]
+            for logical_name, expected_twins in twins.items():
+                self.assertEqual(resolved[logical_name]["twin_tables"], expected_twins)
+                self.assertEqual(resolved[logical_name]["canonical_table"], expected_twins[0])
+                self.assertEqual(resolved[logical_name]["twin_count"], 2)
+                self.assertTrue(resolved[logical_name]["row_counts_consistent"])
+
+            # Multi-text column mappings resolved unambiguously
+            self.assertNotEqual(resolved["skill_data"]["columns"]["name"], resolved["skill_data"]["columns"]["description"])
+            self.assertNotEqual(resolved["skill_action"]["columns"]["level_up_disp"], resolved["skill_action"]["columns"]["description"])
+            self.assertNotEqual(resolved["unit_enemy_data"]["columns"]["unit_name"], resolved["unit_enemy_data"]["columns"]["comment"])
+
+            # Exact counts (no twin duplication, blank skill/enemy cells skipped)
+            by_table = report["exported_row_counts"]["by_table"]
+            self.assertEqual(by_table["unit_comments"]["table_rows"], 4)
+            self.assertEqual(by_table["unit_comments"]["exported_entries"], 4)
+            self.assertEqual(by_table["room_unit_comments"]["table_rows"], 3)
+            self.assertEqual(by_table["room_unit_comments"]["exported_entries"], 3)
+            self.assertEqual(by_table["skill_data"]["table_rows"], 4)
+            self.assertEqual(by_table["skill_data"]["exported_entries"], 6)
+            self.assertEqual(by_table["skill_action"]["table_rows"], 4)
+            self.assertEqual(by_table["skill_action"]["exported_entries"], 5)
+            self.assertEqual(by_table["unit_enemy_data"]["table_rows"], 3)
+            self.assertEqual(by_table["unit_enemy_data"]["exported_entries"], 5)
+            self.assertEqual(by_table["enemy_comment_override"]["table_rows"], 3)
+            self.assertEqual(by_table["enemy_comment_override"]["exported_entries"], 3)
+
+            # Verify CSV/TSV formula neutralization while JSON retains raw strings
+            homescreen_json = json.loads((export_dir / "homescreen.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(homescreen_json), 4)
+            self.assertEqual(homescreen_json[0]["entry_id"], "unit_comments:1001001:description")
+            self.assertEqual(homescreen_json[0]["unit_name"], "Unit Alpha")
+            self.assertEqual(homescreen_json[1]["source_text"], '=HYPERLINK("https://example.invalid","homescreen beta")')
+            self.assertEqual(homescreen_json[3]["unit_id"], 100401)
+            self.assertEqual(homescreen_json[3]["unit_name"], "")
+
+            with (export_dir / "homescreen.csv").open("r", encoding="utf-8-sig", newline="") as fh:
+                csv_rows = list(csv.DictReader(fh))
+            self.assertEqual(tuple(csv_rows[0].keys()), cam.CDB_EXPORT_TABLE_FIELDS)
+            self.assertEqual(csv_rows[0]["source_text"], "synthetic homescreen greeting alpha")
+            self.assertEqual(csv_rows[1]["source_text"], '\'=HYPERLINK("https://example.invalid","homescreen beta")')
+            self.assertEqual(csv_rows[2]["source_text"], "'+SUM(1,2) homescreen gamma")
+            self.assertEqual(csv_rows[3]["source_text"], "'@formula homescreen delta")
+            self.assertEqual(csv_rows[0]["translation"], "")
+
+            with (export_dir / "guildhouse.tsv").open("r", encoding="utf-8-sig", newline="") as fh:
+                tsv_rows = list(csv.DictReader(fh, delimiter="\t"))
+            self.assertEqual(tsv_rows[1]["source_text"], "'-2+3 guildhouse line two")
+            self.assertEqual(tsv_rows[2]["source_text"], "'\tguildhouse line three")
+
+            # Provenance JSON recorded with output SHA-256s
+            prov = json.loads((export_dir / cam.PROVENANCE_FILENAME).read_text(encoding="utf-8"))
+            self.assertEqual(prov["input"]["type"], "sqlite")
+            self.assertEqual(prov["sqlite"]["sha256"], _sha256_file(sqlite_path))
+            for filename, meta in prov["output_files"].items():
+                self.assertEqual(_sha256_file(export_dir / filename), meta["sha256"])
+
+    def test_diverging_twin_row_counts_fails_closed_without_guessing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            sqlite_path, specs, _ = _build_synthetic_obfuscated_sqlite(
+                tmp_path / "diverge.sqlite",
+                diverge_unit_comments_twin=True,
+            )
+            export_dir = tmp_path / "export_diverge"
+            report = cam.export_cdb_nonstory_texts(
+                sqlite_path,
+                export_dir,
+                categories=["homescreen"],
+                anchor_specs=specs,
+            )
+            self.assertEqual(report["outcome"], "failed")
+            self.assertEqual(report["exit_code"], 1)
+            self.assertEqual(report["first_failed_stage"], "anchor_resolution")
+            unresolved = report["anchor_resolution"]["unresolved_tables"]["unit_comments"]
+            self.assertEqual(unresolved["reason"], "divergent_twins")
+            self.assertFalse(unresolved["row_counts_consistent"])
+            self.assertIn("diverge", unresolved["message"])
+            self.assertEqual(
+                report["anchor_resolution"]["table_statuses"]["unit_comments"],
+                "failed",
+            )
+            self.assertNotIn("unit_comments", report["anchor_resolution"]["resolved_tables"])
+            self.assertFalse((export_dir / "homescreen.csv").exists())
+
+    def test_unresolved_or_ambiguous_table_fails_cleanly_without_guessing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            missing_db, specs, _ = _build_synthetic_obfuscated_sqlite(
+                tmp_path / "missing.sqlite",
+                include_skill_action=False,
+            )
+            export_missing = tmp_path / "out_missing"
+            rep_missing = cam.export_cdb_nonstory_texts(
+                missing_db,
+                export_missing,
+                categories=cam.EXPORT_CATEGORIES[:4],
+                anchor_specs=specs,
+            )
+            self.assertEqual(rep_missing["outcome"], "failed")
+            self.assertEqual(rep_missing["exit_code"], 1)
+            self.assertEqual(rep_missing["first_failed_stage"], "anchor_resolution")
+            self.assertIn("skill_action", rep_missing["anchor_resolution"]["unresolved_tables"])
+            self.assertFalse((export_missing / "skill.csv").exists())
+            self.assertTrue((export_missing / cam.PROVENANCE_FILENAME).is_file())
+
+            ambig_db, ambig_specs, _ = _build_synthetic_obfuscated_sqlite(
+                tmp_path / "ambig.sqlite",
+                ambiguous_skill_text=True,
+            )
+            export_ambig = tmp_path / "out_ambig"
+            rep_ambig = cam.export_cdb_nonstory_texts(
+                ambig_db,
+                export_ambig,
+                categories=["skill"],
+                anchor_specs=ambig_specs,
+            )
+            self.assertEqual(rep_ambig["outcome"], "failed")
+            self.assertEqual(rep_ambig["exit_code"], 1)
+            self.assertIn("skill_data", rep_ambig["anchor_resolution"]["unresolved_tables"])
+            self.assertEqual(
+                rep_ambig["anchor_resolution"]["unresolved_tables"]["skill_data"]["reason"],
+                "ambiguous_mapping",
+            )
+            self.assertFalse((export_ambig / "skill.csv").exists())
+

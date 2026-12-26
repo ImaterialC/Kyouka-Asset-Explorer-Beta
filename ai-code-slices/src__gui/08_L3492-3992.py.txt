@@ -1,0 +1,501 @@
+    def _show_metadata_unity_cross_reference(
+        self,
+        report: dict[str, Any],
+        metadata_result: MetadataSearchResult | None = None,
+    ) -> None:
+        """Display the evidence layers and exact source/object provenance."""
+        if report.get("cancelled"):
+            self.stage_var.set("Metadata ↔ Unity cross-reference cancelled.")
+            return
+
+        version = report.get("truth_version", "")
+
+        def _inspect_selected_bundle(
+            dialog: MetadataUnityCrossRefDialog, link: dict[str, Any]
+        ) -> None:
+            with self._guard_version():
+                if not self._review_is_current(version):
+                    return
+                if not HAS_UNITYPY:
+                    messagebox.showwarning(
+                        "UnityPy Unavailable",
+                        "UnityPy is required to inspect serialized AssetBundle contents.",
+                        parent=dialog.win,
+                    )
+                    return
+                if metadata_result is None:
+                    messagebox.showwarning(
+                        "Metadata Context Unavailable",
+                        "The original Master DB result is no longer available to refresh the cross-reference.",
+                        parent=dialog.win,
+                    )
+                    return
+                try:
+                    target = build_unity_inspection_target(link)
+                except ValueError as exc:
+                    messagebox.showwarning(
+                        "Bundle Cannot Be Inspected",
+                        str(exc),
+                        parent=dialog.win,
+                    )
+                    return
+
+                size_text = _format_bytes(target.size) if target.size else "unknown size"
+                confirmed = messagebox.askyesno(
+                    "Download & Inspect Selected Bundle",
+                    (
+                        f"Download and inspect only this Unity AssetBundle?\n\n"
+                        f"File: {target.asset_name}\n"
+                        f"Manifest: {target.manifest_name}\n"
+                        f"Path: {target.path}\n"
+                        f"TruthVersion: {version}\n"
+                        f"Estimated size: {size_text}\n\n"
+                        "The application will revalidate the current manifest path/hash, download this one "
+                        "target if needed, parse it with UnityPy, update the local inventory, and refresh "
+                        "the evidence report. No other candidate will be downloaded."
+                    ),
+                    parent=dialog.win,
+                )
+                if not confirmed:
+                    return
+                if self._busy:
+                    messagebox.showinfo(
+                        "Task in Progress",
+                        "Finish or cancel the current task before inspecting another AssetBundle.",
+                        parent=dialog.win,
+                    )
+                    return
+
+                run_settings = replace(self.settings)
+                dialog.set_inspect_enabled(False)
+                dialog.set_status(
+                    f"Inspecting {target.asset_name}; downloading only this selected AssetBundle..."
+                )
+
+                def _task(
+                    cb: DatamineCallbacks, cancel: threading.Event
+                ) -> tuple[DatamineSummary, dict[str, Any] | None]:
+                    dm = self._get_dataminer(cb, cancel)
+                    summary = dm.download_cdn_assets(
+                        [target],
+                        settings=run_settings,
+                        callbacks=cb,
+                        cancel_event=cancel,
+                    )
+                    if summary.cancelled or cancel.is_set():
+                        return summary, None
+                    if cb.on_stage is not None:
+                        cb.on_stage(
+                            "Refreshing exact Japanese text evidence after bundle inspection..."
+                        )
+                    refreshed = dm.cross_reference_metadata_with_indexed_unity_text(
+                        metadata_result,
+                        settings=run_settings,
+                        callbacks=cb,
+                        cancel_event=cancel,
+                    )
+                    if refreshed.get("cancelled"):
+                        return summary, None
+                    refreshed["inspection_summary"] = {
+                        "downloaded": summary.downloaded,
+                        "skipped": summary.skipped,
+                        "failed_downloads": summary.failed_downloads,
+                        "indexed_bundles": summary.asset_inventory_indexed_bundles,
+                        "indexed_objects": summary.asset_inventory_indexed_objects,
+                        "inventory_failures": summary.asset_inventory_failures,
+                        "errors": list(summary.errors),
+                    }
+                    return summary, refreshed
+
+                def _done(
+                    outcome: tuple[DatamineSummary, dict[str, Any] | None]
+                ) -> None:
+                    summary, refreshed = outcome
+                    self._on_pipeline_finished(summary)
+                    if refreshed is None:
+                        if dialog.is_open():
+                            dialog.set_status(
+                                "Bundle inspection cancelled; the current evidence report is unchanged."
+                            )
+                            dialog.update_inspect_button()
+                        else:
+                            self.stage_var.set("Selected bundle inspection was cancelled.")
+                        return
+                    if dialog.is_open():
+                        dialog.close()
+                        self._show_metadata_unity_cross_reference(
+                            refreshed, metadata_result
+                        )
+                    else:
+                        self.stage_var.set(
+                            "Selected AssetBundle inspection completed. Select the same Master DB record "
+                            "and rerun Cross-check DB ↔ Unity Text to view the refreshed evidence."
+                        )
+
+                def _error(exc: Exception) -> None:
+                    if dialog.is_open():
+                        dialog.set_status(
+                            f"Bundle inspection failed: {type(exc).__name__}: {exc}"
+                        )
+                        dialog.update_inspect_button()
+                        messagebox.showerror(
+                            "Selected Bundle Inspection Failed",
+                            str(exc),
+                            parent=dialog.win,
+                        )
+                    else:
+                        self.stage_var.set(
+                            f"Selected bundle inspection failed: {type(exc).__name__}: {exc}"
+                        )
+
+                self._run_in_background(
+                    _task,
+                    on_done=_done,
+                    on_error=_error,
+                    show_log=True,
+                    pipeline_mode=True,
+                )
+
+        MetadataUnityCrossRefDialog(
+            self.root,
+            report=report,
+            has_unitypy=HAS_UNITYPY,
+            can_inspect=metadata_result is not None,
+            on_inspect_bundle=_inspect_selected_bundle,
+            on_install_tooltips=self._install_control_tooltips,
+            bind_tooltip=self._bind_tooltip_provider,
+            colors=COLORS,
+        )
+
+    def _start_metadata_asset_search(self) -> None:
+        if not self._require_master_db():
+            return
+        selected = self.metadata_tree.selection()
+        if not selected:
+            messagebox.showinfo(
+                "Select a Metadata Record",
+                "Select one Master DB result first, then search for related CDN files.",
+            )
+            return
+        try:
+            result = self._metadata_results[int(selected[0])]
+            plan = build_metadata_search_plan(result)
+        except (IndexError, ValueError) as exc:
+            messagebox.showwarning("Cannot Resolve CDN Search", str(exc))
+            return
+
+        self._set_metadata_detail(
+            f"{plan.entity_label}\n\n{plan.explanation}\n\n"
+            "Searching CDN manifests reads filenames only; it does not download game assets. "
+            "The local Unity inventory is searched separately when it exists. Its matches are "
+            "name/path candidates, not verified database relationships."
+        )
+
+        def _task(
+            cb: DatamineCallbacks, cancel: threading.Event
+        ) -> tuple[list[MetadataAssetMatch], list[dict[str, object]] | None, int]:
+            dm = self._get_dataminer(cb, cancel)
+            queries = plan.search_queries
+            typed_queries = plan.typed_queries
+            matches = dm.find_cdn_asset_queries(
+                typed_queries,
+                limit=500,
+                settings=self.settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+            indexed_objects: list[dict[str, object]] | None
+            try:
+                indexed_objects = dm.find_indexed_unity_objects(
+                    queries,
+                    limit=300,
+                    settings=self.settings,
+                )
+            except Exception as exc:
+                indexed_objects = None
+                if cb.on_log is not None:
+                    cb.on_log(
+                        "warn",
+                        "[ASSET INVENTORY] Local object search failed: "
+                        f"{type(exc).__name__}: {exc}",
+                    )
+            return matches, indexed_objects, dm.version
+
+        def _done(
+            result_pair: tuple[
+                list[MetadataAssetMatch], list[dict[str, object]] | None, int
+            ]
+        ) -> None:
+            matches, indexed_objects, version = result_pair
+            self._show_metadata_asset_matches(matches, plan, indexed_objects, version)
+
+        self._run_in_background(_task, on_done=_done)
+
+    def _show_metadata_asset_matches(
+        self,
+        matches: list[MetadataAssetMatch],
+        plan: Any,
+        indexed_objects: list[dict[str, object]] | None = None,
+        source_truth_version: int | None = None,
+    ) -> None:
+        if not matches and not indexed_objects:
+            inventory_path = self.settings.resolve_output_dir() / ".kyouka_asset_inventory.sqlite3"
+            if indexed_objects is None and inventory_path.is_file():
+                inventory_note = (
+                    "The local Unity inventory exists, but it could not be searched. "
+                    "Check the Log tab for the inventory error."
+                )
+            elif indexed_objects is None:
+                inventory_note = (
+                    "No local Unity object inventory has been generated yet. "
+                    "Run a content-aware preview/download (any profile other than All) "
+                    "to inspect local bundles and build it."
+                )
+            else:
+                inventory_note = (
+                    "The local inventory was searched, but no object or container name "
+                    "contained the selected identifiers."
+                )
+            self._set_metadata_detail(
+                f"{plan.entity_label}\n\n{plan.explanation}\n\n"
+                "No CDN filename match was found in the readable manifests for the current "
+                "TruthVersion. The Japanese text is already in master.db and can be exported "
+                "with Export Translation Entries or Export All Japanese Text. CDN lookup is "
+                "only for supporting voices, images, and bundles; a missing filename match "
+                "does not make the database text unavailable.\n\n"
+                f"{inventory_note}"
+            )
+            messagebox.showinfo(
+                "No Related Resource Matches",
+                "No CDN filename matches or indexed Unity object candidates were found. "
+                "The database text can still be exported as translation entries.",
+            )
+            return
+
+        dialog_ref: list[MetadataAssetMatchesDialog] = []
+
+        def _use_target_index(index: int) -> bool:
+            if not self._review_is_current(source_truth_version):
+                return False
+            if not 0 <= index < len(matches):
+                return False
+            match = matches[index]
+            same_name_matches = [
+                item
+                for item in matches
+                if item.kind == match.kind
+                and item.manifest_name == match.manifest_name
+                and item.asset_name == match.asset_name
+            ]
+            if len(same_name_matches) > 1:
+                messagebox.showwarning(
+                    "Filename Is Not Unique",
+                    "This manifest contains multiple entries with the same displayed filename "
+                    "but different paths or hashes. A filename-only Download filter would "
+                    "select more than one item. Use Download Selected CDN Files instead; "
+                    "that action verifies the selected manifest path and hash.",
+                    parent=dialog_ref[0].win if dialog_ref else self.root,
+                )
+                return False
+            return bool(
+                self._apply_exact_download_target(
+                    match.manifest_name,
+                    match.asset_name,
+                    source="Master DB Metadata",
+                    source_version=source_truth_version,
+                )
+            )
+
+        def _queue_selected(indices: tuple[int, ...]) -> bool:
+            if self._busy:
+                return False
+            chosen = [matches[idx] for idx in indices if 0 <= idx < len(matches)]
+            if not chosen:
+                return False
+            added = self._queue_metadata_targets(
+                chosen, source_truth_version=source_truth_version
+            )
+            if dialog_ref:
+                dialog_ref[0].set_status(
+                    f"Queued {added} new exact target(s). The queue is available in the Download tab."
+                )
+            return True
+
+        def _download_selected(indices: tuple[int, ...]) -> bool:
+            with self._guard_version():
+                if not self._review_is_current(source_truth_version):
+                    return False
+                chosen = [matches[idx] for idx in indices if 0 <= idx < len(matches)]
+                if not chosen:
+                    return False
+                estimate = sum(match.size for match in chosen)
+                if not messagebox.askyesno(
+                    "Confirm Targeted CDN Download",
+                    f"Download {len(chosen)} selected file(s)?\nEstimated total: {_format_bytes(estimate)}",
+                    parent=dialog_ref[0].win if dialog_ref else self.root,
+                ):
+                    return False
+                run_settings = replace(self.settings)
+
+                def _task(
+                    cb: DatamineCallbacks, cancel: threading.Event
+                ) -> DatamineSummary:
+                    dm = self._get_dataminer(
+                        cb, cancel, reviewed_version=source_truth_version
+                    )
+                    return dm.download_cdn_assets(
+                        chosen,
+                        settings=run_settings,
+                        callbacks=cb,
+                        cancel_event=cancel,
+                    )
+
+                def _done(summary: DatamineSummary) -> None:
+                    if dialog_ref:
+                        dialog_ref[0].set_status(
+                            f"Finished · downloaded {summary.downloaded}, skipped {summary.skipped}, "
+                            f"failed {summary.failed_downloads}, converted {summary.converted}"
+                        )
+                    self._on_pipeline_finished(summary)
+
+                self._run_in_background(
+                    _task, on_done=_done, show_log=True, pipeline_mode=True
+                )
+                return False
+
+        def _copy_local_path(local_path: str) -> None:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(local_path)
+
+        dialog = MetadataAssetMatchesDialog(
+            self.root,
+            entity_label=plan.entity_label,
+            matches=matches,
+            indexed_objects=indexed_objects,
+            format_bytes=_format_bytes,
+            on_use_target=_use_target_index,
+            on_queue_selected=_queue_selected,
+            on_download_selected=_download_selected,
+            on_install_tooltips=self._install_control_tooltips,
+            on_copy_text=_copy_local_path,
+            colors=COLORS,
+        )
+        dialog_ref.append(dialog)
+
+    _metadata_match_identity = staticmethod(queue_item_identity)
+
+    @property
+    def _metadata_download_queue(self) -> list[MetadataAssetMatch]:
+        return [item.match for item in self._queued_download_items]
+
+    @_metadata_download_queue.setter
+    def _metadata_download_queue(self, matches: list[MetadataAssetMatch]) -> None:
+        self._queued_download_items = [QueuedDownloadItem(m, frozenset({"metadata"})) for m in matches]
+
+    def _open_explorer_tab(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        self.notebook.select(self.explorer_tab)
+
+        def _focus() -> None:
+            widgets = self._explorer_tab_widgets
+            if widgets is None or self.notebook.select() != str(self.explorer_tab):
+                return
+            target = widgets.search_entry if widgets.model is not None else widgets.btn_load_manifests
+            if target.winfo_exists():
+                target.focus_set()
+
+        self.root.after_idle(_focus)
+
+    def _return_to_queue_source(self) -> None:
+        if not self._busy:
+            if self._queue_summary().explorer_count:
+                self._open_explorer_tab()
+            else:
+                self.notebook.select(self.metadata_tab)
+
+    def _effective_truth_version(self) -> int | None:
+        """Workers must never read Tk variables, even in automatic mode."""
+        version = getattr(getattr(self, "settings", None), "version", None)
+        return version if version is not None else getattr(self, "_startup_truth_version", None)
+
+    def _resolve_active_truth_version_int(self) -> int | None:
+        return self._effective_truth_version()
+
+    def _sync_truth_version_label(self) -> None:
+        version = self._effective_truth_version()
+        if hasattr(self, "version_var"):
+            self.version_var.set(str(version) if version is not None else "auto")
+
+    def _set_detected_truth_version(self, version: int) -> None:
+        previous = self._resolve_active_truth_version_int()
+        pinned = getattr(getattr(self, "settings", None), "version", None)
+        self._startup_truth_version = int(version) if pinned is None else pinned
+        self._sync_truth_version_label()
+        if previous != self._startup_truth_version:
+            self._invalidate_download_preview()
+            self._render_download_workspace()
+            self._clear_manifest_views()
+
+    def _clear_manifest_views(self) -> None:
+        self._loaded_manifests_version = None
+        if getattr(self, "_loaded_manifests", None):
+            self._loaded_manifests = []
+            self._manifests_tab_ui.clear()
+        explorer = getattr(self, "_explorer_tab_widgets", None)
+        if explorer is not None:
+            explorer.reset_tree("TruthVersion or output folder changed — click Load Manifests")
+
+    def _queue_summary(self) -> DownloadQueueSummary:
+        return summarize_download_queue(
+            getattr(self, "_queued_download_items", ()),
+            active_truth_version=self._resolve_active_truth_version_int(),
+        )
+
+    def _queue_active(self) -> bool:
+        return (getattr(self, "_download_state", DownloadTabState()).mode == "queue"
+                and bool(getattr(self, "_queued_download_items", ())))
+
+    def _queue_metadata_targets(
+        self, matches: list[MetadataAssetMatch], *, origin: QueueOrigin = "metadata",
+        source_truth_version: int | None = None,
+    ) -> int:
+        if getattr(self, "_busy", False) or not matches:
+            return 0
+        try:
+            self._queued_download_items, added = merge_queued_items(
+                getattr(self, "_queued_download_items", ()), matches, origin=origin,
+                source_truth_version=source_truth_version,
+            )
+        except ValueError as exc:
+            messagebox.showwarning("Unable to Queue Targets", str(exc))
+            return 0
+        self._resume_queue("queue_added")
+        self._show_download_targets_tab()
+        total = len(self._queued_download_items)
+        message = f"Added {added:,} exact {origin.title()} target(s) to Download Queue ({total:,})."
+        self.stage_var.set(message)
+        self._append_log("info", message)
+        return added
+
+    def _resume_queue(self, event: str = "queue_resumed") -> None:
+        if getattr(self, "_busy", False) or not self._queued_download_items:
+            return
+        self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection()
+        self._dispatch_download_event(DownloadTabEvent(event))
+
+    def _clear_metadata_queue(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        self._queued_download_items.clear()
+        self._dispatch_download_event(DownloadTabEvent("queue_cleared"))
+        self.stage_var.set("Download Queue cleared.")
+        self._append_log("info", "Cleared the exact Download Queue.")
+
+    def _download_metadata_queue(self) -> None:
+        with self._guard_version():
+            self._download_metadata_queue_guarded()
+

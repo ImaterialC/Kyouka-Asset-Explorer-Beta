@@ -1,0 +1,471 @@
+    def _handle_preset_no_match(
+        self,
+        preset_index: int,
+        preset: dict[str, str],
+        error: PresetResolutionError,
+    ) -> None:
+        """Report an expected no-match result without treating it as a runtime error."""
+        detail = str(error)
+        self._preset_status_by_index[preset_index] = f"Not applied · {detail}"
+        selected = self.preset_tree.selection()
+        if str(preset_index) in selected:
+            self.preset_tree.selection_remove(str(preset_index))
+        self._dispatch_download_event(DownloadTabEvent("selection_cleared"))
+        self.preset_desc_var.set(
+            f"[NOT APPLIED] {detail} Previous filters remain active."
+        )
+        self.stage_var.set(
+            f"Preset '{preset['label']}' did not match this TruthVersion. "
+            "Existing Download filters were preserved."
+        )
+        self._append_log(
+            "warn",
+            f"[PRESET NOT APPLIED] {preset['label']}: {detail} "
+            "Existing filters were preserved.",
+        )
+        messagebox.showwarning(
+            "Preset Not Applied",
+            f"{detail}\n\n"
+            "No filter was changed. Your previous Download filters remain active. "
+            "Inspect the listed manifest(s) or choose another preset.",
+        )
+
+    def _cdn_path_filter_value(self) -> str:
+        """Return the canonical CDN root selected in the visible dropdown."""
+        label = self.cdn_path_display_var.get()
+        return CDN_PATH_LABEL_TO_VALUE.get(str(label), "*")
+
+    def _set_cdn_path_filter_value(self, value: str) -> None:
+        """Set the visible dropdown from a canonical CDN root value."""
+        canonical = str(value or "*").strip().casefold()
+        self.cdn_path_display_var.set(
+            CDN_PATH_VALUE_TO_LABEL.get(canonical, CDN_PATH_VALUE_TO_LABEL["*"])
+        )
+
+    def _apply_all_target_fallback(self) -> None:
+        """Make the final * preset a predictable reset to all CDN paths/targets."""
+        if getattr(self, "_busy", False):
+            return
+        with self._suppressing_filter_traces():
+            self._set_cdn_path_filter_value("*")
+            self.manifest_filter_var.set("")
+            self.bundle_filter_var.set("")
+            self.file_filter_var.set("")
+            self.except_filter_var.set("")
+            self.literal_search_var.set(False)
+            self.asset_content_profile_var.set(
+                BundleContentProfile.label(BundleContentProfile.ALL.value)
+            )
+            self.skip_unindexed_content_var.set(False)
+            self._exact_target_requires_all_content = False
+
+        self._on_asset_content_profile_changed()
+        self._last_preview = None
+        self._last_preview_key = None
+        self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection()
+        self._dispatch_download_event(DownloadTabEvent(
+            "preset_all_cdn_cleared", label="All CDN Targets (*)",
+            detail="All roots are selected. Narrow the filters before downloading.",
+        ))
+        self._show_download_targets_tab()
+        self.preset_desc_var.set(
+            "ALL CDN PATHS (*) · CDN Path is unrestricted and Manifest, AssetBundle, File, and Except are empty. "
+            "Bundle Content is set to All; download/conversion options are unchanged."
+        )
+        self.stage_var.set(
+            "All CDN target filters cleared. Preview the full selection before downloading."
+        )
+        self._append_log("info", "Applied the All CDN Paths (*) fallback; target/name filters were cleared.")
+
+    def _effective_filters(self) -> tuple[str, str, str, bool, str]:
+        """Return non-leaking filters, RegEx mode, and CDN root for the active capability."""
+        profile = self._active_capability_profile()
+        mf, bf, ff, literal, cdn_path, _ex = sanitize_filters_for_capability(
+            profile,
+            manifest_filter=self.manifest_filter_var.get(),
+            assetbundle_filter=self.bundle_filter_var.get(),
+            file_filter=self.file_filter_var.get(),
+            literal=self.literal_search_var.get(),
+            cdn_path_filter=self._cdn_path_filter_value(),
+            except_filter="",
+        )
+        return mf, bf, ff, literal, cdn_path
+
+    def _effective_except_filter(self) -> str:
+        """Return exclusion keywords only when the active capability supports exclusions."""
+        profile = self._active_capability_profile()
+        if not profile.show_exclude_filter:
+            return ""
+        return self.except_filter_var.get().strip()
+
+    def _settings_for_current_target(self) -> RuntimeSettings:
+        """Clone settings; enforce active capability constraints and exact-target overrides."""
+        profile = self._active_capability_profile()
+        return sanitize_settings_for_capability(
+            self.settings,
+            profile,
+            force_all_bundle_content=bool(
+                getattr(self, "_exact_target_requires_all_content", False)
+            ),
+        )
+
+    def _update_download_action_summary(
+        self, *, queue_summary: DownloadQueueSummary | None = None,
+    ) -> None:
+        """Use the persistent action footer to summarize active filters and preview state."""
+        if not hasattr(self, "action_target_summary_var"):
+            return
+
+        if self._queue_active():
+            summary = queue_summary or self._queue_summary()
+            self.action_target_summary_var.set(
+                f"{summary.source_badge} · Download Queue ({summary.count:,}) · {_format_bytes(summary.total_bytes)}"
+            )
+            self.action_preview_summary_var.set(
+                "Preview Queue is current." if getattr(self, "_last_queue_preview_sig", None)
+                else "Use Preview Queue to review exact targets."
+            )
+            return
+        profile = self._active_capability_profile()
+        if profile.kind == PresetCapabilityKind.DELTA:
+            content_label = (
+                self.asset_content_profile_var.get().strip()
+                if hasattr(self, "asset_content_profile_var")
+                else BundleContentProfile.label(self.settings.asset_content_profile)
+            )
+            self.action_target_summary_var.set(
+                "Delta Update  |  Live CDN & Master DB comparison (manual filters inactive)"
+            )
+            self.action_preview_summary_var.set(
+                f"Use Run Delta Update in the Delta panel  |  Content: {content_label}  |  Mode: {self.settings.mode.value}"
+            )
+            return
+
+        manifest, bundle, file_filter, literal, cdn_path = self._effective_filters()
+        except_filter = self._effective_except_filter()
+
+        def _brief(value: str, empty_label: str) -> str:
+            compact = " ".join(value.split())
+            if not compact:
+                return empty_label
+            return compact if len(compact) <= 26 else compact[:23] + "..."
+
+        try:
+            exclusions = len(parse_exclude_terms(except_filter))
+        except ValueError:
+            exclusions = 0
+
+        mode = "literal" if literal else "regex"
+        self.action_target_summary_var.set(
+            f"Targets  |  Path: {cdn_path}  |  Manifest: {_brief(manifest, 'all')}  |  "
+            f"Bundle: {_brief(bundle, 'all')}  |  "
+            f"File: {_brief(file_filter, 'all')}  |  "
+            f"Exclude: {exclusions}  |  {mode}"
+        )
+
+        if profile.kind == PresetCapabilityKind.CDB:
+            profile_label = "Raw CDB/.sig only (UnityPy disabled)"
+        elif self._exact_target_requires_all_content:
+            profile_label = "All supported content (one-shot exact bundle)"
+        elif not profile.show_bundle_content_filter:
+            profile_label = "Direct media target (no bundle inspection)"
+        else:
+            profile_label = self.asset_content_profile_var.get().strip() or "all bundle content"
+        current_key = self._current_preview_key(
+            manifest,
+            bundle,
+            file_filter,
+            literal,
+            except_filter,
+            cdn_path,
+        )
+        last_preview = getattr(self, "_last_preview", None)
+        last_preview_key = getattr(self, "_last_preview_key", None)
+        preview_is_stale = (
+            last_preview is None or last_preview_key != current_key
+        )
+        if last_preview is None:
+            preview_text = "Preview: not generated for these filters"
+        elif preview_is_stale:
+            preview_text = "Preview: outdated — run Preview Targets again for the current filters"
+        else:
+            preview = last_preview
+            preview_text = (
+                f"Preview: {preview.total_files:,} files  |  "
+                f"{_format_bytes(preview.total_bytes)}  |  "
+                f"{len(preview.matched_manifests)} manifest(s)  |  "
+                f"{preview.excluded_targets:,} excluded"
+            )
+        self.action_preview_summary_var.set(
+            f"{preview_text}  |  Content: {profile_label}"
+        )
+        if preview_is_stale and hasattr(self, "preview_tree"):
+            ui = self.__dict__.get("_preview_tab_ui")
+            stale_summary = (
+                "Preview is outdated for the current filters. Run Preview Targets again."
+                if last_preview is not None
+                else "No preview generated for the current filters."
+            )
+            if ui is not None:
+                ui.clear(stale_summary)
+            else:
+                self._preview_render_generation += 1
+                clear_preview_tree(self.preview_tree)
+                if hasattr(self, "preview_summary_var"):
+                    self.preview_summary_var.set(stale_summary)
+
+    def _validate_filters_live(self) -> bool:
+        mf, bf, ff, literal, _cdn_path = self._effective_filters()
+        except_text = self._effective_except_filter()
+        try:
+            compile_filter(mf, literal=literal)
+            compile_filter(bf, literal=literal)
+            compile_filter(ff, literal=literal)
+            mode_tag = "Literal" if literal else "Regex"
+            exclude_count = len(parse_exclude_terms(except_text))
+            self.filter_status_label.configure(
+                text=f"Valid filter ({mode_tag}; {exclude_count} exclusions)", fg=COLORS["success"]
+            )
+            return True
+        except ValueError as exc:
+            self.filter_status_label.configure(text=str(exc), fg=COLORS["danger"])
+            return False
+
+    # ------------------------------------------------------------------
+    # Threading & Queue Dispatcher
+    # ------------------------------------------------------------------
+    def _set_busy(self, busy: bool) -> None:
+        """Lock state-changing controls while keeping workspace navigation readable."""
+        self._busy = busy
+        protected = {
+            id(getattr(self, "btn_cancel", None)),
+            id(getattr(self, "btn_minimize_tray", None)),
+            id(getattr(self, "btn_save_log", None)),
+        }
+        control_classes = {
+            "TButton", "TCheckbutton", "TRadiobutton", "TEntry", "TSpinbox",
+            "TCombobox", "TScale", "Button", "Checkbutton", "Radiobutton",
+            "Entry", "Spinbox", "Scale",
+        }
+
+        if busy:
+            saved_states: list[tuple[Any, str, Any]] = []
+            stack = list(self.root.winfo_children())
+            while stack:
+                widget = stack.pop()
+                try:
+                    stack.extend(widget.winfo_children())
+                except (tk.TclError, AttributeError):
+                    pass
+                if id(widget) in protected:
+                    continue
+                try:
+                    widget_class = str(widget.winfo_class())
+                except (tk.TclError, AttributeError):
+                    continue
+                if widget_class not in control_classes:
+                    continue
+                try:
+                    if widget_class.startswith("T"):
+                        was_disabled = bool(widget.instate(["disabled"]))
+                        was_readonly = bool(widget.instate(["readonly"]))
+                        saved_states.append((widget, "ttk", (was_disabled, was_readonly)))
+                        widget.state(["disabled"])
+                    else:
+                        previous_state = str(widget.cget("state"))
+                        saved_states.append((widget, "tk", previous_state))
+                        widget.configure(state="disabled")
+                except (tk.TclError, AttributeError):
+                    continue
+            self._busy_widget_states = saved_states
+        else:
+            for widget, widget_kind, previous in getattr(self, "_busy_widget_states", []):
+                try:
+                    if not widget.winfo_exists():
+                        continue
+                    if widget_kind == "ttk":
+                        was_disabled, was_readonly = previous
+                        widget.state(["disabled"] if was_disabled else ["!disabled"])
+                        if was_readonly:
+                            widget.state(["readonly"])
+                    else:
+                        widget.configure(state=previous)
+                except (tk.TclError, AttributeError):
+                    continue
+            self._busy_widget_states = []
+
+        self.btn_cancel.configure(state="normal" if busy else "disabled")
+        btn_tray = getattr(self, "btn_minimize_tray", None)
+        if btn_tray is not None:
+            btn_tray.configure(state="normal" if busy else "disabled")
+        if not busy and hasattr(self, "preset_tree"):
+            self._render_download_workspace()
+        explorer_widgets = getattr(self, "_explorer_tab_widgets", None)
+        if explorer_widgets is not None:
+            try:
+                explorer_widgets.set_busy(busy)
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _on_single_bar_changed(
+        self,
+        mode: str,
+        value: float,
+        maximum: float,
+    ) -> None:
+        """Keep single-bar telemetry in sync with ProgressBarFacade updates."""
+        tel_state = getattr(self, "_pipeline_telemetry", None)
+        if tel_state is not None:
+            tel_state.set_single_bar(
+                mode=mode,
+                value=value,
+                maximum=maximum,
+                run_token=getattr(self, "_run_token", None),
+            )
+
+    def _purge_stale_ui_progress_events(self) -> None:
+        """Drop leftover stage/progress updates while preserving queued log events."""
+        ui_queue = getattr(self, "_ui_queue", None)
+        if ui_queue is None:
+            return
+        preserved_logs: list[tuple[str, Any]] = []
+        while True:
+            try:
+                item = ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "log":
+                preserved_logs.append(item)
+        for log_event in preserved_logs:
+            try:
+                ui_queue.put_nowait(log_event)
+            except queue.Full:
+                break
+
+    def _run_in_background(
+        self,
+        task_fn: Callable[[DatamineCallbacks, threading.Event], Any],
+        *,
+        on_done: Callable[[Any], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+        show_log: bool = False,
+        pipeline_mode: bool = False,
+        initial_plan: tuple[list[tuple[str, int]], list[str]] | None = None,
+    ) -> None:
+        if getattr(self, "_closing", False):
+            return
+        if self._busy:
+            messagebox.showinfo("Task in Progress", "Wait for the current task to finish or click Cancel.")
+            return
+
+        self._clear_raw_consent()
+        if show_log:
+            self.notebook.select(self.log_tab)
+            self.log_text.see("end")
+
+        self._purge_stale_ui_progress_events()
+        self._cancel_event.clear()
+        self._pipeline_download_progress = None
+        self._pending_completion_data = None
+        self._run_started_monotonic = time.monotonic()
+        run_token = int(getattr(self, "_run_token", 0)) + 1
+        self._run_token = run_token
+        mailbox = TransferTelemetryMailbox()
+        telemetry_state = PipelineTelemetryState(run_token=run_token)
+        if initial_plan is not None:
+            plan_dl, plan_proc = initial_plan
+            telemetry_state.declare_plan(
+                dl_targets=plan_dl,
+                proc_ids=plan_proc,
+                run_token=run_token,
+            )
+        else:
+            telemetry_state.set_single_bar(mode="indeterminate", run_token=run_token)
+        self._transfer_mailbox = mailbox
+        self._pipeline_telemetry = telemetry_state
+
+        self._set_busy(True)
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            if pipeline_mode and hasattr(self, "stats_var"):
+                self.stats_var.set(
+                    "DL: 0  |  SKIP: 0  |  FAIL DL: 0  |  CONV: 0  |  FAIL CONV: 0"
+                )
+            footer.reset_for_run(
+                pipeline_mode=bool(pipeline_mode),
+                indeterminate=(initial_plan is None),
+            )
+            if initial_plan is not None:
+                footer.apply_snapshot(telemetry_state.snapshot(mailbox.snapshot()))
+        else:
+            if initial_plan is None:
+                self.progress_bar.configure(mode="indeterminate")
+                self.progress_bar.start(12)
+                self.progress_pct_var.set("...")
+            else:
+                self.progress_bar.stop()
+                self.progress_bar.configure(mode="determinate")
+                self.progress_pct_var.set("0.00%")
+
+        def _on_stage(st: str, tok: int = run_token) -> None:
+            if tok != getattr(self, "_run_token", tok):
+                return
+            self._queue_ui_event("stage", st)
+
+        def _on_progress(
+            stg: str,
+            done: int,
+            tot: int,
+            item: str,
+            summ: DatamineSummary,
+            tok: int = run_token,
+        ) -> None:
+            if tok != getattr(self, "_run_token", tok):
+                return
+            self._queue_ui_event("progress", (stg, done, tot, item, summ))
+
+        callbacks = DatamineCallbacks(
+            on_log=lambda lvl, msg: self._queue_ui_event("log", (lvl, msg)),
+            on_stage=_on_stage,
+            on_progress=_on_progress,
+            transfer_mailbox=mailbox,
+            on_telemetry=lambda ev, state=telemetry_state, tok=run_token: state.handle_event(
+                ev, run_token=tok
+            ),
+        )
+
+        def _worker() -> None:
+            try:
+                result = task_fn(callbacks, self._cancel_event)
+                self._queue_ui_event("done", (on_done, result))
+            except Exception as exc:
+                self._queue_ui_event("error", (on_error, exc))
+
+        self._worker_thread = threading.Thread(target=_worker, daemon=True)
+        try:
+            self._worker_thread.start()
+        except Exception as exc:
+            self._handle_ui_event("error", (on_error, exc))
+
+    def _queue_ui_event(self, kind: str, payload: Any) -> None:
+        """Queue UI activity with bounded loss, while preserving control signals."""
+        event = (kind, payload)
+        if kind in {"done", "error", "foreground_version", TRAY_ACTION_RESTORE, TRAY_ACTION_QUIT}:
+            self._ui_control_queue.put(event)
+            return
+
+        for _ in range(4):
+            try:
+                self._ui_queue.put_nowait(event)
+                return
+            except queue.Full:
+                try:
+                    self._ui_queue.get_nowait()
+                    self._dropped_ui_events += 1
+                except queue.Empty:
+                    continue
+        # A producer racing the UI thread should not block a download/converter.
+        self._dropped_ui_events += 1
+

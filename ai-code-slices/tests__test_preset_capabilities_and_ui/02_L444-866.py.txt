@@ -1,0 +1,423 @@
+    def test_cdb_manifest_filter_matches_only_masterdata_assetmanifest(self) -> None:
+        pattern = re.compile(CDB_MANIFEST_FILTER, re.IGNORECASE)
+        self.assertIsNotNone(pattern.search("masterdata_assetmanifest"))
+        self.assertIsNone(pattern.search("storydata2_assetmanifest"))
+        self.assertIsNone(pattern.search("icon2_assetmanifest"))
+
+    def test_capability_transitions_switch_panels_and_widget_visibility(self) -> None:
+        panel = self._make_fake_panel()
+
+        # 1. DELTA
+        panel.apply_capability(resolve_preset_capability(DELTA_PRESET))
+        self.assertTrue(panel.delta_panel.mapped)
+        self.assertFalse(panel.cdb_panel.mapped)
+        self.assertFalse(panel.standard_panel.mapped)
+        self.assertTrue(panel.content_box.mapped)
+        self.assertTrue(panel.run_box.mapped)
+        self.assertTrue(panel.quick_enable_conv_check.mapped)
+        for field in ALL_CONVERSION_FIELDS:
+            self.assertTrue(panel.quick_conv_checks_by_field[field].mapped)
+        self.assertFalse(panel.quick_flatten_output_check.mapped)
+
+        # 2. CDB
+        panel.apply_capability(resolve_preset_capability({"target_family": "cdb"}))
+        self.assertFalse(panel.delta_panel.mapped)
+        self.assertTrue(panel.cdb_panel.mapped)
+        self.assertFalse(panel.standard_panel.mapped)
+        self.assertFalse(panel.content_box.mapped)
+        self.assertFalse(panel.run_box.mapped)
+
+        # 3. ASSET_BUNDLE
+        panel.apply_capability(resolve_preset_capability({"cdn": "a/"}))
+        self.assertTrue(panel.standard_panel.mapped)
+        self.assertTrue(panel.bundle_filter_entry.mapped)
+        self.assertTrue(panel.content_box.mapped)
+        self.assertTrue(panel.quick_conv_checks_by_field["convert_images"].mapped)
+        self.assertFalse(panel.quick_conv_checks_by_field["convert_audio"].mapped)
+        self.assertFalse(panel.quick_conv_checks_by_field["convert_video"].mapped)
+
+        # 4. SOUND
+        panel.apply_capability(resolve_preset_capability({"cdn": "v/"}))
+        self.assertTrue(panel.standard_panel.mapped)
+        self.assertFalse(panel.bundle_filter_entry.mapped)
+        self.assertFalse(panel.content_box.mapped)
+        self.assertTrue(panel.file_filter_entry.mapped)
+        self.assertTrue(panel.quick_conv_checks_by_field["convert_audio"].mapped)
+        self.assertFalse(panel.quick_conv_checks_by_field["convert_images"].mapped)
+        self.assertFalse(panel.quick_conv_checks_by_field["convert_video"].mapped)
+
+        # 5. MOVIE
+        panel.apply_capability(resolve_preset_capability({"cdn": "m/"}))
+        self.assertFalse(panel.bundle_filter_entry.mapped)
+        self.assertFalse(panel.content_box.mapped)
+        self.assertTrue(panel.quick_conv_checks_by_field["convert_video"].mapped)
+        self.assertFalse(panel.quick_conv_checks_by_field["convert_audio"].mapped)
+
+        # 6. CUSTOM
+        panel.apply_capability(resolve_preset_capability({"cdn": "*"}))
+        self.assertTrue(panel.bundle_filter_entry.mapped)
+        self.assertTrue(panel.content_box.mapped)
+        for field in ALL_CONVERSION_FIELDS:
+            self.assertTrue(panel.quick_conv_checks_by_field[field].mapped)
+
+    def test_non_leakage_of_hidden_unity_filters_and_cdb_exact_target_rejection(self) -> None:
+        app = object.__new__(KyoukaAssetExplorerApp)
+        app.settings = RuntimeSettings(
+            enable_convert=True,
+            convert_images=True,
+            convert_text=True,
+            convert_storydata=True,
+            convert_spine=True,
+            convert_audio=True,
+            convert_video=True,
+            flatten_extracted_output=True,
+            prefix_extracted_filenames=True,
+            asset_content_profile="text_story",
+            skip_unindexed_content_bundles=True,
+        )
+        app.manifest_filter_var = FakeValue("story")
+        app.bundle_filter_var = FakeValue("storydata")
+        app.file_filter_var = FakeValue("secret_obj")
+        app.except_filter_var = FakeValue("dummy")
+        app.literal_search_var = FakeValue(True)
+        app.cdn_path_display_var = FakeValue("a/ — Unity AssetBundles")
+        app._exact_target_requires_all_content = False
+        app.preset_tree = FakeTreeview()
+        app._preset_entries = [
+            dict(DELTA_PRESET),
+            dict(next(p for p in PRESETS if p.get("target_family") == "cdb")),
+            dict(next(p for p in PRESETS if p.get("cdn") == "v/")),
+            dict(next(p for p in PRESETS if p.get("cdn") == "m/")),
+            dict(
+                next(
+                    p
+                    for p in PRESETS
+                    if p.get("cdn") == "a/" and p.get("target_family") != "cdb"
+                )
+            ),
+        ]
+
+        # DELTA must clear manual filters and flatten/prefix, while honoring Bundle Content & conversions
+        app.preset_tree.selection_set("0")
+        app._download_state = DownloadTabState(highlighted_preset_kind="delta")
+        self.assertEqual(KyoukaAssetExplorerApp._effective_filters(app), ("", "", "", False, "*"))
+        self.assertEqual(KyoukaAssetExplorerApp._effective_except_filter(app), "")
+        delta_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+        self.assertTrue(delta_settings.enable_convert)
+        self.assertTrue(delta_settings.convert_images)
+        self.assertTrue(delta_settings.convert_audio)
+        self.assertTrue(delta_settings.convert_video)
+        self.assertEqual(delta_settings.asset_content_profile, "text_story")
+        self.assertTrue(delta_settings.skip_unindexed_content_bundles)
+        self.assertFalse(delta_settings.flatten_extracted_output)
+        self.assertFalse(delta_settings.prefix_extracted_filenames)
+
+        # CDB must lock filters to canonical Stage A CDB target and disable all conversions
+        app.preset_tree.selection_set("1")
+        app._download_state = DownloadTabState(highlighted_preset_kind="cdb")
+        self.assertEqual(
+            KyoukaAssetExplorerApp._effective_filters(app),
+            (CDB_MANIFEST_FILTER, CDB_ASSETBUNDLE_FILTER, "", False, CDB_CDN_PATH_FILTER),
+        )
+        self.assertEqual(KyoukaAssetExplorerApp._effective_except_filter(app), "")
+        cdb_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+        self.assertFalse(cdb_settings.enable_convert)
+        self.assertFalse(cdb_settings.convert_images)
+        self.assertFalse(cdb_settings.convert_storydata)
+        self.assertFalse(cdb_settings.convert_text)
+        self.assertFalse(cdb_settings.convert_spine)
+        self.assertFalse(cdb_settings.convert_audio)
+        self.assertFalse(cdb_settings.convert_video)
+        self.assertFalse(cdb_settings.flatten_extracted_output)
+        self.assertFalse(cdb_settings.prefix_extracted_filenames)
+        self.assertEqual(cdb_settings.asset_content_profile, "all")
+
+        # SOUND must clear hidden assetbundle_filter & non-audio conversions
+        app.preset_tree.selection_set("2")
+        app._download_state = DownloadTabState(applied_kind=PresetCapabilityKind.SOUND)
+        mf, bf, ff, _lit, _cdn = KyoukaAssetExplorerApp._effective_filters(app)
+        self.assertEqual(bf, "")
+        self.assertEqual(ff, "secret_obj")
+        sound_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+        self.assertTrue(sound_settings.convert_audio)
+        self.assertFalse(sound_settings.convert_images)
+        self.assertFalse(sound_settings.convert_video)
+        self.assertEqual(sound_settings.asset_content_profile, "all")
+
+        # MOVIE must clear hidden assetbundle_filter & non-video conversions
+        app.preset_tree.selection_set("3")
+        app._download_state = DownloadTabState(applied_kind=PresetCapabilityKind.MOVIE)
+        _mf, bf, _ff, _lit, _cdn = KyoukaAssetExplorerApp._effective_filters(app)
+        self.assertEqual(bf, "")
+        movie_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+        self.assertTrue(movie_settings.convert_video)
+        self.assertFalse(movie_settings.convert_audio)
+        self.assertFalse(movie_settings.convert_images)
+
+        # ASSET_BUNDLE must clear audio/video conversions
+        app.preset_tree.selection_set("4")
+        app._download_state = DownloadTabState(applied_kind=PresetCapabilityKind.ASSET_BUNDLE)
+        ab_settings = KyoukaAssetExplorerApp._settings_for_current_target(app)
+        self.assertTrue(ab_settings.convert_images)
+        self.assertFalse(ab_settings.convert_audio)
+        self.assertFalse(ab_settings.convert_video)
+
+        # .cdb and .sig must remain rejected by Unity exact-target whitelist
+        for target_name in ("masterdata_master_0003.cdb", "masterdata_master_0004.cdb.sig"):
+            with self.assertRaisesRegex(ValueError, "Unsupported manifest target type"):
+                build_exact_target_filters(
+                    "assetmanifest", target_name, raw_cdn_path=f"a/{target_name}"
+                )
+            with patch("src.gui.messagebox.showwarning") as warn:
+                app._busy = False
+                self.assertFalse(
+                    KyoukaAssetExplorerApp._apply_exact_download_target(
+                        app, "assetmanifest", target_name, raw_cdn_path=f"a/{target_name}"
+                    )
+                )
+                warn.assert_called_once()
+
+    def test_tooltip_modules_stay_light_and_localized(self) -> None:
+        ui_dir = Path(__file__).resolve().parents[1] / "src" / "ui"
+        forbidden_runtime_deps = {"gui", "config", "dataminer", "UnityPy"}
+        for name in (
+            "palette.py",
+            "tooltips.py",
+            "quick_guide_dialog.py",
+            "failed_tab.py",
+            "spine_tab.py",
+            "log_tab.py",
+            "glossary_tab.py",
+            "manifests_tab.py",
+            "manifest_inspect_dialog.py",
+            "settings_tab.py",
+            "metadata_tab.py",
+            "metadata_dialogs.py",
+            "download_tab.py",
+            "preview_tab.py",
+            "delta_review_dialog.py",
+        ):
+            with self.subTest(module=name):
+                source = (ui_dir / name).read_text(encoding="utf-8")
+                self.assertNotRegex(
+                    source,
+                    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]",
+                )
+                for node in ast.walk(ast.parse(source)):
+                    if (
+                        name.endswith("_tab.py")
+                        or name in {
+                            "manifest_inspect_dialog.py",
+                            "metadata_dialogs.py",
+                            "delta_review_dialog.py",
+                        }
+                    ) and isinstance(node, (ast.Import, ast.ImportFrom)):
+                        modules = [alias.name for alias in node.names]
+                        if isinstance(node, ast.ImportFrom):
+                            modules.append(node.module or "")
+                        for module in modules:
+                            self.assertFalse(forbidden_runtime_deps.intersection(module.split(".")))
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertNotIn(alias.name.split(".")[0], {"PIL", "pystray", "UnityPy"})
+                    elif isinstance(node, ast.ImportFrom):
+                        self.assertNotIn((node.module or "").split(".")[0], {"PIL", "pystray", "UnityPy"})
+
+    def test_ui_modules_do_not_import_gui_and_no_tuple_pady_on_tk_label(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        ui_dir = repo_root / "src" / "ui"
+        for py_file in ui_dir.glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertNotIn("gui", alias.name.split("."))
+                elif isinstance(node, ast.ImportFrom):
+                    module_name = node.module or ""
+                    self.assertNotIn("gui", module_name.split("."))
+                    if node.level > 0:
+                        for alias in node.names:
+                            self.assertNotEqual(alias.name, "gui")
+
+        for py_file in [repo_root / "src" / "gui.py", *ui_dir.glob("*.py")]:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if node.func.attr == "Label" and getattr(node.func.value, "id", "") == "tk":
+                        for kw in node.keywords:
+                            if kw.arg == "pady":
+                                self.assertNotIsInstance(
+                                    kw.value,
+                                    (ast.Tuple, ast.List),
+                                    f"Tuple pady on tk.Label in {py_file}:{node.lineno}",
+                                )
+
+    def test_cdb_local_action_validates_rsa_and_runs_in_background(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root_dir = Path(temp)
+            cdb_file = root_dir / "a" / "masterdata_master_0003.cdb"
+            cdb_file.parent.mkdir(parents=True, exist_ok=True)
+            cdb_file.write_bytes(b"placeholder")
+
+            panel = SimpleNamespace(
+                cdb_decode_sqlite_var=FakeValue(True),
+                cdb_export_nonstory_var=FakeValue(True),
+                cdb_category_vars={
+                    "homescreen": FakeValue(True),
+                    "guildhouse": FakeValue(False),
+                    "skill": FakeValue(True),
+                    "monster": FakeValue(False),
+                },
+                cdb_export_format_var=FakeValue("csv"),
+                cdb_skip_signature_var=FakeValue(False),
+                cdb_cert_path_var=FakeValue(""),
+                cdb_tally_path_var=FakeValue(""),
+                cdb_output_sqlite_var=FakeValue(str(root_dir / "out.sqlite")),
+                cdb_export_dir_var=FakeValue(str(root_dir / "export")),
+                cdb_local_input_var=FakeValue(""),
+            )
+
+            app = object.__new__(KyoukaAssetExplorerApp)
+            app.root = object()
+            app.settings = RuntimeSettings(output_dir=str(root_dir))
+            app._download_right_panel = panel
+            app.stage_var = FakeValue("")
+            app._run_in_background = Mock()
+
+            # Missing RSA cert/tally and skip_signature=False -> blocked with warning
+            with patch("src.gui.messagebox.showwarning") as warn:
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+                warn.assert_called_once()
+                app._run_in_background.assert_not_called()
+
+            # Valid skip_signature=True -> dispatched to background worker calling export_cdb_nonstory_texts
+            panel.cdb_skip_signature_var.set(True)
+            captured = {}
+
+            def run_bg(task_fn, *, on_done=None, on_error=None, show_log=False):
+                captured["show_log"] = show_log
+                cb = SimpleNamespace(on_stage=Mock(), on_log=Mock())
+                result = task_fn(cb, threading.Event())
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg
+            fake_report = {"outcome": "partial", "exported_row_counts": {"total_exported_entries": 2}}
+            with (
+                patch("src.gui.export_cdb_nonstory_texts", return_value=fake_report) as mock_export,
+                patch("src.gui.format_cdb_export_summary", return_value="CDB_OK"),
+                patch("src.gui.messagebox.showinfo") as info,
+            ):
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+
+            self.assertTrue(captured["show_log"])
+            mock_export.assert_called_once()
+            self.assertTrue(Path(mock_export.call_args.args[0]).samefile(cdb_file))
+            self.assertEqual(mock_export.call_args.kwargs["categories"], ["homescreen", "skill"])
+            self.assertTrue(mock_export.call_args.kwargs["skip_signature"])
+            info.assert_called_once()
+
+            # Missing 0003.cdb is discovered inside background worker and surfaces not_found dialog
+            cdb_file.unlink()
+            bg_calls = 0
+
+            def run_bg_track(task_fn, *, on_done=None, on_error=None, show_log=False):
+                nonlocal bg_calls
+                bg_calls += 1
+                cb = SimpleNamespace(on_stage=Mock(), on_log=Mock())
+                result = task_fn(cb, threading.Event())
+                if on_done:
+                    on_done(result)
+
+            app._run_in_background = run_bg_track
+            with (
+                patch("src.gui.export_cdb_nonstory_texts") as mock_export_missing,
+                patch("src.gui.messagebox.showinfo") as info_missing,
+                patch("src.gui.messagebox.showerror") as err_missing,
+            ):
+                KyoukaAssetExplorerApp._start_cdb_local_action(app)
+            self.assertEqual(bg_calls, 1)
+            mock_export_missing.assert_not_called()
+            err_missing.assert_not_called()
+            info_missing.assert_called_once()
+            self.assertEqual(info_missing.call_args.args[0], "Local 0003.cdb Not Found")
+
+    def test_cdb_toggle_sync_off_on_off(self) -> None:
+        panel = self._make_fake_panel()
+
+        # Initial all-False state: decode/export disabled, cert/tally enabled
+        panel.sync_cdb_option_states()
+        self.assertEqual(panel.cdb_output_sqlite_entry.state, "disabled")
+        self.assertEqual(panel.cdb_output_sqlite_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_category_checks["homescreen"].state, "disabled")
+        self.assertEqual(panel.cdb_export_format_combo.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_entry.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_cert_entry.state, "normal")
+        self.assertEqual(panel.cdb_cert_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_tally_entry.state, "normal")
+        self.assertEqual(panel.cdb_tally_browse_btn.state, "normal")
+
+        # Toggle all ON -> decode/export enabled (combo readonly), cert/tally disabled
+        panel.cdb_decode_sqlite_var.set(True)
+        panel.cdb_export_nonstory_var.set(True)
+        panel.cdb_skip_signature_var.set(True)
+        panel.sync_cdb_option_states()
+        self.assertEqual(panel.cdb_output_sqlite_entry.state, "normal")
+        self.assertEqual(panel.cdb_output_sqlite_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_category_checks["homescreen"].state, "normal")
+        self.assertEqual(panel.cdb_export_format_combo.state, "readonly")
+        self.assertEqual(panel.cdb_export_dir_entry.state, "normal")
+        self.assertEqual(panel.cdb_export_dir_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_cert_entry.state, "disabled")
+        self.assertEqual(panel.cdb_cert_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_tally_entry.state, "disabled")
+        self.assertEqual(panel.cdb_tally_browse_btn.state, "disabled")
+
+        # Toggle all OFF -> decode/export disabled again, cert/tally re-enabled
+        panel.cdb_decode_sqlite_var.set(False)
+        panel.cdb_export_nonstory_var.set(False)
+        panel.cdb_skip_signature_var.set(False)
+        panel.sync_cdb_option_states()
+        self.assertEqual(panel.cdb_output_sqlite_entry.state, "disabled")
+        self.assertEqual(panel.cdb_output_sqlite_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_category_checks["homescreen"].state, "disabled")
+        self.assertEqual(panel.cdb_export_format_combo.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_entry.state, "disabled")
+        self.assertEqual(panel.cdb_export_dir_browse_btn.state, "disabled")
+        self.assertEqual(panel.cdb_cert_entry.state, "normal")
+        self.assertEqual(panel.cdb_cert_browse_btn.state, "normal")
+        self.assertEqual(panel.cdb_tally_entry.state, "normal")
+        self.assertEqual(panel.cdb_tally_browse_btn.state, "normal")
+
+    def test_metadata_footer_menubutton_state_sync_and_callbacks(self) -> None:
+        menu = Mock()
+        footer = MetadataFooterWidgets(
+            container=Mock(),
+            btn_export_menu=Mock(),
+            export_menu=menu,
+            btn_find_related_cdn=Mock(),
+            btn_cross_reference_unity=Mock(),
+            menu_item_labels=METADATA_EXPORT_LABELS,
+        )
+        self.assertEqual(len(footer.menu_item_labels), 5)
+
+        footer.set_db_export_enabled(False)
+        self.assertEqual(menu.entryconfigure.call_count, 4)
+        for idx in (0, 1, 2, 3):
+            menu.entryconfigure.assert_any_call(idx, state="disabled")
+
+        menu.entryconfigure.reset_mock()
+        footer.set_db_export_enabled(True)
+        for idx in (0, 1, 2, 3):
+            menu.entryconfigure.assert_any_call(idx, state="normal")
+
+        for method_name in (
+            "_export_metadata_results",
+            "_export_translation_entries",
+            "_export_all_japanese_text",
+            "_export_metadata_category_corpus",
+            "_export_indexed_unity_text",
+        ):
+            self.assertTrue(callable(getattr(KyoukaAssetExplorerApp, method_name)))
+

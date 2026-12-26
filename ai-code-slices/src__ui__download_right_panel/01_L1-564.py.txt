@@ -1,0 +1,564 @@
+"""Capability-driven right-hand panel stack for the Download workspace."""
+from __future__ import annotations
+
+import tkinter as tk
+from dataclasses import dataclass
+from pathlib import Path
+from tkinter import filedialog, ttk
+from typing import Any, Callable, Mapping, Sequence
+
+from ..cdn_explorer_tree import format_bytes
+from ..download_handoff import AdvancedFilterBadgeState, DownloadQueueSummary
+from ..preset_capabilities import (
+    ALL_CONVERSION_FIELDS,
+    CDB_ASSETBUNDLE_FILTER,
+    CDB_CDN_PATH_FILTER,
+    CDB_MANIFEST_FILTER,
+    CapabilityProfile,
+)
+
+CDB_EXPORT_CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
+    ("homescreen", "Homescreen"),
+    ("guildhouse", "Guildhouse"),
+    ("skill", "Skill"),
+    ("monster", "Monster"),
+    ("item", "Item"),
+    ("equipment", "Equipment"),
+    ("ex_equipment", "EX Equip"),
+    ("furniture", "Furniture"),
+    ("caravan", "Caravan"),
+    ("profile_ui", "Profile / UI"),
+    ("talent_knight", "Talent / Knight"),
+    ("abyss_deep", "Abyss / Deep"),
+)
+CDB_EXPORT_SCOPE_CHOICES: tuple[tuple[str, str], ...] = (
+    ("tier1", "Tier 1 Curated (12 Categories)"),
+    ("tier1_plus_residual", "Tier 1 + Unmapped JP (Full Coverage)"),
+    ("full_jp", "All JP Text Only (Anchor-Free)"),
+)
+_CDB_EXPORT_SCOPE_LABEL_TO_CODE: dict[str, str] = {
+    label.casefold(): code for code, label in CDB_EXPORT_SCOPE_CHOICES
+}
+_CDB_EXPORT_SCOPE_CODE_TO_LABEL: dict[str, str] = {
+    code: label for code, label in CDB_EXPORT_SCOPE_CHOICES
+}
+
+
+def cdb_export_scope_code(raw_value: Any) -> str:
+    """Resolve a CDB export scope display label or code to its canonical code."""
+    text = str(raw_value or "tier1").strip().casefold()
+    if text in _CDB_EXPORT_SCOPE_CODE_TO_LABEL:
+        return text
+    return _CDB_EXPORT_SCOPE_LABEL_TO_CODE.get(text, "tier1")
+
+
+def cdb_export_scope_label(raw_value: Any) -> str:
+    """Resolve a CDB export scope code or display label to its UI display label."""
+    return _CDB_EXPORT_SCOPE_CODE_TO_LABEL[cdb_export_scope_code(raw_value)]
+_CDB_CATEGORY_TOOLTIPS: dict[str, str] = {
+    "homescreen": "Include Homescreen unit comments (unit_comments) in the non-Story CDB export.",
+    "guildhouse": "Include Guildhouse / Room unit comments (room_unit_comments) in the non-Story CDB export.",
+    "skill": "Include Skill names, descriptions, and skill action text (skill_data, skill_action) in the non-Story CDB export.",
+    "monster": "Include Monster / Enemy names, descriptions, and comment overrides (unit_enemy_data, enemy_comment_override) in the non-Story CDB export.",
+    "item": "Include Item names and descriptions (item_data) in the non-Story CDB export.",
+    "equipment": "Include Equipment and Unique Equipment names and descriptions (equipment_data, unique_equipment_data) in the non-Story CDB export.",
+    "ex_equipment": (
+        "Include EX Equipment names, descriptions, and categories (ex_equipment_data, ex_equipment_category). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "furniture": "Include Guildhouse furniture / room item names, descriptions, and level details (room_item, room_item_detail) in the non-Story CDB export.",
+    "caravan": (
+        "Include Caravan dishes, buddies, buffs, treasures, navigator comments, event effects, and rival bonuses "
+        "(caravan_dish, caravan_buddy, caravan_buff_disp, caravan_treasure, caravan_navi_comment, caravan_event_effect, caravan_rival_bonus). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "profile_ui": "Include Profile / UI text (unit profiles, emblems, tips, quests, quest areas, and daily missions: unit_profile, emblem_data, tips, quest_data, quest_area_data, daily_mission_data) in the non-Story CDB export.",
+    "talent_knight": (
+        "Include Princess Knight / Talent & Role Mastery text "
+        "(talent, talent_quest_data, talent_quest_battle_effect, talent_quest_enemy_parameter, knight_mission_data, unit_role_type, unit_role_mastery_slot_data). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+    "abyss_deep": (
+        "Include Abyss / Deep Quest & Shinen text "
+        "(abyss_schedule, abyss_quest_data, abyss_battle_effect, abyss_enemy_parameter, tdf_battle_effect). "
+        "These tables are version-gated and safely reported as optional_missing when absent in older 0003.cdb databases."
+    ),
+}
+
+_QUICK_CONV_TOOLTIPS: dict[str, str] = {
+    "convert_images": (
+        "Convert Texture2D and Sprite assets inside downloaded .unity3d bundles into "
+        ".png / .webp images when Enable conversion after download is active."
+    ),
+    "convert_storydata": (
+        "Parse downloaded storydata TextAsset bytes into readable structured .json files "
+        "while preserving the canonical raw .unity3d bundle."
+    ),
+    "convert_text": (
+        "Extract plain TextAsset entries and structured text MonoBehaviours (.consttext.json, "
+        ".lipsync.json, .uitext.json) from downloaded .unity3d bundles while keeping the raw "
+        ".unity3d bundle untouched."
+    ),
+    "convert_spine": (
+        "Extract Spine CYSP / atlas / skeleton assets (.cysp / .skel) from downloaded "
+        ".unity3d bundles."
+    ),
+    "convert_audio": (
+        "Decode downloaded .awb / CRI audio files into .wav using vgmstream-cli when configured."
+    ),
+    "convert_video": (
+        "Convert downloaded .usm video files into .mp4 using UsmToolkit / ffmpeg when configured."
+    ),
+}
+
+_EXISTING_FILE_MODE_CHOICES: tuple[str, ...] = (
+    "skip — Skip when file size matches (recommended)",
+    "skip_any — Skip all files that already exist",
+    "redownload — Force download again and overwrite",
+)
+
+
+BADGE_COLORS = {
+    "muted": ("#59506B", "#EEE9F7"),
+    "info": ("#39334F", "#E5DDF4"),
+    "accent": ("#29243A", "#E6EFFA"),
+    "custom": ("#39334F", "#F4ECDC"),
+    "danger": ("#A33F58", "#FDEEEF"),
+}
+
+
+def _paint_badge(label: tk.Label, text: str, tone: str) -> None:
+    foreground, background = BADGE_COLORS[tone]
+    label.configure(text=text, fg=foreground, bg=background)
+
+
+@dataclass
+class DownloadRightPanelWidgets:
+    """References to the stacked Delta, CDB, and Standard right-hand panels."""
+
+    host: ttk.Frame
+    delta_panel: ttk.Frame
+    cdb_panel: ttk.Frame
+    standard_panel: ttk.Frame
+
+    queue_card: ttk.Frame
+    queue_source_badge_label: tk.Label
+    queue_headline_label: ttk.Label
+    queue_detail_label: ttk.Label
+    queue_version_warn_label: tk.Label
+    btn_queue_return: ttk.Button
+    btn_queue_clear: ttk.Button
+    queue_parked_bar: ttk.Frame
+    queue_parked_label: ttk.Label
+    btn_queue_resume: ttk.Button
+    btn_queue_parked_clear: ttk.Button
+    target_summary_box: ttk.LabelFrame
+    target_summary_title_label: ttk.Label
+    target_summary_desc_label: ttk.Label
+    selected_preset_notice_frame: ttk.Frame
+    selected_preset_notice_label: ttk.Label
+    btn_apply_selected_preset: ttk.Button
+    advanced_toggle_bar: ttk.Frame
+    btn_advanced_toggle: ttk.Button
+    advanced_badge_label: tk.Label
+    advanced_drawer_frame: ttk.Frame
+    filter_scope_label: ttk.Label
+
+    # Delta panel controls
+    delta_baseline_status_var: tk.StringVar
+    delta_scope_var: tk.StringVar
+    delta_legacy_scope_var: tk.StringVar
+    delta_legacy_scope_label: ttk.Label
+    delta_include_media_var: tk.BooleanVar
+    delta_include_media_check: ttk.Checkbutton
+    btn_run_delta: ttk.Button
+
+    # CDB panel controls
+    cdb_mode_combo: ttk.Combobox
+    cdb_decode_sqlite_var: tk.BooleanVar
+    cdb_decode_sqlite_check: ttk.Checkbutton
+    cdb_output_sqlite_var: tk.StringVar
+    cdb_output_sqlite_entry: ttk.Entry
+    cdb_output_sqlite_browse_btn: ttk.Button
+    cdb_output_sqlite_hint_var: tk.StringVar
+    cdb_output_sqlite_hint_label: ttk.Label
+    cdb_export_nonstory_var: tk.BooleanVar
+    cdb_export_nonstory_check: ttk.Checkbutton
+    cdb_category_vars: dict[str, tk.BooleanVar]
+    cdb_category_checks: dict[str, ttk.Checkbutton]
+    cdb_export_format_var: tk.StringVar
+    cdb_export_format_combo: ttk.Combobox
+    cdb_export_dir_var: tk.StringVar
+    cdb_export_dir_entry: ttk.Entry
+    cdb_export_dir_browse_btn: ttk.Button
+    cdb_export_dir_hint_var: tk.StringVar
+    cdb_export_dir_hint_label: ttk.Label
+    cdb_skip_signature_var: tk.BooleanVar
+    cdb_skip_signature_check: ttk.Checkbutton
+    cdb_overwrite_var: tk.BooleanVar
+    cdb_overwrite_check: ttk.Checkbutton
+    cdb_cert_path_var: tk.StringVar
+    cdb_cert_entry: ttk.Entry
+    cdb_cert_browse_btn: ttk.Button
+    cdb_tally_path_var: tk.StringVar
+    cdb_tally_entry: ttk.Entry
+    cdb_tally_browse_btn: ttk.Button
+    cdb_local_input_var: tk.StringVar
+    cdb_local_input_entry: ttk.Entry
+    cdb_local_input_browse_btn: ttk.Button
+    btn_cdb_local_run: ttk.Button
+
+    # Standard panel controls
+    filter_box: ttk.LabelFrame
+    except_box: ttk.LabelFrame
+    content_box: ttk.LabelFrame
+    run_box: ttk.LabelFrame
+    regex_check: ttk.Checkbutton
+    filter_status_label: tk.Label
+    cdn_path_display_var: tk.StringVar
+    cdn_path_combo: ttk.Combobox
+    manifest_filter_var: tk.StringVar
+    bundle_filter_var: tk.StringVar
+    file_filter_var: tk.StringVar
+    except_filter_var: tk.StringVar
+    literal_search_var: tk.BooleanVar
+    filter_scope_var: tk.StringVar
+    manifest_filter_label: ttk.Label
+    manifest_filter_entry: ttk.Entry
+    bundle_filter_label: ttk.Label
+    bundle_filter_entry: ttk.Entry
+    file_filter_label: ttk.Label
+    file_filter_entry: ttk.Entry
+    except_filter_entry: ttk.Entry
+    asset_content_profile_var: tk.StringVar
+    asset_content_profile_options: dict[str, str]
+    asset_content_profile_combo: ttk.Combobox
+    skip_unindexed_content_var: tk.BooleanVar
+    skip_unindexed_content_check: ttk.Checkbutton
+    quick_mode_var: tk.StringVar
+    quick_mode_combo: ttk.Combobox
+    quick_enable_conv_var: tk.BooleanVar
+    quick_enable_conv_check: ttk.Checkbutton
+    quick_delete_raw_var: tk.BooleanVar
+    quick_delete_raw_check: ttk.Checkbutton
+    sub_conv: ttk.Frame
+    quick_conv_img: tk.BooleanVar
+    quick_conv_story: tk.BooleanVar
+    quick_conv_text: tk.BooleanVar
+    quick_conv_spine: tk.BooleanVar
+    quick_conv_audio: tk.BooleanVar
+    quick_conv_video: tk.BooleanVar
+    quick_conv_checks: list[ttk.Checkbutton]
+    quick_conv_checks_by_field: dict[str, ttk.Checkbutton]
+    quick_flatten_output_var: tk.BooleanVar
+    quick_flatten_output_check: ttk.Checkbutton
+    quick_flatten_warn_label: tk.Label
+    quick_prefix_filenames_var: tk.BooleanVar
+    quick_prefix_filenames_check: ttk.Checkbutton
+    _cdb_default_output_dir: str = "."
+    cdb_category_toggle_buttons: tuple[ttk.Button, ...] = ()
+    cdb_export_scope_var: tk.StringVar | None = None
+    cdb_export_scope_combo: ttk.Combobox | None = None
+    cdb_info_banner: ttk.Label | None = None
+    delta_info_label: ttk.Label | None = None
+    delta_baseline_status_label: ttk.Label | None = None
+    delta_options_hint_label: ttk.Label | None = None
+    _last_wrap_width: int | None = None
+
+    def set_advanced_expanded(self, expanded: bool) -> None:
+        self.btn_advanced_toggle.configure(text=("▾" if expanded else "▸") + " Advanced Filters")
+        if expanded:
+            self.advanced_drawer_frame.grid()
+        else:
+            self.advanced_drawer_frame.grid_remove()
+
+    def update_advanced_badge(self, badge: AdvancedFilterBadgeState) -> None:
+        tone = "custom" if badge.tone == "accent" else badge.tone
+        _paint_badge(self.advanced_badge_label, badge.badge_text, tone)
+
+    def update_queue_strip(self, summary: DownloadQueueSummary, *, mode: str) -> None:
+        title = f"Download Queue ({summary.count:,}) · {format_bytes(summary.total_bytes)}"
+        if mode != "queue":
+            self.queue_card.grid_remove()
+            if summary.count:
+                self.queue_parked_label.configure(text=f"Paused: {title} ({summary.source_badge})")
+                self.btn_queue_resume.configure(text=f"Use Queue ({summary.count:,})")
+                self.queue_parked_bar.grid()
+            else:
+                self.queue_parked_bar.grid_remove()
+            return
+        self.queue_parked_bar.grid_remove()
+        self.queue_card.grid()
+        _paint_badge(self.queue_source_badge_label, summary.source_badge,
+                     "accent" if summary.explorer_count else "info")
+        self.queue_headline_label.configure(text=title)
+        labels = {"asset_bundle": "Bundles", "sound": "Audio", "movie": "Video"}
+        detail = " · ".join(f"{labels[kind]} {count:,}"
+                            for kind, count in summary.by_kind.items() if count)
+        if summary.by_kind["asset_bundle"]:
+            detail += " · All bundle content"
+        samples = ", ".join(name[:90] for name in summary.sample_names)
+        self.queue_detail_label.configure(text=f"{detail}\n{samples}")
+        if summary.truth_version_mismatch:
+            _paint_badge(self.queue_version_warn_label, summary.truth_version_notice, "danger")
+            self.queue_version_warn_label.grid()
+        else:
+            self.queue_version_warn_label.grid_remove()
+        self.btn_queue_return.configure(
+            text="Return to Explorer" if summary.explorer_count else "Return to Metadata"
+        )
+
+    def _wrap_action_rows(self, width: int) -> None:
+        # Button text can change while the canvas width stays fixed. Reserve
+        # requested widths, including padding, before assigning the label space.
+        rows = (
+            (self.queue_parked_label, (self.btn_queue_resume, self.btn_queue_parked_clear), 28),
+            (self.selected_preset_notice_label, (self.btn_apply_selected_preset,), 32),
+            (self.advanced_badge_label, (self.btn_advanced_toggle,), 24),
+        )
+        for label, buttons, inset in rows:
+            room = width - inset - sum(button.winfo_reqwidth() + 8 for button in buttons)
+            stacked = room < 90
+            toggle = label is self.advanced_badge_label
+            length = max(1, width - inset if stacked else room)
+            layout = (length, stacked)
+            if getattr(label, "_wrap_layout", None) == layout:
+                continue
+            label._wrap_layout = layout
+            label.configure(wraplength=length)
+            label.grid(row=int(stacked and toggle), column=0 if stacked else int(toggle),
+                       columnspan=len(buttons) + 1 if stacked else 1, sticky="w")
+            for i, button in enumerate(buttons):
+                button.grid(row=int(stacked and not toggle),
+                            column=i if stacked or toggle else i + 1,
+                            sticky="w", padx=(0, 6))
+        headline = max(1, width - self.queue_source_badge_label.winfo_reqwidth() - 36)
+        if int(self.queue_headline_label.cget("wraplength")) != headline:
+            self.queue_headline_label.configure(wraplength=headline)
+
+    def update_wraplengths(self, available_width: int) -> None:
+        """Adjust wrapped label wraplengths dynamically to match panel width."""
+        try:
+            width = int(available_width)
+        except (TypeError, ValueError):
+            return
+        if width <= 0:
+            return
+        self._wrap_action_rows(width)
+        prev = getattr(self, "_last_wrap_width", None)
+        if prev is not None and abs(width - prev) < 4:
+            return
+        self._last_wrap_width = width
+
+        targets = (
+            ("queue_detail_label", 32),
+            ("queue_version_warn_label", 44),
+            ("target_summary_title_label", 32),
+            ("target_summary_desc_label", 32),
+            ("filter_scope_label", 36),
+            ("filter_status_label", 140),
+            ("delta_info_label", 28),
+            ("delta_baseline_status_label", 28),
+            ("delta_legacy_scope_label", 28),
+            ("delta_options_hint_label", 28),
+            ("cdb_info_banner", 16),
+            ("cdb_output_sqlite_hint_label", 44),
+            ("cdb_export_dir_hint_label", 44),
+            ("quick_flatten_warn_label", 44),
+        )
+        for attr, inset in targets:
+            widget = getattr(self, attr, None)
+            if widget is None:
+                continue
+            try:
+                widget.configure(wraplength=max(220, width - inset))
+            except (tk.TclError, AttributeError):
+                continue
+
+    def update_cdb_default_path_hints(self, output_dir: Path | str) -> None:
+        """Refresh muted default path hints for Output SQLite and Export Directory."""
+        out_path = Path(output_dir)
+        self._cdb_default_output_dir = str(out_path)
+        local_raw = ""
+        if hasattr(self, "cdb_local_input_var"):
+            local_raw = str(self.cdb_local_input_var.get() or "").strip()
+        if local_raw:
+            default_sqlite = Path(local_raw).expanduser().with_suffix(".sqlite")
+        else:
+            default_sqlite = out_path / "a" / "masterdata_master_0003.sqlite"
+        default_export = out_path / "cdb_nonstory_export"
+        if hasattr(self, "cdb_output_sqlite_hint_var"):
+            self.cdb_output_sqlite_hint_var.set(f"Default when blank: {default_sqlite}")
+        if hasattr(self, "cdb_export_dir_hint_var"):
+            self.cdb_export_dir_hint_var.set(
+                f"Default when blank: {default_export} "
+                "(auto-uses run_YYYYMMDD_HHMMSS only when target export/provenance files exist with Overwrite off; "
+                "explicit custom folder with Overwrite off fails safely instead)"
+            )
+
+    def sync_cdb_option_states(self) -> None:
+        """Keep CDB path/option widget states consistent with toggle selections."""
+        decode_on = bool(self.cdb_decode_sqlite_var.get())
+        export_on = bool(self.cdb_export_nonstory_var.get())
+        skip_sig = bool(self.cdb_skip_signature_var.get())
+        scope_var = getattr(self, "cdb_export_scope_var", None)
+        scope_code = (
+            cdb_export_scope_code(scope_var.get())
+            if scope_var is not None
+            else "tier1"
+        )
+        cats_enabled = export_on and scope_code != "full_jp"
+        try:
+            self.cdb_output_sqlite_entry.configure(
+                state="normal" if decode_on else "disabled"
+            )
+            self.cdb_output_sqlite_browse_btn.configure(
+                state="normal" if decode_on else "disabled"
+            )
+            scope_combo = getattr(self, "cdb_export_scope_combo", None)
+            if scope_combo is not None:
+                scope_combo.configure(state="readonly" if export_on else "disabled")
+            for check in self.cdb_category_checks.values():
+                check.configure(state="normal" if cats_enabled else "disabled")
+            for btn in getattr(self, "cdb_category_toggle_buttons", ()):
+                btn.configure(state="normal" if cats_enabled else "disabled")
+            self.cdb_export_format_combo.configure(
+                state="readonly" if export_on else "disabled"
+            )
+            self.cdb_export_dir_entry.configure(
+                state="normal" if export_on else "disabled"
+            )
+            self.cdb_export_dir_browse_btn.configure(
+                state="normal" if export_on else "disabled"
+            )
+            sig_state = "disabled" if skip_sig else "normal"
+            self.cdb_cert_entry.configure(state=sig_state)
+            self.cdb_cert_browse_btn.configure(state=sig_state)
+            self.cdb_tally_entry.configure(state=sig_state)
+            self.cdb_tally_browse_btn.configure(state=sig_state)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def apply_capability(self, profile: CapabilityProfile, *, queue_mode_active: bool = False) -> None:
+        """Switch stacked panel and toggle child controls according to ``profile``."""
+        mode = profile.panel_mode
+        if hasattr(self, "quick_delete_raw_check"):
+            if mode == "standard" and not queue_mode_active and profile.allowed_conversion_fields:
+                self.quick_delete_raw_check.grid()
+            else:
+                self.quick_delete_raw_var.set(False)
+                self.quick_delete_raw_check.grid_remove()
+        if mode == "cdb":
+            self.delta_panel.grid_remove()
+            self.standard_panel.grid_remove()
+            if hasattr(self, "content_box"):
+                self.content_box.grid_remove()
+            if hasattr(self, "run_box"):
+                self.run_box.grid_remove()
+            self.cdb_panel.grid()
+            self.sync_cdb_option_states()
+            return
+
+        self.cdb_panel.grid_remove()
+        if mode == "delta":
+            self.standard_panel.grid_remove()
+            self.delta_panel.grid()
+        else:
+            self.delta_panel.grid_remove()
+            self.standard_panel.grid()
+            if queue_mode_active:
+                self.target_summary_box.grid_remove()
+                self.advanced_toggle_bar.grid_remove()
+                self.advanced_drawer_frame.grid_remove()
+            else:
+                self.target_summary_box.grid()
+                self.advanced_toggle_bar.grid()
+            if profile.show_assetbundle_filter:
+                self.bundle_filter_label.grid()
+                self.bundle_filter_entry.grid()
+            else:
+                self.bundle_filter_label.grid_remove()
+                self.bundle_filter_entry.grid_remove()
+
+            if profile.show_file_filter:
+                self.file_filter_label.grid()
+                self.file_filter_entry.grid()
+            else:
+                self.file_filter_label.grid_remove()
+                self.file_filter_entry.grid_remove()
+
+            if profile.show_exclude_filter:
+                self.except_box.grid()
+            else:
+                self.except_box.grid_remove()
+
+        if hasattr(self, "content_box"):
+            if profile.show_bundle_content_filter and not queue_mode_active:
+                self.content_box.grid()
+            else:
+                self.content_box.grid_remove()
+
+        if hasattr(self, "run_box"):
+            self.run_box.grid()
+
+        for layout_attr in (
+            "quick_flatten_output_check",
+            "quick_flatten_warn_label",
+            "quick_prefix_filenames_check",
+        ):
+            layout_widget = getattr(self, layout_attr, None)
+            if layout_widget is None:
+                continue
+            if mode == "delta":
+                layout_widget.grid_remove()
+            else:
+                layout_widget.grid()
+
+        allowed = set(profile.allowed_conversion_fields)
+        if allowed:
+            self.quick_enable_conv_check.grid()
+            self.sub_conv.grid()
+            visible_idx = 0
+            for field_name in ALL_CONVERSION_FIELDS:
+                checkbox = self.quick_conv_checks_by_field.get(field_name)
+                if checkbox is None:
+                    continue
+                if field_name in allowed:
+                    checkbox.grid(
+                        row=visible_idx // 3,
+                        column=visible_idx % 3,
+                        sticky="w",
+                        padx=(0, 10),
+                        pady=2,
+                    )
+                    visible_idx += 1
+                else:
+                    checkbox.grid_remove()
+        else:
+            self.quick_enable_conv_check.grid_remove()
+            self.sub_conv.grid_remove()
+
+
+def _browse_open_file(var: tk.StringVar, title: str, filetypes: list[tuple[str, str]]) -> None:
+    selected = filedialog.askopenfilename(title=title, filetypes=filetypes)
+    if selected:
+        var.set(selected)
+
+
+def _browse_save_sqlite(var: tk.StringVar) -> None:
+    selected = filedialog.asksaveasfilename(
+        title="Decoded SQLite Output Path (Read-Only Extraction)",
+        defaultextension=".sqlite",
+        filetypes=[("SQLite database", "*.sqlite *.db"), ("All files", "*.*")],
+        initialfile="masterdata_master_0003.sqlite",
+    )
+    if selected:
+        var.set(selected)
+
+
+def _browse_directory(var: tk.StringVar, title: str) -> None:
+    selected = filedialog.askdirectory(title=title)
+    if selected:
+        var.set(selected)
+
+

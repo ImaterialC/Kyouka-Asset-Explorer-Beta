@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""Read-only structural + cryptographic anchor mapper and non-Story text exporter for 0003.cdb.
+
+Locates and maps the 38 verified non-Story text tables (6 Phase C2 + 14 Phase C3
++ 18 M-04A Option A, plus ``unit_data`` for optional unit-name enrichment)
+inside any obfuscated ``v1_<hash>`` SQLite database decoded from Coneshell V3
+``0003.cdb``, without Robo Ninon and resilient to future ``v1_<hash>`` salt
+rotations.
+
+Security and product boundaries:
+- Strictly read-only: decoded SQLite databases are opened exclusively via
+  ``file:<uri>?mode=ro&immutable=1`` with ``PRAGMA query_only = ON``.
+- Zero copyrighted game dialogue strings in source code: anchor fingerprints
+  store only deterministic SHA-256 digests of ``f"{key_int}|{text_val}"``.
+- Twin-pair deduplication: both ``v1_<hash>`` twin copies are detected and
+  verified, and ``sorted(matched)[0]`` is selected deterministically so rows are
+  never duplicated.
+- Read-only datamining export only: never modifies input ``.cdb`` or
+  ``.sqlite`` files, never runs CAT/re-inject, and never touches ``UnityPy``.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import itertools
+import json
+import os
+import sqlite3
+import stat
+import tempfile
+from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .cdb_adapter_anchors import (
+    MASTER_ADAPTER_ANCHOR_SPECS,
+    _build_master_adapter_anchor_specs,
+    _pairs,
+)
+from .cdb_anchor_specs import (
+    AnchorDigestPair,
+    CompositeAnchorDigestPair,
+    StrKeyAnchorDigestPair,
+    TableAnchorSpec,
+    _validate_unique_anchor_specs,
+)
+from .cdb_base_anchors import _PHASE_C2_C3_ANCHOR_SPECS
+from .cdb_export_anchors import (
+    ALL_CDB_CATEGORIES,
+    DEFAULT_ANCHOR_SPECS,
+    EXPORT_CATEGORIES,
+    OPTION_A_ANCHOR_SPECS,
+)
+from .cdb_full_extract import (
+    COVERAGE_FILENAME,
+    EXPORT_SCOPES,
+    FULL_EXPORT_STEM,
+    RESIDUAL_EXPORT_STEM,
+    _sanitize_no_jp,
+    export_stem_for_scope,
+    normalize_export_scope,
+    stage_cdb_jp_texts,
+)
+from .cdb_skill_anchors import (
+    SKILL_ACTION_ANCHORS,
+    SKILL_DATA_ANCHORS,
+    UNIT_SKILL_DATA_ANCHORS,
+)
+from .coneshell_v3 import (
+    SQLITE_MAGIC,
+    CdbError,
+    ReadLimits,
+    _atomic_promote,
+    _ensure_distinct_paths,
+    _hash_expected,
+    _hash_staged_file,
+    _is_reparse_or_symlink,
+    _reject_link_components,
+    _sqlite_uri,
+    _validate_output_target,
+    _write_json_atomic,
+    inspect_cdb_v3,
+    validate_obfuscated_sqlite,
+)
+from .translation_export import spreadsheet_safe_cell
+
+EXPORT_FORMATS: tuple[str, ...] = ("csv", "tsv", "json", "all")
+PROVENANCE_FILENAME = "cdb_text_export_provenance.json"
+
+CDB_EXPORT_TABLE_FIELDS: tuple[str, ...] = (
+    "entry_id",
+    "category",
+    "source_table",
+    "obfuscated_table",
+    "record_key",
+    "unit_id",
+    "unit_name",
+    "field",
+    "source_text",
+    "translation",
+)
+
+CATEGORY_LOGICAL_TABLES: dict[str, tuple[str, ...]] = {
+    "homescreen": ("unit_comments",),
+    "guildhouse": ("room_unit_comments",),
+    "skill": ("skill_data", "skill_action"),
+    "monster": ("unit_enemy_data", "enemy_comment_override"),
+    "item": ("item_data",),
+    "equipment": ("equipment_data", "unique_equipment_data"),
+    "ex_equipment": ("ex_equipment_data", "ex_equipment_category"),
+    "furniture": ("room_item", "room_item_detail"),
+    "caravan": (
+        "caravan_dish",
+        "caravan_buddy",
+        "caravan_buff_disp",
+        "caravan_treasure",
+        "caravan_navi_comment",
+        "caravan_event_effect",
+        "caravan_rival_bonus",
+    ),
+    "profile_ui": (
+        "unit_profile",
+        "emblem_data",
+        "tips",
+        "quest_data",
+        "quest_area_data",
+        "daily_mission_data",
+    ),
+    "talent_knight": (
+        "talent",
+        "talent_quest_data",
+        "talent_quest_battle_effect",
+        "talent_quest_enemy_parameter",
+        "knight_mission_data",
+        "unit_role_type",
+        "unit_role_mastery_slot_data",
+    ),
+    "abyss_deep": (
+        "abyss_schedule",
+        "abyss_quest_data",
+        "abyss_battle_effect",
+        "abyss_enemy_parameter",
+        "tdf_battle_effect",
+    ),
+}
+
+
+def _normalize_anchor_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else format(value, ".12g")
+    return str(value)
+
+
+def anchor_digest_value(key_value: int, value: Any) -> str:
+    """Compute a canonical SHA-256 anchor digest for any scalar (int/float/text) value."""
+    payload = f"{int(key_value)}|{_normalize_anchor_scalar(value)}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def anchor_digest(key_value: int, text_value: str) -> str:
+    """Compute the canonical SHA-256 anchor digest for a (key, text) pair."""
+    payload = f"{int(key_value)}|{text_value}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def anchor_digest_composite(key_values: Sequence[int], text_value: str) -> str:
+    """Compute the canonical SHA-256 anchor digest for a composite (k1, k2, ..., text) tuple."""
+    joined_keys = "|".join(str(int(k)) for k in key_values)
+    payload = f"{joined_keys}|{text_value}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def anchor_digest_str_key(key_value: str, text_value: str) -> str:
+    """Compute the canonical typed length-delimited SHA-256 digest for a string PK."""
+    if not isinstance(key_value, str):
+        raise TypeError("anchor_digest_str_key requires a str key_value.")
+    key_bytes = key_value.encode("utf-8")
+    text_bytes = text_value.encode("utf-8")
+    payload = (
+        b"strkey:v1:"
+        + str(len(key_bytes)).encode("ascii")
+        + b":"
+        + key_bytes
+        + b"|"
+        + text_bytes
+    )
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _group_logical_tables_by_category(
+    anchor_specs: Sequence[TableAnchorSpec],
+) -> dict[str, tuple[str, ...]]:
+    """Group non-enrichment logical table names by category from ``anchor_specs``."""
+    grouped: dict[str, list[str]] = {}
+    for spec in anchor_specs:
+        if spec.category == "enrichment":
+            continue
+        grouped.setdefault(spec.category, []).append(spec.logical_name)
+    return {category: tuple(names) for category, names in grouped.items()}
+
+
+def _canonical_pk_columns(
+    spec: TableAnchorSpec,
+    col_map: Mapping[str, str],
+    raw_phys_pk_cols: Sequence[str],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return ``(logical_pk_cols, phys_pk_cols)`` ordered by ``spec.pk_columns`` when fully mapped."""
+    phys_to_logical = {phys: logical for logical, phys in col_map.items()}
+    mapped_raw_logical = tuple(
+        phys_to_logical[phys_pk]
+        for phys_pk in raw_phys_pk_cols
+        if phys_pk in phys_to_logical
+    )
+    if (
+        spec.pk_columns
+        and len(set(spec.pk_columns)) == len(spec.pk_columns)
+        and (spec.pk_arity <= 0 or len(spec.pk_columns) == spec.pk_arity)
+        and all(pk in col_map for pk in spec.pk_columns)
+        and (
+            not raw_phys_pk_cols
+            or (
+                len(mapped_raw_logical) == len(raw_phys_pk_cols)
+                and len(spec.pk_columns) == len(mapped_raw_logical)
+                and set(spec.pk_columns) == set(mapped_raw_logical)
+            )
+        )
+    ):
+        logical_pks = tuple(spec.pk_columns)
+        return logical_pks, tuple(col_map[pk] for pk in logical_pks)
+    return mapped_raw_logical, tuple(raw_phys_pk_cols)
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _is_int_type(col_type: str) -> bool:
+    return "INT" in (col_type or "").upper()
+
+
+def _is_text_type(col_type: str) -> bool:
+    upper = (col_type or "").upper()
+    return any(token in upper for token in ("TEXT", "CHAR", "CLOB"))
+
+
+def _open_readonly_sqlite(
+    sqlite_path: Path,
+    limits: ReadLimits,
+) -> tuple[sqlite3.Connection, dict[str, int]]:
+    _reject_link_components(sqlite_path)
+    st = sqlite_path.lstat()
+    if _is_reparse_or_symlink(sqlite_path) or not stat.S_ISREG(st.st_mode):
+        raise CdbError("anchor_resolution", "Decoded SQLite input must be a regular non-symlink file.")
+    with sqlite_path.open("rb") as stream:
+        if stream.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
+            raise CdbError("anchor_resolution", "Input file is not a valid SQLite 3 database.")
+
+    connection = sqlite3.connect(_sqlite_uri(sqlite_path), uri=True)
+    ticks = {"count": 0}
+
+    def _bounded_progress() -> int:
+        ticks["count"] += 1
+        return 1 if ticks["count"] > limits.max_sqlite_progress_ticks else 0
+
+    try:
+        connection.set_progress_handler(_bounded_progress, 1_000)
+        connection.execute("PRAGMA query_only = ON")
+    except Exception:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+        raise
+    return connection, ticks
+
+
+@dataclass(frozen=True)
+class _TableSchema:
+    table_name: str
+    col_count: int
+    int_cols: tuple[str, ...]
+    text_cols: tuple[str, ...]
+    pk_cols: tuple[str, ...]
+    all_cols: tuple[str, ...] = ()
+    col_types: Mapping[str, str] = field(default_factory=dict)
+
+
+def _load_v1_schemas(cursor: sqlite3.Cursor) -> list[_TableSchema]:
+    table_names = [
+        str(row[0])
+        for row in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'v1!_%' ESCAPE '!' ORDER BY name"
+        ).fetchall()
+    ]
+    schemas: list[_TableSchema] = []
+    for table_name in table_names:
+        pragma_rows = cursor.execute(f"PRAGMA table_info({_quote_ident(table_name)})").fetchall()
+        int_cols = tuple(str(r[1]) for r in pragma_rows if _is_int_type(str(r[2])))
+        text_cols = tuple(str(r[1]) for r in pragma_rows if _is_text_type(str(r[2])))
+        pk_cols = tuple(
+            str(r[1])
+            for r in sorted((r for r in pragma_rows if int(r[5] or 0) > 0), key=lambda r: int(r[5]))
+        )
+        all_cols = tuple(str(r[1]) for r in pragma_rows)
+        col_types = {str(r[1]): str(r[2] or "").strip().upper() or "BLOB" for r in pragma_rows}
+        schemas.append(
+            _TableSchema(
+                table_name=table_name,
+                col_count=len(pragma_rows),
+                int_cols=int_cols,
+                text_cols=text_cols,
+                pk_cols=pk_cols,
+                all_cols=all_cols,
+                col_types=col_types,
+            )
+        )
+    return schemas
+
+
+class _SchemaIndex:
+    """Index one snapshot. Exact projections need only one bucket per lookup."""
+
+    def __init__(self, schemas: Sequence[_TableSchema]) -> None:
+        self.by_name: dict[str, _TableSchema] = {}
+        self.buckets: dict[tuple[int, ...], list[_TableSchema]] = {}
+        self.minimums: dict[tuple[int, ...], list[_TableSchema]] = {}
+        for schema in schemas:
+            self.by_name[schema.table_name] = schema
+            shape = (schema.col_count, len(schema.int_cols), len(schema.text_cols), len(schema.pk_cols))
+            self.buckets.setdefault(shape, []).append(schema)
+
+    def candidates(self, spec: TableAnchorSpec) -> list[_TableSchema]:
+        shape = (spec.min_cols, spec.min_int_cols, spec.min_text_cols, spec.pk_arity)
+        if spec.exact_shape:
+            return self.buckets.get(shape, [])
+        # Legacy specs permit wider tables. Retain deterministic physical name order.
+        if shape not in self.minimums:
+            matches = [
+                schema
+                for (total, ints, texts, arity), group in self.buckets.items()
+                if arity == spec.pk_arity and total >= spec.min_cols
+                and ints >= spec.min_int_cols and texts >= spec.min_text_cols
+                for schema in group
+            ]
+            self.minimums[shape] = sorted(matches, key=lambda schema: schema.table_name)
+        return self.minimums[shape]
+
+
+def _match_composite_text_winners(
+    cursor: sqlite3.Cursor,
+    schema: _TableSchema,
+    phys_pk_cols: tuple[str, ...],
+    comp_anchors: Mapping[tuple[int, ...], str],
+    min_anchor_hits: int,
+) -> list[str]:
+    """Return physical text column names matching composite anchor digests."""
+    key_tuples = tuple(comp_anchors.keys())
+    if not key_tuples or not schema.text_cols:
+        return []
+    k_arity = len(phys_pk_cols)
+    where_clause = " OR ".join(
+        "(" + " AND ".join(f"{_quote_ident(col)} = ?" for col in phys_pk_cols) + ")"
+        for _ in key_tuples
+    )
+    params = [val for key_tuple in key_tuples for val in key_tuple]
+    select_cols = ", ".join(_quote_ident(c) for c in (*phys_pk_cols, *schema.text_cols))
+    rows = cursor.execute(
+        f"SELECT {select_cols} FROM {_quote_ident(schema.table_name)} WHERE {where_clause}",
+        params,
+    ).fetchall()
+    if not rows:
+        return []
+    matched_keys_by_text: dict[str, set[tuple[int, ...]]] = {tc: set() for tc in schema.text_cols}
+    for row in rows:
+        raw_keys = row[:k_arity]
+        if any(isinstance(k, bool) or not isinstance(k, int) for k in raw_keys):
+            continue
+        key_tuple = tuple(int(k) for k in raw_keys)
+        expected_digest = comp_anchors.get(key_tuple)
+        if expected_digest is None:
+            continue
+        for idx, text_col in enumerate(schema.text_cols, start=k_arity):
+            text_val = row[idx]
+            if (
+                isinstance(text_val, str)
+                and anchor_digest_composite(key_tuple, text_val) == expected_digest
+            ):
+                matched_keys_by_text[text_col].add(key_tuple)
+    return [tc for tc, hits in matched_keys_by_text.items() if len(hits) >= min_anchor_hits]
+
+
+def _match_composite_primary(
+    cursor: sqlite3.Cursor,
+    schema: _TableSchema,
+    spec: TableAnchorSpec,
+    logical_pk_cols: tuple[str, ...],
+    logical_text: str,
+    pairs: tuple[CompositeAnchorDigestPair, ...],
+) -> tuple[dict[str, str] | None, str | None]:
+    """Resolve a composite-PK primary anchor across all PK column permutations."""
+    k_arity = len(logical_pk_cols)
+    if k_arity < 2 or k_arity > 4 or len(schema.pk_cols) != k_arity:
+        return None, None
+    if any(pk_col not in schema.int_cols for pk_col in schema.pk_cols):
+        return None, None
+
+    comp_anchors = {tuple(int(v) for v in pair.key_values): pair.sha256 for pair in pairs}
+    col_map: dict[str, str] | None = None
+
+    for perm in itertools.permutations(schema.pk_cols):
+        winners = _match_composite_text_winners(
+            cursor, schema, perm, comp_anchors, spec.min_anchor_hits
+        )
+        if len(winners) > 1:
+            return None, (
+                f"Ambiguous composite primary text match in {schema.table_name} for "
+                f"{spec.logical_name}.{logical_text}: {len(winners)} columns matched"
+            )
+        if len(winners) == 1:
+            if col_map is not None:
+                return None, (
+                    f"Ambiguous composite primary key order in {schema.table_name} for "
+                    f"{spec.logical_name}"
+                )
+            col_map = {
+                logical_k: phys_k for logical_k, phys_k in zip(logical_pk_cols, perm)
+            }
+            col_map[logical_text] = winners[0]
+
+    return col_map, None
+
+

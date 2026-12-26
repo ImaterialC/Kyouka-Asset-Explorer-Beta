@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Read-only, schema-agnostic Japanese text extraction for Coneshell V3 0003.cdb.
+
+Extracts all Japanese-bearing runtime SQLite ``TEXT`` cells from ordinary tables
+in any decoded ``masterdata_master_0003.cdb`` SQLite database without relying on
+``master.db`` or manual Tier 1 anchors. Supports both:
+
+- ``tier1_plus_residual``: complementary to Tier 1 anchored export, subtracting
+  exact ``(physical_table, physical_column)`` pairs exported by selected Tier 1
+  categories across all verified twins so unmapped tables and residual JP columns
+  on already-mapped Tier 1 tables are captured with zero overlap and zero gaps.
+- ``full_jp``: 100% anchor-free standalone extraction of every Japanese-bearing
+  runtime ``TEXT`` cell in the database.
+
+Security and engineering contracts:
+- Strictly read-only: opens SQLite via ``file:<uri>?mode=ro&immutable=1`` with
+  ``PRAGMA query_only = ON`` and separate bounded ``set_progress_handler`` tick
+  budgets per stage.
+- Zero copyrighted game dialogue in source code or diagnostic reports:
+  ``cdb_jp_coverage.json`` stores structural/volume metadata only and passes
+  through a recursive zero-JP sanitizer.
+- Zero silent drops: ``singleton``, ``divergent_bucket_peer``,
+  ``ambiguous_bucket_peer``, and ``unexpected_name`` JP-bearing tables are always
+  exported in full.
+- Zero GUI/Tkinter/UnityPy imports.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import heapq
+import itertools
+import json
+import math
+import os
+import sqlite3
+import stat
+import struct
+import tempfile
+import time
+from collections.abc import Mapping, Sequence, Set as AbstractSet
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .coneshell_v3 import (
+    SQLITE_MAGIC,
+    CdbError,
+    ReadLimits,
+    _hash_staged_file,
+    _is_reparse_or_symlink,
+    _reject_link_components,
+    _sqlite_uri,
+)
+from .translation_export import (
+    JAPANESE_TEXT_GLOB,
+    contains_japanese_text,
+    spreadsheet_safe_cell,
+)
+
+EXPORT_SCOPES: tuple[str, ...] = ("tier1", "tier1_plus_residual", "full_jp")
+COVERAGE_FILENAME = "cdb_jp_coverage.json"
+RESIDUAL_EXPORT_STEM = "unmapped_jp"
+FULL_EXPORT_STEM = "all_jp"
+
+CDB_FULL_EXPORT_FIELDS: tuple[str, ...] = (
+    "entry_id",
+    "scope",
+    "source_table",
+    "obfuscated_table",
+    "twin_status",
+    "twin_count",
+    "record_key",
+    "field",
+    "declared_type",
+    "text_sha256",
+    "source_text",
+    "translation",
+)
+
+MAX_CELL_CACHE_BYTES = 8 * 1024 * 1024
+MAX_CACHED_CELL_BYTES = 4096
+MAX_TOTAL_COLUMN_PERMUTATIONS = 24
+MAX_IN_MEMORY_SORT_ROWS = 20_000
+MAX_IN_MEMORY_SORT_BYTES = 16 * 1024 * 1024
+MAX_TRACKED_UNIQUE_STRINGS = 500_000
+
+_MASK256 = (1 << 256) - 1
+_COLUMN_SCAN_CHUNK_SIZE = 100
+_BATCH_SIZE = 2000
+_ROWID_ALIASES: tuple[str, ...] = ("_rowid_", "rowid", "oid")
+
+
+def normalize_export_scope(scope: str | None) -> str:
+    """Validate and normalize an M-04B export scope string."""
+    if scope is None:
+        return "tier1"
+    cleaned = str(scope).strip().lower()
+    if not cleaned:
+        return "tier1"
+    if cleaned not in EXPORT_SCOPES:
+        raise CdbError(
+            "export_config",
+            f"Unknown export scope '{scope}'. Allowed: {', '.join(EXPORT_SCOPES)}.",
+        )
+    return cleaned
+
+
+def export_stem_for_scope(export_scope: str) -> str | None:
+    """Return the M-04B output filename stem for ``export_scope``, or None for ``tier1``."""
+    scope = normalize_export_scope(export_scope)
+    if scope == "tier1_plus_residual":
+        return RESIDUAL_EXPORT_STEM
+    if scope == "full_jp":
+        return FULL_EXPORT_STEM
+    return None
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _normalize_sqlite_affinity(declared_type: str | None) -> str:
+    """Determine SQLite column affinity using the 5 rules of SQLite section 3.1."""
+    upper = (declared_type or "").upper()
+    if "INT" in upper:
+        return "INTEGER"
+    if "CHAR" in upper or "CLOB" in upper or "TEXT" in upper:
+        return "TEXT"
+    if not upper or "BLOB" in upper:
+        return "BLOB"
+    if "REAL" in upper or "FLOA" in upper or "DOUB" in upper:
+        return "REAL"
+    return "NUMERIC"
+
+
+def _canonical_cell(value: Any) -> tuple[str, Any]:
+    """Return a type-exact, hashable canonical cell key.
+
+    Distinguishes None, int, IEEE-754 float bits (0.0 vs -0.0 vs 0 vs 1.0 vs 1,
+    and bit-identical NaNs), str, and bytes.
+    """
+    if value is None:
+        return ("N", b"")
+    if isinstance(value, bool):
+        return ("I", int(value))
+    if isinstance(value, int):
+        return ("I", value)
+    if isinstance(value, float):
+        return ("F", struct.pack("!d", value))
+    if isinstance(value, str):
+        return ("T", value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return ("B", bytes(value))
+    return ("T", str(value))
+
+
+def _encode_canonical_cell(value: Any) -> bytes:
+    """Serialize one SQLite runtime scalar value losslessly with explicit type tag."""
+    if value is None:
+        return b"N"
+    if isinstance(value, bool):
+        value = int(value)
+    if isinstance(value, int):
+        if -(1 << 63) <= value < (1 << 63):
+            return b"I" + struct.pack("!q", value)
+        raw = str(value).encode("ascii")
+        return b"J" + struct.pack("!I", len(raw)) + raw
+    if isinstance(value, float):
+        return b"F" + struct.pack("!d", value)
+    if isinstance(value, str):
+        raw = value.encode("utf-8")
+        return b"T" + struct.pack("!I", len(raw)) + raw
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        return b"B" + struct.pack("!I", len(raw)) + raw
+    raw = str(value).encode("utf-8")
+    return b"T" + struct.pack("!I", len(raw)) + raw
+
+
+def _encode_canonical_row(values: Sequence[Any]) -> bytes:
+    return b"".join(_encode_canonical_cell(v) for v in values)
+
+
+def _decode_canonical_row(encoded: bytes) -> tuple[Any, ...]:
+    """Decode a canonical row serialized by ``_encode_canonical_row``."""
+    values: list[Any] = []
+    offset = 0
+    total = len(encoded)
+    while offset < total:
+        tag = encoded[offset : offset + 1]
+        offset += 1
+        if tag == b"N":
+            values.append(None)
+        elif tag == b"I":
+            values.append(struct.unpack_from("!q", encoded, offset)[0])
+            offset += 8
+        elif tag == b"J":
+            size = struct.unpack_from("!I", encoded, offset)[0]
+            offset += 4
+            values.append(int(encoded[offset : offset + size].decode("ascii")))
+            offset += size
+        elif tag == b"F":
+            values.append(struct.unpack_from("!d", encoded, offset)[0])
+            offset += 8
+        elif tag == b"T":
+            size = struct.unpack_from("!I", encoded, offset)[0]
+            offset += 4
+            values.append(encoded[offset : offset + size].decode("utf-8"))
+            offset += size
+        elif tag == b"B":
+            size = struct.unpack_from("!I", encoded, offset)[0]
+            offset += 4
+            values.append(encoded[offset : offset + size])
+            offset += size
+        else:
+            raise ValueError(f"Unknown canonical cell tag: {tag!r}")
+    return tuple(values)
+
+
+def _escape_entry_id_part(part: str) -> str:
+    """Percent-escape '%' and ':' so composite 'table:pk:col' entry IDs are injective."""
+    return part.replace("%", "%25").replace(":", "%3A")
+
+
+def _canonical_pk_scalar_json(value: Any) -> Any:
+    """Convert any SQLite PK scalar to a collision-free JSON-serializable value."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return {"__float_bits__": struct.pack("!d", value).hex()}
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"__bytes__": bytes(value).hex()}
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def _format_pk_tokens(pk_cols: Sequence[str], pk_vals: Sequence[Any]) -> tuple[str, str]:
+    """Return deterministic, collision-free ``(pk_token, record_key)`` for a PK tuple."""
+    if pk_vals and all(not isinstance(v, bool) and isinstance(v, int) for v in pk_vals):
+        if len(pk_vals) == 1:
+            return str(pk_vals[0]), f"{pk_cols[0]}={pk_vals[0]}"
+        pk_token = "|".join(str(v) for v in pk_vals)
+        record_key = ",".join(f"{col}={v}" for col, v in zip(pk_cols, pk_vals))
+        return pk_token, record_key
+
+    encoded_vals = [_canonical_pk_scalar_json(v) for v in pk_vals]
+    pk_token = json.dumps(
+        encoded_vals, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    )
+    record_key = ",".join(
+        f"{col}={json.dumps(ev, ensure_ascii=False, separators=(',', ':'), sort_keys=True)}"
+        for col, ev in zip(pk_cols, encoded_vals)
+    )
+    return pk_token, record_key
+
+
+def _resolve_rowid_alias(all_cols: Sequence[str]) -> str | None:
+    """Return the first unshadowed SQLite rowid alias, or None if all 3 are shadowed."""
+    lowered = {col.casefold() for col in all_cols}
+    for alias in _ROWID_ALIASES:
+        if alias not in lowered:
+            return alias
+    return None
+
+
+def _sanitize_no_jp(obj: Any) -> Any:
+    """Recursively sanitize dynamic strings so diagnostics never emit raw JP text."""
+    if isinstance(obj, str):
+        if contains_japanese_text(obj):
+            digest = hashlib.sha256(obj.encode("utf-8")).hexdigest()[:12]
+            return f"redacted_jp_{digest}"
+        return obj
+    if isinstance(obj, dict):
+        return {
+            (_sanitize_no_jp(k) if isinstance(k, str) else k): _sanitize_no_jp(v)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_sanitize_no_jp(item) for item in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_no_jp(item) for item in obj]
+    return obj
+
+
+def _open_readonly_sqlite(
+    sqlite_path: Path,
+    limits: ReadLimits,
+    *,
+    stage: str = "full_jp_extract",
+) -> tuple[sqlite3.Connection, dict[str, int]]:
+    _reject_link_components(sqlite_path)
+    st = sqlite_path.lstat()
+    if _is_reparse_or_symlink(sqlite_path) or not stat.S_ISREG(st.st_mode):
+        raise CdbError(stage, "Decoded SQLite input must be a regular non-symlink file.")
+    with sqlite_path.open("rb") as stream:
+        if stream.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
+            raise CdbError(stage, "Input file is not a valid SQLite 3 database.")
+
+    connection = sqlite3.connect(_sqlite_uri(sqlite_path), uri=True)
+    ticks = {"count": 0}
+
+    def _bounded_progress() -> int:
+        ticks["count"] += 1
+        return 1 if ticks["count"] > limits.max_sqlite_progress_ticks else 0
+
+    try:
+        connection.set_progress_handler(_bounded_progress, 1_000)
+        connection.execute("PRAGMA query_only = ON")
+    except Exception as exc:
+        connection.set_progress_handler(None, 0)
+        connection.close()
+        if isinstance(exc, sqlite3.OperationalError) and ticks["count"] > limits.max_sqlite_progress_ticks:
+            raise CdbError(
+                stage,
+                f"SQLite open aborted after exceeding max_sqlite_progress_ticks ({limits.max_sqlite_progress_ticks}).",
+            ) from exc
+        raise
+    return connection, ticks
+
+
+@dataclass(frozen=True)
+class DiscoveredTable:
+    """Schema and confirmed Japanese-bearing column metadata for one physical table."""
+
+    table_name: str
+    is_v1: bool
+    row_count: int
+    all_cols: tuple[str, ...]
+    col_types: Mapping[str, str]
+    col_affinities: tuple[str, ...]
+    pk_cols: tuple[str, ...]
+    pk_affinities: tuple[str, ...]
+    confirmed_jp_cols: tuple[str, ...]
+    remaining_jp_cols: tuple[str, ...]
+    excluded_tier1_cols: tuple[str, ...]
+    tier1_logical_table: str | None = None
+
+    @property
+    def col_count(self) -> int:
+        return len(self.all_cols)
+
+    @property
+    def pk_arity(self) -> int:
+        return len(self.pk_cols)
+
+    @property
+    def structural_bucket_key(self) -> tuple[Any, ...]:
+        return (
+            self.row_count,
+            self.col_count,
+            self.pk_arity,
+            tuple(sorted(self.col_affinities)),
+            tuple(sorted(self.pk_affinities)),
+        )
+
+
+@dataclass
+class DiscoveryResult:
+    """Complete Stage 1 physical inventory and candidate JP-bearing tables."""
+
+    ordinary_table_count: int = 0
+    sqlite_internal_tables: list[str] = field(default_factory=list)
+    skipped_views: list[str] = field(default_factory=list)
+    skipped_virtual_tables: list[str] = field(default_factory=list)
+    skipped_shadow_tables: list[str] = field(default_factory=list)
+    v1_table_count: int = 0
+    unexpected_name_tables: list[str] = field(default_factory=list)
+    empty_table_count: int = 0
+    non_empty_table_count: int = 0
+    jp_bearing_physical_tables: int = 0
+    jp_bearing_v1_tables: int = 0
+    jp_bearing_unexpected_name_tables: int = 0
+    non_text_affinity_jp_columns: int = 0
+    tier1_exported_jp_physical_columns: int = 0
+    tier1_residual_jp_physical_columns: int = 0
+    candidate_tables: list[DiscoveredTable] = field(default_factory=list)
+    discovery_ticks: int = 0
+
+
+@dataclass(frozen=True)
+class CanonicalTableGroup:
+    """One verified canonical table group ready for streaming export."""
+
+    canonical_table: DiscoveredTable
+    twin_tables: tuple[str, ...]
+    twin_status: str
+    origin: str
+
+
+@dataclass
+class DedupResult:
+    """Complete Stage 2+3 deduplication groups and diagnostics."""
+
+    groups: list[CanonicalTableGroup] = field(default_factory=list)
+    candidate_physical_tables: int = 0
+    exact_duplicate_groups: int = 0
+    largest_group_size: int = 0
+    structural_buckets_ge2: int = 0
+    by_classification: dict[str, int] = field(
+        default_factory=lambda: {
+            "verified_pair": 0,
+            "multi_identical": 0,
+            "singleton": 0,
+            "divergent_bucket_peer": 0,
+            "ambiguous_bucket_peer": 0,
+            "unexpected_name": 0,
+        }
+    )
+    multi_identical_groups: list[dict[str, Any]] = field(default_factory=list)
+    singleton_tables: list[dict[str, Any]] = field(default_factory=list)
+    divergent_buckets: list[dict[str, Any]] = field(default_factory=list)
+    ambiguous_buckets: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    dedup_ticks: int = 0
+
+
+def _confirm_column_has_jp(
+    cursor: sqlite3.Cursor,
+    table_name: str,
+    col_name: str,
+) -> bool:
+    """Verify at least one candidate runtime TEXT cell matches contains_japanese_text()."""
+    q_tbl = _quote_ident(table_name)
+    q_col = _quote_ident(col_name)
+    rows_cur = cursor.connection.cursor()
+    try:
+        rows_cur.execute(
+            f"SELECT {q_col} FROM {q_tbl} "
+            f"WHERE typeof({q_col}) = 'text' AND ({q_col} GLOB ?1 OR instr({q_col}, char(0)) > 0)",
+            (JAPANESE_TEXT_GLOB,),
+        )
+        while True:
+            batch = rows_cur.fetchmany(256)
+            if not batch:
+                break
+            for (val,) in batch:
+                if isinstance(val, str) and contains_japanese_text(val):
+                    return True
+    finally:
+        rows_cur.close()
+    return False
+
+

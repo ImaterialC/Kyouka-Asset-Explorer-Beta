@@ -1,0 +1,399 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src.asset_bundle import AssetBundle
+from src.asset_inventory import AssetInventory, UnityObjectRecord, UnityTextField, INVENTORY_FILENAME
+from src.config import RuntimeSettings
+from src.dataminer import DatamineSummary, Dataminer
+from src.metadata_asset_links import MetadataAssetMatch, iter_manifest_asset_matches
+from src.metadata_unity_links import (
+    MetadataJapaneseTextReference,
+    build_metadata_unity_link_rows,
+    build_unity_inspection_target,
+    collect_metadata_japanese_texts,
+)
+
+
+class MetadataUnityLinkTests(unittest.TestCase):
+    def test_builds_exact_inspection_target_and_rejects_non_candidates(self) -> None:
+        link = {
+            "evidence_level": "identifier_candidate",
+            "kind": "asset_bundle",
+            "manifest_name": "unit2_assetmanifest",
+            "asset_name": "unit_100101.unity3d",
+            "path": r"a\unit\assetbundle\unit_100101.unity3d",
+            "hash": "bundle-hash",
+            "cdn_size": 4096,
+            "matched_queries": ["100101", "500040"],
+            "match_roles": ["unit_id", "bg_id"],
+            "match_evidence": ["unit row", "linked background row"],
+        }
+
+        target = build_unity_inspection_target(link)
+
+        self.assertEqual(target.manifest_name, "unit2_assetmanifest")
+        self.assertEqual(target.asset_name, "unit_100101.unity3d")
+        self.assertEqual(target.kind, "asset_bundle")
+        self.assertEqual(target.path, "a/unit/assetbundle/unit_100101.unity3d")
+        self.assertEqual(target.hash, "bundle-hash")
+        self.assertEqual(target.size, 4096)
+        self.assertEqual(target.matched_queries, ("100101", "500040"))
+
+        audio_link = {**link, "kind": "sound"}
+        with self.assertRaisesRegex(ValueError, "Only Unity AssetBundle"):
+            build_unity_inspection_target(audio_link)
+
+        combined_link = {**link, "evidence_level": "combined"}
+        with self.assertRaisesRegex(ValueError, "Only an uninspected"):
+            build_unity_inspection_target(combined_link)
+
+        incomplete_link = {**link, "path": ""}
+        with self.assertRaisesRegex(ValueError, "missing its exact manifest"):
+            build_unity_inspection_target(incomplete_link)
+
+    def test_collects_only_japanese_source_fields_with_record_provenance(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_comments",
+            key="id=11",
+            title="ホーム会話",
+            values={
+                "unit_id": 100101,
+                "description": "こんにちは。",
+                "english_note": "English only",
+                "other": ["まだだよ", 12, None],
+            },
+            derived={"Generated explanation": "説明文はここでは対象外"},
+        )
+
+        references = collect_metadata_japanese_texts(result)
+
+        self.assertEqual(
+            [(item.source_table, item.record_key, item.field_path, item.source_text)
+             for item in references],
+            [
+                ("unit_comments", "id=11", "values.description", "こんにちは。"),
+                ("unit_comments", "id=11", "values.other[0]", "まだだよ"),
+            ],
+        )
+
+    def test_skill_result_keeps_related_source_table_and_action_key(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            key="unit_id=100101; slot=1; skill_id=123456",
+            title="Skill",
+            values={
+                "unit_data": {"unit_id": 100101, "unit_name": "ヒヨリ"},
+                "base_skill_data": {"skill_id": 123456, "description": "敵に物理ダメージ"},
+                "skill_action_records": [
+                    {"action_id": 7788, "description": "防御力を下げる"}
+                ],
+            },
+        )
+
+        references = collect_metadata_japanese_texts(result)
+
+        self.assertEqual(
+            [(item.source_table, item.record_key, item.source_text)
+             for item in references],
+            [
+                ("unit_data", "unit_id=100101", "ヒヨリ"),
+                ("skill_data", "skill_id=123456", "敵に物理ダメージ"),
+                ("skill_action", "action_id=7788", "防御力を下げる"),
+            ],
+        )
+        self.assertIn("skill_action_records[0].description", references[2].field_path)
+
+    def test_skill_override_list_keeps_each_override_record_key(self) -> None:
+        result = SimpleNamespace(
+            table_name="unit_skill_data → skill_data → skill_action",
+            key="unit_id=100101; slot=1; skill_id=123456",
+            title="Skill",
+            values={
+                "unit_skill_data_rf": [
+                    {"skill_id": 123456, "min_lv": 2, "max_lv": 10, "description": "強化スキル"},
+                    {"skill_id": 123457, "min_lv": 11, "max_lv": 99, "description": "上位スキル"},
+                ],
+            },
+        )
+
+        references = collect_metadata_japanese_texts(result)
+
+        self.assertEqual(
+            [(item.source_table, item.record_key, item.source_text) for item in references],
+            [
+                ("unit_skill_data_rf", "skill_id=123456; min_lv=2; max_lv=10", "強化スキル"),
+                ("unit_skill_data_rf", "skill_id=123457; min_lv=11; max_lv=99", "上位スキル"),
+            ],
+        )
+
+    def test_text_only_db_record_can_match_local_unity_without_an_identifier(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            inventory = AssetInventory(root / INVENTORY_FILENAME)
+            inventory.index_bundle(
+                truth_version=779,
+                manifest_name="storydata2_assetmanifest",
+                raw_path="a/storydata/assetbundle/storydata_text_only.unity3d",
+                original_name="storydata_text_only.unity3d",
+                content_hash="story-hash",
+                expected_size=100,
+                local_path=root / "storydata_text_only.unity3d",
+                objects=[
+                    UnityObjectRecord(
+                        41,
+                        "TextAsset",
+                        "dialogue_label",
+                        japanese_texts=(UnityTextField("m_Script", "識別子のない台詞"),),
+                    )
+                ],
+            )
+            miner = Dataminer.__new__(Dataminer)
+            miner._settings = RuntimeSettings(output_dir=str(root), version=779)
+            miner._version = 779
+            result = SimpleNamespace(
+                table_name="future_dialogue_table",
+                key="",
+                title="Text-only dialogue row",
+                values={"description": "識別子のない台詞"},
+                derived={},
+            )
+
+            with patch.object(Dataminer, "find_cdn_asset_queries") as find_cdn:
+                report = miner.cross_reference_metadata_with_indexed_unity_text(result)
+
+            find_cdn.assert_not_called()
+            self.assertTrue(report["cdn_lookup_skipped"])
+            self.assertEqual(report["cdn_candidate_count"], 0)
+            self.assertEqual(report["exact_text_match_count"], 1)
+            self.assertEqual(report["links"][0]["evidence_level"], "exact_text_match")
+            self.assertEqual(report["links"][0]["unity_text_matches"][0]["path_id"], 41)
+
+    def test_unity_object_identifier_tokens_are_reported_without_semantic_claims(self) -> None:
+        object_hits = [
+            {
+                "manifest_name": "storydata2_assetmanifest",
+                "original_name": "storydata_1209003.unity3d",
+                "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+                "content_hash": "bundle-hash",
+                "truth_version": 777,
+                "local_path": "C:/assets/storydata_1209003.unity3d",
+                "matched_query": "1209003",
+                "match_role": "story_id",
+                "match_evidence": "story_detail.story_id",
+                "matched_field": "object_name",
+                "matched_value": "storydata_1209003",
+                "path_id": 1001,
+                "object_type": "TextAsset",
+                "object_name": "storydata_1209003",
+                "container": "assets/story/storydata_1209003",
+            },
+            {
+                "manifest_name": "storydata2_assetmanifest",
+                "original_name": "storydata_1209003.unity3d",
+                "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+                "content_hash": "bundle-hash",
+                "truth_version": 777,
+                "local_path": "C:/assets/storydata_1209003.unity3d",
+                "matched_query": "1209003",
+                "match_role": "skill_id",
+                "match_evidence": "skill_data.skill_id",
+                "matched_field": "container",
+                "matched_value": "assets/story/storydata_1209003",
+                "path_id": 1001,
+                "object_type": "TextAsset",
+                "object_name": "storydata_1209003",
+                "container": "assets/story/storydata_1209003",
+            },
+        ]
+
+        links = build_metadata_unity_link_rows((), (), (), object_hits)
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["evidence_level"], "unity_object_identifier")
+        self.assertEqual(links[0]["matched_identifier_count"], 2)
+        self.assertEqual(
+            {item["match_role"] for item in links[0]["unity_identifier_matches"]},
+            {"story_id", "skill_id"},
+        )
+        self.assertIn("not proof", links[0]["evidence_note"].casefold())
+        self.assertIn("namespaces may overlap", links[0]["evidence_note"].casefold())
+
+    def test_cdn_candidate_and_object_token_combine_only_with_matching_nonempty_hash(self) -> None:
+        hit = {
+            "manifest_name": "storydata2_assetmanifest",
+            "original_name": "storydata_1209003.unity3d",
+            "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "content_hash": "bundle-hash",
+            "truth_version": 777,
+            "local_path": "C:/assets/storydata_1209003.unity3d",
+            "matched_query": "1209003",
+            "match_role": "skill_id",
+            "match_evidence": "skill_data.skill_id",
+            "matched_field": "object_name",
+            "matched_value": "storydata_1209003",
+            "path_id": 1001,
+            "object_type": "TextAsset",
+            "object_name": "storydata_1209003",
+            "container": "assets/story/storydata_1209003",
+        }
+        candidate = MetadataAssetMatch(
+            "storydata2_assetmanifest",
+            "storydata_1209003.unity3d",
+            "asset_bundle",
+            100,
+            "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "bundle-hash",
+            ("1209003",),
+            ("story_id",),
+            ("DB story_id",),
+        )
+
+        matched = build_metadata_unity_link_rows((), (), [candidate], [hit])
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0]["evidence_level"], "identifier_and_object_match")
+        self.assertEqual(
+            matched[0]["evidence_label"],
+            "CDN identifier + Unity object ID token",
+        )
+
+        mismatch_candidate = MetadataAssetMatch(
+            "storydata2_assetmanifest",
+            "storydata_1209003.unity3d",
+            "asset_bundle",
+            100,
+            "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "different-hash",
+            ("1209003",),
+            ("story_id",),
+            ("DB story_id",),
+        )
+        separated = build_metadata_unity_link_rows(
+            (), (), [mismatch_candidate], [hit]
+        )
+        self.assertEqual(len(separated), 2)
+        self.assertEqual(
+            {item["evidence_level"] for item in separated},
+            {"unity_object_identifier", "identifier_candidate"},
+        )
+
+    def test_story_identifier_link_keeps_parser_status_and_parsed_source_fields(self) -> None:
+        hit = {
+            "manifest_name": "storydata2_assetmanifest",
+            "original_name": "storydata_1209003.unity3d",
+            "raw_path": "a/storydata/assetbundle/storydata_1209003.unity3d",
+            "pool_token": "story-pool",
+            "truth_version": 777,
+            "path_id": 501,
+            "object_type": "TextAsset",
+            "object_name": "script_1209003",
+            "container": "assets/resources/story/script_1209003",
+            "matched_query": "1209003",
+            "match_role": "story_id",
+            "match_evidence": "story_detail.story_id",
+            "matched_field": "object_name",
+            "matched_value": "script_1209003",
+            "content_parser": "story_deserializer_raw_v1",
+            "content_parse_status": "parsed",
+            "content_parse_error": "",
+            "japanese_text_fields": [
+                {
+                    "field_path": "story.commands[0].arguments[1]",
+                    "source_text": "これはStoryの原文です。",
+                }
+            ],
+        }
+
+        links = build_metadata_unity_link_rows((), (), (), [hit])
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["evidence_level"], "unity_object_identifier")
+        identifier = links[0]["unity_identifier_matches"][0]
+        self.assertEqual(identifier["content_parser"], "story_deserializer_raw_v1")
+        self.assertEqual(identifier["content_parse_status"], "parsed")
+        self.assertEqual(identifier["content_parse_error"], "")
+        self.assertEqual(
+            identifier["japanese_text_fields"],
+            [
+                {
+                    "field_path": "story.commands[0].arguments[1]",
+                    "source_text": "これはStoryの原文です。",
+                }
+            ],
+        )
+
+    def test_builds_combined_exact_text_and_identifier_evidence_without_overclaiming(self) -> None:
+        references = (
+            MetadataJapaneseTextReference(
+                "unit_comments", "id=11", "values.description", "こんにちは。"
+            ),
+        )
+        indexed = [
+            {
+                "manifest_name": "unit2_assetmanifest",
+                "original_name": "unit_100101.unity3d",
+                "raw_path": "a/unit/assetbundle/unit_100101.unity3d",
+                "content_hash": "hash-a",
+                "truth_version": 777,
+                "local_path": "C:/assets/unit_100101.unity3d",
+                "source_text": "こんにちは。",
+                "field_path": "m_Text",
+                "path_id": 1001,
+                "object_type": "TextAsset",
+                "object_name": "unit_label",
+            },
+            {
+                "manifest_name": "unit2_assetmanifest",
+                "original_name": "unit_100102.unity3d",
+                "raw_path": "a/unit/assetbundle/unit_100102.unity3d",
+                "content_hash": "hash-b",
+                "truth_version": 777,
+                "local_path": "C:/assets/unit_100102.unity3d",
+                "source_text": "こんにちは。",
+                "field_path": "m_Text",
+                "path_id": 1002,
+                "object_type": "TextAsset",
+                "object_name": "shared_label",
+            },
+        ]
+        candidates = [
+            MetadataAssetMatch(
+                "unit2_assetmanifest",
+                "unit_100101.unity3d",
+                "asset_bundle",
+                100,
+                "a/unit/assetbundle/unit_100101.unity3d",
+                "hash-a",
+                ("100101",),
+                ("unit_id",),
+                ("unit_data link",),
+            ),
+            MetadataAssetMatch(
+                "unit2_assetmanifest",
+                "unit_100103.unity3d",
+                "asset_bundle",
+                100,
+                "a/unit/assetbundle/unit_100103.unity3d",
+                "hash-c",
+                ("100101",),
+                ("unit_id",),
+                ("Filename hit only",),
+            ),
+        ]
+
+        links = build_metadata_unity_link_rows(references, indexed, candidates)
+
+        self.assertEqual(
+            [row["evidence_level"] for row in links],
+            ["combined", "exact_text_match", "identifier_candidate"],
+        )
+        self.assertEqual(links[0]["matched_text_count"], 1)
+        self.assertEqual(links[0]["matched_queries"], ["100101"])
+        self.assertEqual(links[1]["matched_text_count"], 1)
+        self.assertEqual(links[2]["matched_text_count"], 0)
+        self.assertIn("not proof", links[0]["evidence_note"].casefold())
+

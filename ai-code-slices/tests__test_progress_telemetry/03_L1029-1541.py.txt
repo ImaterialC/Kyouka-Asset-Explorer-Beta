@@ -1,0 +1,513 @@
+class DataminerTelemetryParityTests(unittest.TestCase):
+    def test_delta_all_profile_no_convert_fixed_denominator_and_inventory_open_failure_fallback(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b1 = AssetBundle(
+                "a/first_001.unity3d",
+                "tok1",
+                100,
+                base_dir=root,
+                manifest_name="a_test_assetmanifest",
+                content_md5="1" * 32,
+            )
+            b2 = AssetBundle(
+                "a/second_002.unity3d",
+                "tok2",
+                200,
+                base_dir=root,
+                manifest_name="a_test_assetmanifest",
+                content_md5="2" * 32,
+            )
+            manifest = type("Manifest", (), {})()
+            manifest.name = "a_test_assetmanifest"
+            manifest._base_dir = root
+            manifest.files = [b1, b2]
+            manifest.get_files = lambda _flt="": [b1, b2]
+
+            targets = build_manifest_targets([manifest])
+            t_other = ManifestTarget(**{**targets[0].__dict__, "reason": "added"})
+            t_changed = ManifestTarget(**{**targets[1].__dict__, "reason": "changed"})
+
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                asset_content_profile=BundleContentProfile.ALL.value,
+            )
+            dm = Dataminer(version=10071800, settings=settings)
+
+            def _run_delta_with_inventory_patch(inv_patch):
+                state = PipelineTelemetryState(run_token=1)
+                n_proc_history: list[int] = []
+                plan_dl = [
+                    (
+                        canonical_telemetry_target_id(
+                            t.kind, t.cdn_path, t.content_hash, t.manifest_name
+                        ),
+                        t.size,
+                    )
+                    for t in (t_other, t_changed)
+                ]
+                plan_proc = compute_proc_eligible(
+                    [(t.kind, t) for t in (t_other, t_changed)],
+                    settings=settings,
+                    needs_stage2=True,
+                    target_id_fn=lambda k, it: canonical_telemetry_target_id(
+                        k, it.cdn_path, it.content_hash, it.manifest_name
+                    ),
+                )
+                state.declare_plan(dl_targets=plan_dl, proc_ids=plan_proc)
+                n_proc_history.append(state.snapshot().n_proc)
+
+                def _on_tel(ev: dict) -> None:
+                    state.handle_event(ev)
+                    n_proc_history.append(state.snapshot().n_proc)
+
+                cb = DatamineCallbacks(on_telemetry=_on_tel)
+                with (
+                    patch.object(Dataminer, "get_manifests", return_value=[manifest]),
+                    patch.object(
+                        AssetBundle,
+                        "download",
+                        autospec=True,
+                        side_effect=lambda self_b, **_kw: (
+                            self_b.path.parent.mkdir(parents=True, exist_ok=True),
+                            self_b.path.write_bytes(b"x" * self_b.size),
+                            "downloaded",
+                        )[-1],
+                    ),
+                    inv_patch,
+                ):
+                    dm.download_cdn_assets(
+                        [t_other.to_metadata_match()],
+                        settings=settings,
+                        content_profile=settings.asset_content_profile,
+                        callbacks=cb,
+                    )
+                    dm.download_cdn_assets(
+                        [t_changed.to_metadata_match()],
+                        settings=settings,
+                        content_profile=settings.asset_content_profile,
+                        callbacks=cb,
+                    )
+                return state.snapshot(), n_proc_history
+
+            fake_inv = Mock()
+            fake_inv.contains_bundle.return_value = True
+            fake_inv.has_current_text_scan.return_value = True
+            snap_ok, proc_hist_ok = _run_delta_with_inventory_patch(
+                patch("src.dataminer.AssetInventory", return_value=fake_inv)
+            )
+            self.assertEqual(set(proc_hist_ok), {2})
+            self.assertEqual(snap_ok.proc_resolved, 2)
+            self.assertAlmostEqual(snap_ok.total_fraction, 1.0)
+
+            snap_inv_err, proc_hist_err = _run_delta_with_inventory_patch(
+                patch(
+                    "src.dataminer.AssetInventory",
+                    side_effect=sqlite3.OperationalError("locked"),
+                )
+            )
+            self.assertEqual(set(proc_hist_err), {2})
+            self.assertEqual(snap_inv_err.proc_resolved, 2)
+            self.assertAlmostEqual(snap_inv_err.total_fraction, 1.0)
+
+    def test_unmatched_delta_target_emits_failed_dl_settled_before_value_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = RuntimeSettings(output_dir=str(root), enable_convert=True, convert_images=True)
+            dm = Dataminer(version=10071800, settings=settings)
+            match = MetadataAssetMatch(
+                manifest_name="missing_assetmanifest",
+                asset_name="missing_001.unity3d",
+                kind="asset_bundle",
+                size=512,
+                path="a/missing/assetbundle/missing_001.unity3d",
+                hash="tok_missing",
+                raw_path="a/missing_001.unity3d",
+            )
+            tid = canonical_telemetry_target_id(
+                match.kind, match.raw_path, match.hash, match.manifest_name
+            )
+            state = PipelineTelemetryState(run_token=1)
+            state.declare_plan(dl_targets=[(tid, 512)], proc_ids=[tid])
+            with patch.object(Dataminer, "get_manifests", return_value=[]):
+                with self.assertRaises(ValueError):
+                    dm.download_cdn_assets(
+                        [match],
+                        settings=settings,
+                        callbacks=DatamineCallbacks(on_telemetry=state.handle_event),
+                    )
+            snap = state.snapshot()
+            self.assertEqual(snap.dl_done, 1)
+            self.assertEqual(snap.proc_resolved, 1)
+            self.assertAlmostEqual(snap.total_fraction, 1.0)
+
+    def test_retry_failed_invalid_cdb_and_malformed_non_cdb_records_excluded_from_plan(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = [
+                {
+                    "source": "cdn",
+                    "failure_stage": "download",
+                    "kind": "cdb",
+                    "raw_path": "a/masterdata_master_0003.cdb",
+                    "hash": "pool_cdb",
+                    "content_md5": "not-a-32-char-md5",
+                    "size": 100,
+                    "name": "masterdata_master_0003.cdb",
+                    "manifest_name": "masterdata_assetmanifest",
+                    "truth_version": 10071800,
+                },
+                {
+                    "source": "cdn",
+                    "failure_stage": "download",
+                    "kind": "asset_bundle",
+                    "raw_path": "../../escape.unity3d",
+                    "hash": "tok_bad",
+                    "size": 100,
+                    "name": "escape.unity3d",
+                },
+                {
+                    "source": "cdn",
+                    "failure_stage": "download",
+                    "kind": "sound",
+                    "raw_path": "v/vo_good.awb",
+                    "hash": "tok_good",
+                    "size": 50,
+                    "name": "vo_good.awb",
+                    "manifest_name": "soundmanifest",
+                },
+            ]
+            settings = RuntimeSettings(output_dir=str(root), enable_convert=False)
+            dm = Dataminer(version=10071800, settings=settings)
+            state = PipelineTelemetryState(run_token=1)
+            with (
+                patch.object(Dataminer, "load_failed_records", return_value=records),
+                patch.object(Dataminer, "_save_failed_records"),
+                patch.object(
+                    SoundFile,
+                    "download",
+                    autospec=True,
+                    side_effect=lambda self_s, **_kw: (
+                        self_s.path.parent.mkdir(parents=True, exist_ok=True),
+                        self_s.path.write_bytes(b"x" * 50),
+                        "downloaded",
+                    )[-1],
+                ),
+            ):
+                dm.retry_failed(
+                    settings=settings,
+                    callbacks=DatamineCallbacks(on_telemetry=state.handle_event),
+                )
+            snap = state.snapshot()
+            self.assertEqual(snap.n_dl, 1)
+            self.assertEqual(snap.dl_done, 1)
+            self.assertAlmostEqual(snap.total_fraction, 1.0)
+
+    def test_retry_failed_local_groups_file_filter_and_literal_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local_bundle = root / "storydata_001.unity3d"
+            local_bundle.write_bytes(b"UnityFS")
+            records = [
+                {
+                    "source": "local",
+                    "failure_stage": "conversion",
+                    "kind": "asset_bundle",
+                    "raw_path": str(local_bundle.resolve()),
+                    "local_path": str(local_bundle.resolve()),
+                    "hash": "",
+                    "size": 7,
+                    "name": "storydata_001.unity3d",
+                    "file_filter": "chapter[1]",
+                    "literal": True,
+                    "asset_content_profile": BundleContentProfile.ALL.value,
+                }
+            ]
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_storydata=True,
+            )
+            dm = Dataminer(version=10071800, settings=settings)
+            state = PipelineTelemetryState(run_token=1)
+            n_proc_seen: list[int] = []
+
+            def _on_tel(ev: dict) -> None:
+                state.handle_event(ev)
+                n_proc_seen.append(state.snapshot().n_proc)
+
+            with (
+                patch.object(Dataminer, "load_failed_records", return_value=records),
+                patch.object(Dataminer, "_save_failed_records"),
+                patch(
+                    "src.dataminer._iter_worker_results",
+                    side_effect=lambda _fn, jobs, **_kw: [
+                        (i, {"converted": 1, "skipped": 0, "errors": [], "logs": []}, None)
+                        for i in range(len(jobs))
+                    ],
+                ),
+            ):
+                dm.retry_failed(
+                    settings=settings,
+                    callbacks=DatamineCallbacks(on_telemetry=_on_tel),
+                )
+            self.assertEqual(set(n_proc_seen), {1})
+            self.assertAlmostEqual(state.snapshot().total_fraction, 1.0)
+
+    def test_retry_failed_paired_download_conversion_enable_convert_false_skip_any_settles(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale_file = root / "v" / "vo_paired.awb"
+            stale_file.parent.mkdir(parents=True, exist_ok=True)
+            stale_file.write_bytes(b"stale")  # 5 bytes != expected 200 bytes
+            base_rec = {
+                "source": "cdn",
+                "kind": "sound",
+                "raw_path": "v/vo_paired.awb",
+                "hash": "tok_p",
+                "size": 200,
+                "name": "vo_paired.awb",
+                "manifest_name": "soundmanifest",
+                "file_filter": "",
+                "literal": False,
+                "asset_content_profile": BundleContentProfile.ALL.value,
+            }
+            records = [
+                {**base_rec, "failure_stage": "download"},
+                {**base_rec, "failure_stage": "conversion"},
+            ]
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=False,
+                convert_audio=True,
+                download_mode=DownloadMode.SKIP_ANY.value,
+            )
+            dm = Dataminer(version=10071800, settings=settings)
+            state = PipelineTelemetryState(run_token=1)
+            with (
+                patch.object(Dataminer, "load_failed_records", return_value=records),
+                patch.object(Dataminer, "_save_failed_records"),
+                patch.object(SoundFile, "download", autospec=True, return_value="skipped"),
+            ):
+                dm.retry_failed(
+                    settings=settings,
+                    callbacks=DatamineCallbacks(on_telemetry=state.handle_event),
+                )
+            snap = state.snapshot()
+            self.assertEqual(snap.n_dl, 1)
+            self.assertEqual(snap.dl_done, 1)
+            self.assertEqual(snap.n_proc, 1)
+            self.assertEqual(snap.proc_resolved, 1)
+            self.assertAlmostEqual(snap.total_fraction, 1.0)
+
+    def test_retry_failed_and_convert_local_files_classify_external_process_cancel_honestly(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local_awb = root / "local_cancel.awb"
+            local_awb.write_bytes(b"RIFF1234")
+            settings = RuntimeSettings(
+                output_dir=str(root),
+                enable_convert=True,
+                convert_audio=True,
+            )
+            cancel_ev = threading.Event()
+            cancel_ev.set()
+
+            local_state = PipelineTelemetryState(run_token=1)
+            with (
+                patch.object(Dataminer, "_save_failed_records"),
+                patch(
+                    "src.dataminer._iter_worker_results",
+                    return_value=[
+                        (
+                            0,
+                            {
+                                "converted": 0,
+                                "skipped": 0,
+                                "errors": [
+                                    "Conversion failed for local_cancel.awb: ExternalProcessCancelledError: cancelled"
+                                ],
+                                "logs": [],
+                            },
+                            None,
+                        )
+                    ],
+                ),
+            ):
+                summary = Dataminer.convert_local_files(
+                    [local_awb],
+                    settings=settings,
+                    callbacks=DatamineCallbacks(on_telemetry=local_state.handle_event),
+                    cancel_event=cancel_ev,
+                )
+            self.assertTrue(summary.cancelled)
+            self.assertEqual(summary.failed_converts, 0)
+            local_snap = local_state.snapshot()
+            self.assertTrue(local_snap.cancelled)
+            self.assertEqual(local_snap.proc_resolved, 0)
+            self.assertAlmostEqual(local_snap.total_fraction, 0.0)
+
+            cdn_awb = root / "v" / "cdn_cancel.awb"
+            cdn_awb.parent.mkdir(parents=True, exist_ok=True)
+            cdn_awb.write_bytes(b"12345678")
+            retry_records = [
+                {
+                    "source": "cdn",
+                    "failure_stage": "conversion",
+                    "kind": "sound",
+                    "raw_path": "v/cdn_cancel.awb",
+                    "hash": "tok_c",
+                    "size": 8,
+                    "name": "cdn_cancel.awb",
+                    "manifest_name": "soundmanifest",
+                    "file_filter": "",
+                    "literal": False,
+                    "asset_content_profile": BundleContentProfile.ALL.value,
+                }
+            ]
+            dm = Dataminer(version=10071800, settings=settings)
+            retry_state = PipelineTelemetryState(run_token=2)
+            with (
+                patch.object(Dataminer, "load_failed_records", return_value=retry_records),
+                patch.object(Dataminer, "_save_failed_records"),
+                patch(
+                    "src.dataminer._iter_worker_results",
+                    return_value=[(0, None, ExternalProcessCancelledError("stopped"))],
+                ),
+            ):
+                retry_summary = dm.retry_failed(
+                    settings=settings,
+                    callbacks=DatamineCallbacks(on_telemetry=retry_state.handle_event),
+                    cancel_event=threading.Event(),
+                )
+            self.assertTrue(retry_summary.cancelled)
+            self.assertEqual(retry_summary.failed_converts, 0)
+            retry_snap = retry_state.snapshot()
+            self.assertTrue(retry_snap.cancelled)
+            self.assertEqual(retry_snap.proc_resolved, 0)
+            self.assertAlmostEqual(retry_snap.total_fraction, 0.0)
+
+
+class _FakeScheduleHost:
+    def __init__(self) -> None:
+        self._next_id = 1
+        self.after_calls: dict[str, tuple[int, object]] = {}
+        self.after_idle_calls: dict[str, object] = {}
+        self.cancelled: list[str] = []
+
+    def after(self, ms: int, fn) -> str:
+        tid = f"after-{self._next_id}"
+        self._next_id += 1
+        self.after_calls[tid] = (ms, fn)
+        return tid
+
+    def after_idle(self, fn) -> str:
+        tid = f"idle-{self._next_id}"
+        self._next_id += 1
+        self.after_idle_calls[tid] = fn
+        return tid
+
+    def after_cancel(self, tid: str) -> None:
+        self.cancelled.append(tid)
+        self.after_calls.pop(tid, None)
+        self.after_idle_calls.pop(tid, None)
+
+
+class _FakeCanvas(_FakeScheduleHost):
+    def __init__(self, master=None, **kwargs) -> None:
+        super().__init__()
+        self.master = master
+        self.kwargs = dict(kwargs)
+        self.items: dict[int, dict[str, object]] = {}
+        self._next_item = 1
+        self.delete_calls = 0
+        self.coords_calls = 0
+        self.bindings: dict[str, list] = {}
+
+    def grid(self, **_kwargs) -> None:
+        pass
+
+    def create_rectangle(self, x0, y0, x1, y1, **kwargs) -> int:
+        iid = self._next_item
+        self._next_item += 1
+        self.items[iid] = {"coords": (x0, y0, x1, y1), **kwargs}
+        return iid
+
+    def coords(self, iid: int, *args) -> None:
+        self.coords_calls += 1
+        self.items[iid]["coords"] = args
+
+    def itemconfigure(self, iid: int, **kwargs) -> None:
+        self.items[iid].update(kwargs)
+
+    def delete(self, *_args) -> None:
+        self.delete_calls += 1
+
+    def bind(self, seq: str, fn, add: str | None = None) -> None:
+        del add
+        self.bindings.setdefault(seq, []).append(fn)
+
+    def winfo_width(self) -> int:
+        return int(self.kwargs.get("width", 240))
+
+    def winfo_height(self) -> int:
+        return int(self.kwargs.get("height", 14))
+
+    def cget(self, key: str):
+        return self.kwargs.get(key)
+
+
+class _FakeContainer(_FakeScheduleHost):
+    def __init__(self, master=None, **kwargs) -> None:
+        super().__init__()
+        self.master = master
+        self.kwargs = dict(kwargs)
+        self.bindings: dict[str, list] = {}
+        self.grid_calls = 0
+        self.grid_remove_calls = 0
+        self.col_configs: list[tuple[int, dict]] = []
+        self.row_configs: list[tuple[int, dict]] = []
+
+    def grid(self, **_kwargs) -> None:
+        self.grid_calls += 1
+
+    def grid_remove(self) -> None:
+        self.grid_remove_calls += 1
+
+    def columnconfigure(self, idx: int, **kwargs) -> None:
+        self.col_configs.append((idx, kwargs))
+
+    def rowconfigure(self, idx: int, **kwargs) -> None:
+        self.row_configs.append((idx, kwargs))
+
+    def bind(self, seq: str, fn, add: str | None = None) -> None:
+        del add
+        self.bindings.setdefault(seq, []).append(fn)
+
+    def configure(self, **kwargs) -> None:
+        self.kwargs.update(kwargs)
+
+    def cget(self, key: str):
+        return self.kwargs.get(key)
+
+
+class _FakeStringVar:
+    def __init__(self, value: str = "") -> None:
+        self._value = value
+
+    def get(self) -> str:
+        return self._value
+
+    def set(self, value: str) -> None:
+        self._value = str(value)
+
+

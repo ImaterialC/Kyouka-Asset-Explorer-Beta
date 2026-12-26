@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+src/gui.py
+==========
+Kyouka Asset Explorer Beta desktop GUI for Princess Connect! Re:Dive assets.
+Built on Python's built-in Tkinter/ttk so it works out-of-the-box without heavy
+extra GUI dependencies, while remaining non-blocking via background worker threads.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import weakref
+import webbrowser
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+from typing import Any, Callable, Mapping, MutableMapping
+
+from . import __version__, version_finder
+from assets import KyoukaSplashScreen, SupportAuthorDialog, apply_window_icon
+from .alias_catalog import AliasCatalog, ensure_user_aliases_template
+from .intent_resolver import IntentResolver
+from .cdb_anchor_map import (
+    EXPORT_CATEGORIES as CDB_EXPORT_CATEGORIES,
+    export_cdb_nonstory_texts,
+    format_cdb_export_summary,
+    resolve_default_cdb_export_dir,
+)
+from .cli import PRESETS, _format_bytes
+from .download_handoff import (
+    DownloadQueueSummary, DownloadTabEvent, DownloadTabState, QueuedDownloadItem, QueueOrigin,
+    build_queue_preview_rows, compute_advanced_filter_badge, merge_queued_items,
+    queue_item_identity, reconcile_queue_after_run, reduce_download_tab_state,
+    summarize_download_queue,
+)
+from .bundle_content_index import BundleContentProfile
+from .coneshell_v3 import CdbError, inspect_cdb_v3
+from .config import (
+    APP_ROOT,
+    Config,
+    DownloadMode,
+    HAS_UNITYPY,
+    MASTER_DB_SOURCE_CUSTOM,
+    MASTER_DB_SOURCE_OFFICIAL_CDB,
+    MASTER_DB_SOURCE_ROBO_NINON,
+    MAX_CONVERSION_WORKERS,
+    MAX_DOWNLOAD_WORKERS,
+    RuntimeSettings,
+    available_cpu_count,
+    get_master_db_path,
+    SETTINGS_PATH,
+    normalize_image_format,
+    runtime_state_path,
+    usmtoolkit_adx_test_exe_path,
+)
+from .raw_cleanup import RunCancellation
+from .dataminer import (
+    DatamineCallbacks,
+    DataminePreview,
+    Dataminer,
+    DatamineSummary,
+)
+from .delta_update import (
+    ManifestTarget,
+    build_manifest_targets,
+    discover_cached_manifest_versions,
+    export_changed_master_translation_entries,
+    prepare_delta_plan,
+    resolve_delta_targets,
+    resolve_master_translation_records,
+)
+from .downloader import DownloadCancelledError, RobustDownloader, TransferTelemetryMailbox
+from .manifests.asset_manifest import AssetManifest
+from .manifests.sound_manifest import SoundManifest
+from .manifests.movie_manifest import MovieManifest
+from .cdn_explorer_tree import (
+    CdnExplorerTree,
+    ExplorerHandoffPlan,
+    explorer_target_to_metadata_match,
+)
+from .preset_capabilities import (
+    CDB_ASSETBUNDLE_FILTER,
+    CDB_CDN_PATH_FILTER,
+    CDB_MANIFEST_FILTER,
+    CapabilityProfile,
+    PresetCapabilityKind,
+    capability_profile_for_kind,
+    resolve_preset_capability,
+    sanitize_filters_for_capability,
+    sanitize_settings_for_capability,
+)
+from .preset_store import (
+    PresetStoreError,
+    delete_user_preset,
+    load_user_presets,
+    save_user_preset,
+)
+from .progress_telemetry import (
+    PipelineTelemetryState,
+    canonical_telemetry_target_id,
+    compute_proc_eligible,
+)
+from .ui.delta_review_dialog import DeltaReviewDialog
+from .ui.download_tab import DownloadTab, apply_preset_tree_rows
+from .ui.failed_tab import FailedTab
+from .ui.glossary_tab import GlossaryTab
+from .ui.log_tab import LogTab
+from .ui.manifest_inspect_dialog import (
+    DELTA_REVIEW_PAGE_SIZE as DELTA_REVIEW_PAGE_SIZE,  # noqa: PLC0414
+    ManifestInspectDialog,
+    delta_review_page_indices as _delta_review_page_indices,  # noqa: F401 - compatibility export
+)
+from .ui.manifests_tab import ManifestsTab
+from .ui.metadata_dialogs import (
+    MetadataAssetMatchesDialog,
+    MetadataUnityCrossRefDialog,
+)
+from .ui.metadata_tab import (
+    MetadataTab,
+    apply_metadata_alias_banner,
+    apply_metadata_availability,
+    apply_metadata_category_controls,
+    populate_metadata_tree,
+    write_metadata_detail,
+)
+from .ui.preview_tab import PreviewTab, clear_preview_tree, populate_preview_rows
+from .ui.settings_tab import SettingsTab, apply_master_db_custom_url_state
+from .ui.spine_tab import SpineTab
+from .ui.local_converter_tab import LocalConvertRequest, LocalConverterTab
+from .ui.palette import COLORS, DANGER_TOOLTIP_COLORS, is_danger_tooltip
+from .ui.quick_guide_dialog import (
+    QUICK_GUIDE_SECTIONS as QUICK_GUIDE_SECTIONS,  # noqa: PLC0414
+    show_quick_guide,
+)
+from .ui.tooltips import HoverTooltip
+from .ui import (
+    CLOSE_ACTION_CANCEL_AND_EXIT,
+    CLOSE_ACTION_MINIMIZE_TO_TRAY,
+    CLOSE_ACTION_PROMPT_BUSY,
+    DownloadCompleteDialog,
+    DownloadRightPanelWidgets,
+    ExplorerTabWidgets,
+    GlossaryAliasesPanelWidgets,
+    MetadataFooterWidgets,  # noqa: F401 - compatibility export
+    ProgressTelemetryFooter,
+    SubtreeScrollController,
+    TRAY_ACTION_QUIT,
+    TRAY_ACTION_RESTORE,
+    TrayController,
+    build_explorer_tab,
+    build_metadata_footer,  # noqa: F401 - compatibility export
+    build_progress_telemetry_footer,
+    cdb_export_scope_code,
+    cdb_export_scope_label,
+    flash_window,
+    resolve_close_action,
+    resolve_completion_attention,
+)
+from .db_updater import (
+    DatabaseUpdateCancelledError,
+    DatabaseUpdateError,
+    DatabaseUpdater,
+    MASTER_CDB_DERIVED_PATH,
+    MASTER_DB_PATH,
+    MIN_DERIVED_TABLES,
+    MIN_EXPECTED_TABLES,
+    bundled_database_candidates,
+    master_db_source_details,
+)
+from .metadata_asset_links import MetadataAssetMatch, build_metadata_search_plan
+from .metadata_unity_links import build_unity_inspection_target
+from .typetree_provider import preflight_typetree_path
+from .preset_resolver import (
+    PresetResolutionError,
+    build_exact_target_filters,
+    manifest_cdn_path_filter,
+    resolve_preset_targets,
+)
+from .metadata_catalog import (
+    CATEGORY_TABLES,
+    MetadataAudit,
+    MetadataSearchResult,
+    MetadataCatalog,
+)
+from .files.file_container import compile_filter, parse_exclude_terms
+from .translation_export import (
+    extract_translation_entries,
+    write_translation_entries_table,
+)
+from .master_db_translation import iter_category_translation_entries
+
+# Matches masterdata_master_0003.cdb without false-triggering on .cdb.sig
+_CDB_0003_DOWNLOAD_ERROR_RE = re.compile(
+    r"(?<![.\w])masterdata_master_0003\.cdb(?![.\w])"
+)
+EXPLORER_LARGE_BATCH_CONFIRM_THRESHOLD = 500
+
+# Kyouka-inspired palette: lavender, ice blue, deep navy, and soft gold.
+CDN_PATH_CHOICES = (
+    ("a/ — Unity AssetBundles", "a/"),
+    ("v/ — Character Voice", "v/"),
+    ("b/ — Background Music", "b/"),
+    ("s/ — Sound Effects", "s/"),
+    ("Audio: v/ + b/ + s/", "v/|b/|s/"),
+    ("m/ — Video", "m/"),
+    ("* — All CDN Paths", "*"),
+)
+CDN_PATH_LABEL_TO_VALUE = {label: value for label, value in CDN_PATH_CHOICES}
+CDN_PATH_VALUE_TO_LABEL = {value: label for label, value in CDN_PATH_CHOICES}
+
+MASTER_DB_PROVIDER_LABELS: tuple[tuple[str, str], ...] = (
+    ("Official Direct CDN (0003.cdb)", MASTER_DB_SOURCE_OFFICIAL_CDB),
+    ("Third-Party Mirror", MASTER_DB_SOURCE_ROBO_NINON),
+    ("Custom URL", MASTER_DB_SOURCE_CUSTOM),
+)
+
+
+def _master_db_source_label(source_key: str) -> str:
+    for label, key in MASTER_DB_PROVIDER_LABELS:
+        if key == source_key:
+            return label
+    return "Official Direct CDN (0003.cdb)"
+
+
+def _master_db_source_key(label: str) -> str:
+    normalized = str(label or "").strip()
+    for candidate_label, key in MASTER_DB_PROVIDER_LABELS:
+        if normalized == candidate_label:
+            return key
+    return MASTER_DB_SOURCE_OFFICIAL_CDB
+
+
+def describe_filter_scope(manifest_filter: str, cdn_path_filter: str = "") -> str:
+    """Explain how File Filter behaves for the active CDN manifest and root."""
+    selected = (manifest_filter or "").strip().casefold()
+    cdn = (cdn_path_filter or "").strip().casefold()
+
+    video_msg = (
+        "VIDEO MODE — File Filter matches .usm target filenames BEFORE download. "
+        "Leave it empty to download every video in movie2manifest. AssetBundle Filter is not used here. "
+        "Raw .usm downloads do not need UsmToolkit; converting to .mp4 requires conversion to be enabled "
+        "and UsmToolkit to be configured."
+    )
+    audio_msg = (
+        "AUDIO MODE — File Filter matches .acb/.awb target filenames BEFORE download. "
+        "Leave it empty to download every sound entry. AssetBundle Filter is not used "
+        "by soundmanifest."
+    )
+    asset_msg = (
+        "ASSET MODE — AssetBundle Filter selects .unity3d files BEFORE download. "
+        "File Filter selects Unity object names INSIDE each downloaded bundle, so it only "
+        "limits extraction and does not reduce the number of .unity3d downloads."
+    )
+    mixed_msg = (
+        "MIXED / ALL CDN MODE — AssetBundle Filter selects .unity3d bundles (a/) BEFORE download. "
+        "File Filter matches .acb/.awb/.usm target filenames BEFORE download for sound/movie manifests, "
+        "and Unity object names INSIDE downloaded .unity3d bundles."
+    )
+
+    if cdn == "a/":
+        return asset_msg
+    if cdn == "m/":
+        return video_msg
+    if cdn in {"v/", "b/", "s/", "v/|b/|s/"}:
+        return audio_msg
+
+    if not selected:
+        return mixed_msg
+
+    inner = selected
+    if inner.startswith("^"):
+        inner = inner[1:]
+    if inner.endswith("$"):
+        inner = inner[:-1]
+    if inner.startswith("(?:") and inner.endswith(")"):
+        inner = inner[3:-1]
+    elif inner.startswith("(") and inner.endswith(")"):
+        inner = inner[1:-1]
+
+    branches = [part.strip() for part in inner.split("|") if part.strip()] or [inner]
+    has_asset = False
+    has_sound = False
+    has_movie = False
+    for branch in branches:
+        if "assetmanifest" in branch or "storydata" in branch:
+            has_asset = True
+        elif "movie" in branch:
+            has_movie = True
+        elif "sound" in branch:
+            has_sound = True
+        else:
+            has_asset = True
+
+    if (int(has_asset) + int(has_sound) + int(has_movie)) > 1:
+        return mixed_msg
+    if has_movie:
+        return video_msg
+    if has_sound:
+        return audio_msg
+    return asset_msg
+
+
+DELTA_PRESET = {
+    "id": "builtin-delta-update",
+    "preset_type": "delta",
+    "label": "Delta Update — New / Changed Content",
+    "name": "Delta Update",
+    "manifest_filter": "__DELTA__",
+    "assetbundle_filter": "",
+    "file_filter": "",
+    "except_filter": "",
+    "literal": False,
+    "cdn": "Δ",
+    "desc": (
+        "Compare the saved CDN manifest snapshot and Master DB records with the current "
+        "TruthVersion. Finds additions and hash/size changes, then links changed Unit/Event "
+        "records to possible CDN bundles using typed IDs. The first run creates a baseline "
+        "when no previous manifest snapshot is available."
+    ),
+}
+
+
+def _delta_scope_code(raw_scope: Any) -> str:
+    val = str(raw_scope or "").strip()
+    mapping = {
+        "all": "all",
+        "All new / changed": "all",
+        "event": "event",
+        "Event-linked only": "event",
+        "unit": "unit",
+        "Unit-linked only": "unit",
+    }
+    return mapping.get(val, mapping.get(val.casefold(), "all"))
+
+
+def _delta_scope_display(code: str) -> str:
+    return {
+        "all": "All new / changed",
+        "event": "Event-linked only",
+        "unit": "Unit-linked only",
+    }.get(_delta_scope_code(code), "All new / changed")
+
+
+def _load_cached_manifest_snapshot(
+    truth_version: int,
+    output_dir: Path,
+    *,
+    on_log: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> list[ManifestTarget] | None:
+    """Load a complete older manifest snapshot only from already-cached manifest files."""
+    version_dir = output_dir / "manifests" / str(int(truth_version))
+    required = (
+        version_dir / "manifest_assetmanifest",
+        version_dir / "soundmanifest",
+        version_dir / "movie2manifest",
+    )
+    if not all(path.is_file() for path in required):
+        return None
+
+    settings = RuntimeSettings(output_dir=str(output_dir), version=int(truth_version))
+    downloader = RobustDownloader(settings, cancel_event=cancel_event, on_log=on_log)
+    try:
+        asset_root = AssetManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        asset_root.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        asset_manifests = asset_root.files
+        if not asset_manifests or any(not item.path.is_file() for item in asset_manifests):
+            return None
+        for item in asset_manifests:
+            item.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+
+        sound_manifest = SoundManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        movie_manifest = MovieManifest(
+            int(truth_version), downloader=downloader, base_dir=output_dir
+        )
+        sound_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        movie_manifest.bind_downloader(downloader, DownloadMode.SKIP, base_dir=output_dir)
+        if not sound_manifest.path.is_file() or not movie_manifest.path.is_file():
+            return None
+        manifests = [*asset_manifests, sound_manifest, movie_manifest]
+        return build_manifest_targets(manifests)
+    except Exception as exc:
+        if on_log is not None:
+            on_log(
+                "warn",
+                f"Could not use cached TruthVersion {truth_version} as a complete Delta baseline: "
+                f"{type(exc).__name__}: {exc}",
+            )
+        return None
+    finally:
+        downloader.close()
+
+
+def _preview_display_rows(
+    preview: DataminePreview,
+) -> list[tuple[str, str, str, str]]:
+    """Expose every resolved preview target; never sample or truncate the target list."""
+    rows: list[tuple[str, str, str, str]] = []
+    groups = (
+        ("AssetBundle (.unity3d)", preview.bundles),
+        ("Master Data (CDB/.sig)", getattr(preview, "cdb_files", [])),
+        ("Audio (.awb)", preview.sounds),
+        ("Video (.usm)", preview.movies),
+    )
+    for kind, items in groups:
+        for item in items:
+            try:
+                target_path = str(item.path)
+            except (AttributeError, OSError, TypeError, ValueError) as exc:
+                target_path = f"[path unavailable: {exc}]"
+            try:
+                size = max(0, int(getattr(item, "size", 0) or 0))
+            except (TypeError, ValueError):
+                size = 0
+            rows.append(
+                (
+                    kind,
+                    str(getattr(item, "name", "")),
+                    target_path,
+                    _format_bytes(size),
+                )
+            )
+    return rows
+
+
+def _open_folder_in_os(folder: Path) -> None:
+    target = folder.resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
+def _open_file_in_os(path: Path) -> None:
+    target = path.resolve()
+    if sys.platform == "win32":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
+def _preset_tree_tag(preset: Mapping[str, Any]) -> str:
+    """Return the Treeview visual tag distinguishing Special vs Common presets."""
+    profile = resolve_preset_capability(preset)
+    if profile.kind == PresetCapabilityKind.DELTA:
+        return "special_delta"
+    if profile.kind == PresetCapabilityKind.CDB:
+        return "special_cdb"
+    if str(preset.get("preset_type", "") or "").casefold() == "custom":
+        return "saved_recipe"
+    return "common_preset"
+
+
+def _delta_baseline_summary(output_dir: Path) -> str:
+    """Describe available Delta state or cached manifest baseline without mutating state."""
+    state_path = output_dir / ".kyouka_delta_state.json"
+    if state_path.is_file():
+        return f"Baseline status: saved Delta state found ({state_path.name})."
+    cached = discover_cached_manifest_versions(output_dir, 0)
+    if cached:
+        return (
+            f"Baseline status: no Delta state yet; {len(cached)} cached manifest snapshot(s) "
+            f"available (latest {cached[0]})."
+        )
+    return "Baseline status: no prior snapshot yet — first run establishes a baseline."
+
+

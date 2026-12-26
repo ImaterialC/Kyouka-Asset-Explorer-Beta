@@ -1,0 +1,417 @@
+class JsonTypeTreeGenerator:
+    """UnityPy-compatible TypeTreeGenerator adapter backed by validated JSON definitions."""
+
+    def __init__(self, definitions: Mapping[tuple[str, str], tuple[dict[str, Any], ...]]) -> None:
+        self._definitions = dict(definitions)
+        self._cache: dict[tuple[str, str], Any] = {}
+        self._lock = threading.RLock()
+
+    def get_nodes_up(self, assembly: str, fullname: str) -> Any:
+        norm_assembly = _normalize_assembly_key(assembly)
+        clean_fullname = str(fullname or "").strip()
+        if not norm_assembly or not clean_fullname:
+            return None
+        key = (norm_assembly, clean_fullname)
+        with self._lock:
+            if key in self._cache:
+                return self._cache[key]
+        raw_nodes = self._definitions.get(key)
+        if raw_nodes is None:
+            return None
+
+        node_list = [dict(item) for item in raw_nodes]
+        result: Any = node_list
+        try:
+            from UnityPy.helpers.TypeTreeNode import TypeTreeNode  # type: ignore[import]
+
+            result = TypeTreeNode.from_list(node_list)
+        except (ImportError, AttributeError, TypeError):
+            result = node_list
+        with self._lock:
+            if len(self._cache) >= MAX_TYPETREE_LOOKUP_CACHE_ENTRIES and key not in self._cache:
+                self._cache.clear()
+            self._cache[key] = result
+        return result
+
+
+class DummyDllTypeTreeGeneratorAdapter:
+    """Safe wrapper around UnityPy's TypeTreeGenerator enforcing fail-closed lookups."""
+
+    def __init__(
+        self,
+        inner_generator: Any,
+        *,
+        load_warnings: tuple[str, ...] = (),
+    ) -> None:
+        self._inner = inner_generator
+        self._cache: dict[tuple[str, str], Any] = {}
+        self._lock = threading.RLock()
+        self.load_warnings = tuple(load_warnings)
+
+    def get_nodes_up(self, assembly: str, fullname: str) -> Any:
+        raw_assembly = str(assembly or "").strip()
+        clean_fullname = str(fullname or "").strip()
+        if not raw_assembly or not clean_fullname:
+            return None
+        key = (raw_assembly, clean_fullname)
+        with self._lock:
+            if key in self._cache:
+                return self._cache[key]
+
+        candidates = [raw_assembly]
+        if raw_assembly.casefold().endswith(".dll"):
+            stripped = raw_assembly[:-4]
+            if stripped:
+                candidates.append(stripped)
+        else:
+            candidates.append(f"{raw_assembly}.dll")
+
+        node: Any = None
+        for candidate_asm in candidates:
+            try:
+                with self._lock:
+                    candidate_node = self._inner.get_nodes_up(candidate_asm, clean_fullname)
+            except Exception:
+                candidate_node = None
+            if candidate_node:
+                node = candidate_node
+                break
+
+        with self._lock:
+            if len(self._cache) >= MAX_TYPETREE_LOOKUP_CACHE_ENTRIES and key not in self._cache:
+                self._cache.clear()
+            self._cache[key] = node
+        return node
+
+
+def _cache_put(
+    cache: OrderedDict[tuple[Any, ...], Any],
+    key: tuple[Any, ...],
+    value: Any,
+    max_entries: int,
+) -> None:
+    if key in cache:
+        cache.move_to_end(key)
+    cache[key] = value
+    while len(cache) > max_entries:
+        cache.popitem(last=False)
+
+
+def _digests_match(entries: Sequence[tuple[Path, int, str]]) -> bool:
+    """Check even in-place rewrites that preserve size and timestamps."""
+    for path, expected_size, expected_sha in entries:
+        size, sha, _ = _hash_and_read_bounded_file(
+            path, max_file_bytes=MAX_TYPETREE_FILE_BYTES, read_bytes=False
+        )
+        if (size, sha) != (expected_size, expected_sha):
+            return False
+    return bool(entries)
+
+
+def _stat_stamps_for_paths(paths: Sequence[Path]) -> tuple[tuple[str, int, int, int, int], ...] | None:
+    stamps: list[tuple[str, int, int, int, int]] = []
+    for path in paths:
+        if _is_reparse_or_symlink(path):
+            return None
+        try:
+            st = path.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        stamps.append(
+            (
+                os.fspath(path),
+                int(st.st_dev),
+                int(st.st_ino),
+                int(st.st_size),
+                int(st.st_mtime_ns),
+            )
+        )
+    return tuple(stamps)
+
+
+@dataclass(frozen=True)
+class TypeTreeProvider:
+    """Read-only TypeTree provider state, fingerprint, and generator factory."""
+
+    mode: str = "none"  # "none" | "json" | "dummydll"
+    status: str = "disabled"  # "disabled" | "ready" | "unavailable_dependency" | "error"
+    active: bool = False
+    typetree_path: str = ""
+    typetree_fingerprint: str = ""
+    unitypy_version: str = ""
+    unity_version: str = ""
+    file_count: int = 0
+    definition_count: int = 0
+    warnings: tuple[str, ...] = ()
+    error: str = ""
+    _json_definitions: Mapping[tuple[str, str], tuple[dict[str, Any], ...]] | None = None
+    _dll_paths: tuple[Path, ...] = ()
+    _file_digests: tuple[tuple[Path, int, str], ...] = ()
+
+    def _create_generator_with_warnings(self, unity_version: str = "") -> tuple[Any | None, tuple[str, ...]]:
+        if not self.active:
+            return None, ()
+        if self.mode == "json" and self._json_definitions is not None:
+            ttn_cls: Any = None
+            try:
+                from UnityPy.helpers.TypeTreeNode import TypeTreeNode as _ttn_cls  # type: ignore[import]
+
+                ttn_cls = _ttn_cls
+            except Exception:
+                ttn_cls = None
+            cache_key = ("json", self.typetree_fingerprint, id(ttn_cls))
+            with _CACHE_LOCK:
+                cached = _GENERATOR_CACHE.get(cache_key)
+                if cached is not None:
+                    _GENERATOR_CACHE.move_to_end(cache_key)
+                    return cached
+            gen = JsonTypeTreeGenerator(self._json_definitions)
+            with _CACHE_LOCK:
+                _cache_put(_GENERATOR_CACHE, cache_key, (gen, ()), MAX_TYPETREE_GENERATOR_CACHE_ENTRIES)
+            return gen, ()
+
+        dll_entries = self._file_digests or tuple((p, -1, "") for p in self._dll_paths)
+        if self.mode == "dummydll" and dll_entries:
+            from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator  # type: ignore[import]
+
+            target_unity_ver = str(
+                unity_version or self.unity_version or DEFAULT_FALLBACK_UNITY_VERSION
+            ).strip()
+            dll_paths_only = tuple(entry[0] for entry in dll_entries)
+            stat_stamps = _stat_stamps_for_paths(dll_paths_only)
+            can_check_cache = (
+                stat_stamps is not None
+                and all(
+                    expected_size < 0 or stamp[3] == expected_size
+                    for stamp, (_p, expected_size, _sha) in zip(stat_stamps, dll_entries)
+                )
+            )
+            cache_key = (
+                "dummydll",
+                self.typetree_fingerprint,
+                target_unity_ver,
+                id(TypeTreeGenerator),
+                stat_stamps,
+            )
+            if can_check_cache:
+                with _CACHE_LOCK:
+                    cached = _GENERATOR_CACHE.get(cache_key)
+                    if cached is not None:
+                        _GENERATOR_CACHE.move_to_end(cache_key)
+                if cached is not None and _digests_match(dll_entries):
+                    return cached
+
+            generator = TypeTreeGenerator(target_unity_ver)
+            total_bytes = 0
+            loaded_count = 0
+            dll_warnings: list[str] = []
+            for dll_path, expected_size, expected_sha in dll_entries:
+                size, sha, raw_bytes = _hash_and_read_bounded_file(
+                    dll_path,
+                    max_file_bytes=MAX_TYPETREE_FILE_BYTES,
+                    read_bytes=True,
+                )
+                total_bytes += size
+                if total_bytes > MAX_TYPETREE_TOTAL_BYTES:
+                    raise TypeTreeProviderError(
+                        f"Total DummyDll byte size exceeds cap ({MAX_TYPETREE_TOTAL_BYTES} bytes)."
+                    )
+                if expected_size >= 0 and (size != expected_size or sha != expected_sha):
+                    raise TypeTreeProviderError(
+                        f"DummyDll file changed after fingerprinting: {dll_path.name}"
+                    )
+                if raw_bytes is None:
+                    raise TypeTreeProviderError(
+                        f"Failed to read DummyDll bytes: {dll_path.name}"
+                    )
+                try:
+                    generator.load_dll(raw_bytes)
+                    loaded_count += 1
+                except Exception as exc:
+                    if len(dll_warnings) < 10:
+                        dll_warnings.append(
+                            f"Failed to load DummyDll {dll_path.name}: {type(exc).__name__}: {exc}"[:300]
+                        )
+
+            if loaded_count == 0:
+                if not dll_warnings:
+                    dll_warnings.append("All DummyDll files failed to load into TypeTreeGenerator.")
+                return None, tuple(dll_warnings)
+
+            adapter = DummyDllTypeTreeGeneratorAdapter(
+                generator,
+                load_warnings=tuple(dll_warnings),
+            )
+            post_stamps = _stat_stamps_for_paths(dll_paths_only)
+            if post_stamps is not None:
+                post_key = (
+                    "dummydll",
+                    self.typetree_fingerprint,
+                    target_unity_ver,
+                    id(TypeTreeGenerator),
+                    post_stamps,
+                )
+                with _CACHE_LOCK:
+                    _cache_put(
+                        _GENERATOR_CACHE,
+                        post_key,
+                        (adapter, tuple(dll_warnings)),
+                        MAX_TYPETREE_GENERATOR_CACHE_ENTRIES,
+                    )
+            return adapter, tuple(dll_warnings)
+        return None, ()
+
+    def create_generator(self, unity_version: str = "") -> Any | None:
+        """Return a generator implementing ``get_nodes_up(assembly, fullname)``, or None."""
+        generator, _warnings = self._create_generator_with_warnings(unity_version)
+        return generator
+
+    def attach_to_environment(
+        self,
+        env: Any,
+        *,
+        unity_version: str = "",
+        warnings_out: list[str] | None = None,
+    ) -> Any | None:
+        """Attach a generator onto a UnityPy Environment when supported and active."""
+        if not self.active or env is None:
+            return None
+        resolved_ver = str(
+            unity_version
+            or resolve_env_unity_version(
+                env,
+                default=self.unity_version or DEFAULT_FALLBACK_UNITY_VERSION,
+            )
+        ).strip()
+        try:
+            generator, gen_warnings = self._create_generator_with_warnings(resolved_ver)
+        except Exception as exc:
+            if warnings_out is not None:
+                msg = f"TypeTree generator initialization failed: {type(exc).__name__}: {exc}"[:300]
+                if msg not in warnings_out:
+                    warnings_out.append(msg)
+            return None
+
+        if warnings_out is not None:
+            for warn in gen_warnings:
+                if warn not in warnings_out:
+                    warnings_out.append(warn)
+        if generator is None:
+            if warnings_out is not None and not gen_warnings:
+                msg = "TypeTree generator could not be created."
+                if msg not in warnings_out:
+                    warnings_out.append(msg)
+            return None
+
+        try:
+            setattr(env, "typetree_generator", generator)
+            attached = getattr(env, "typetree_generator", None)
+        except Exception as exc:
+            if warnings_out is not None:
+                msg = f"Failed to attach TypeTree generator to environment: {type(exc).__name__}: {exc}"[:300]
+                if msg not in warnings_out:
+                    warnings_out.append(msg)
+            return None
+
+        if attached is not generator:
+            try:
+                setattr(env, "typetree_generator", None)
+            except Exception:
+                pass
+            if warnings_out is not None:
+                msg = "UnityPy Environment did not retain attached typetree_generator."
+                if msg not in warnings_out:
+                    warnings_out.append(msg)
+            return None
+        return generator
+
+
+DISABLED_TYPETREE_PROVIDER = TypeTreeProvider()
+
+
+def _discover_provider_files(root: Path) -> tuple[str, tuple[Path, ...]]:
+    """Classify and enumerate non-recursive provider files with symlink guards."""
+    _reject_link_components(root)
+    if not os.path.lexists(root):
+        raise TypeTreeProviderError(f"TypeTree path does not exist: {root}")
+    if _is_reparse_or_symlink(root):
+        raise TypeTreeProviderError(f"Symlink/reparse TypeTree path is not allowed: {root}")
+
+    root_stat = root.lstat()
+    if stat.S_ISREG(root_stat.st_mode):
+        resolved_root = root.resolve(strict=True)
+        suffix = resolved_root.suffix.casefold()
+        if suffix == ".json":
+            return "json", (resolved_root,)
+        if suffix == ".dll":
+            return "dummydll", (resolved_root,)
+        raise TypeTreeProviderError(
+            f"Unsupported TypeTree file extension '{suffix or '(none)'}'; expected .json or .dll."
+        )
+
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise TypeTreeProviderError(f"TypeTree path must be a regular file or directory: {root}")
+
+    resolved_root = root.resolve(strict=True)
+    json_files: list[Path] = []
+    dll_files: list[Path] = []
+    scanned_entries = 0
+    with os.scandir(root) as entries_it:
+        for dir_entry in entries_it:
+            scanned_entries += 1
+            if scanned_entries > MAX_TYPETREE_SCAN_ENTRIES:
+                raise TypeTreeProviderError(
+                    f"TypeTree directory entry count exceeds scan cap ({MAX_TYPETREE_SCAN_ENTRIES}): {root}"
+                )
+            entry = Path(dir_entry.path)
+            if _is_reparse_or_symlink(entry):
+                raise TypeTreeProviderError(
+                    f"Symlink/reparse entry inside TypeTree directory is not allowed: {entry}"
+                )
+            st = entry.lstat()
+            if stat.S_ISDIR(st.st_mode):
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise TypeTreeProviderError(
+                    f"Non-regular file inside TypeTree directory is not allowed: {entry}"
+                )
+            resolved_entry = entry.resolve(strict=True)
+            if not resolved_entry.is_relative_to(resolved_root):
+                raise TypeTreeProviderError(
+                    f"TypeTree entry escapes provider directory: {entry}"
+                )
+            suffix = entry.suffix.casefold()
+            if suffix == ".json":
+                if dll_files:
+                    raise TypeTreeProviderError(
+                        f"TypeTree folder contains both .json and .dll files; provide one mode per folder: {root}"
+                    )
+                json_files.append(resolved_entry)
+                if len(json_files) > MAX_TYPETREE_FILES:
+                    raise TypeTreeProviderError(
+                        f"TypeTree JSON file count exceeds cap ({MAX_TYPETREE_FILES}): {root}"
+                    )
+            elif suffix == ".dll":
+                if json_files:
+                    raise TypeTreeProviderError(
+                        f"TypeTree folder contains both .json and .dll files; provide one mode per folder: {root}"
+                    )
+                dll_files.append(resolved_entry)
+                if len(dll_files) > MAX_TYPETREE_FILES:
+                    raise TypeTreeProviderError(
+                        f"DummyDll file count exceeds cap ({MAX_TYPETREE_FILES}): {root}"
+                    )
+
+    if json_files:
+        json_files.sort(key=lambda p: p.name.casefold())
+        return "json", tuple(json_files)
+    if dll_files:
+        dll_files.sort(key=lambda p: p.name.casefold())
+        return "dummydll", tuple(dll_files)
+    raise TypeTreeProviderError(
+        f"TypeTree directory contains no .json or .dll files: {root}"
+    )
+
+

@@ -1,0 +1,495 @@
+    def _send_manifest_to_download_tab(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        selected = self._get_selected_manifests()
+        if not selected:
+            messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
+            return
+        source_version = self._manifest_source_version(selected)
+        if not self._review_is_current(source_version):
+            return
+        try:
+            cdn_path_filter = manifest_cdn_path_filter(selected)
+        except ValueError as exc:
+            messagebox.showwarning("Unsupported Manifest Selection", str(exc))
+            return
+
+        pattern = "|".join(f"^{re.escape(m.name)}$" for m in selected)
+        with self._suppressing_filter_traces():
+            self._exact_target_requires_all_content = False
+            self.literal_search_var.set(False)
+            self._set_cdn_path_filter_value(cdn_path_filter)
+            self.manifest_filter_var.set(pattern)
+            self.bundle_filter_var.set("")
+            self.file_filter_var.set("")
+        self._last_preview = None
+        self._last_preview_key = None
+        if hasattr(self, "_set_legacy_delta_scope_badge"):
+            self._set_legacy_delta_scope_badge("all")
+        self._active_capability_override = None
+        self._clear_preset_selection()
+        self.preset_desc_var.set(
+            f"[Manual CDN manifest] {len(selected)} selected · CDN roots {cdn_path_filter}. "
+            "Review the actual targets in Preview."
+        )
+        self._show_download_targets_tab()
+        self._dispatch_download_event(
+            DownloadTabEvent(
+                "manifest_sent",
+                label=f"{len(selected)} selected manifest(s)",
+                detail=self.preset_desc_var.get(),
+            ),
+            source_version=source_version,
+        )
+        self._append_log(
+            "info",
+            f"Manifest filter sent to Download tab: {pattern}; CDN roots: {cdn_path_filter}",
+        )
+
+    def _download_selected_manifests(self) -> None:
+        with self._guard_version():
+            self._download_selected_manifests_guarded()
+
+    def _download_selected_manifests_guarded(self) -> None:
+        selected = self._get_selected_manifests()
+        if not selected:
+            messagebox.showinfo("Select a Manifest", "Select at least one manifest first.")
+            return
+        source_version = self._manifest_source_version(selected)
+        if not self._review_is_current(source_version):
+            return
+        pattern = "|".join(f"^{m.name}$" for m in selected)
+        names = ", ".join(m.name for m in selected[:5])
+        if len(selected) > 5:
+            names += f" (+{len(selected) - 5} more)"
+        if not messagebox.askyesno(
+            "Confirm Download",
+            f"Download the full contents of {len(selected)} selected manifests?\n({names})",
+        ):
+            return
+        run_settings = replace(self.settings)
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel, reviewed_version=source_version)
+            return dm.datamine(
+                manifest_filter=pattern,
+                assetbundle_filter="",
+                file_filter="",
+                literal=False,
+                settings=run_settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
+
+    # ------------------------------------------------------------------
+    # Actions: Local Offline Converter
+    # ------------------------------------------------------------------
+    def _dispatch_local_convert(self, request: LocalConvertRequest) -> None:
+        conv_settings = replace(
+            self.settings,
+            enable_convert=True,
+            download_mode=(
+                DownloadMode.REDOWNLOAD.value
+                if request.overwrite
+                else DownloadMode.SKIP.value
+            ),
+            convert_images=request.convert_images,
+            convert_storydata=request.convert_storydata,
+            convert_text=request.convert_text,
+            convert_spine=request.convert_spine,
+            convert_audio=request.convert_audio,
+            convert_video=request.convert_video,
+        )
+        targets = list(request.paths)
+        flt = request.file_filter
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            return Dataminer.convert_local_files(
+                targets,
+                file_filter=flt,
+                literal=False,
+                settings=conv_settings,
+                callbacks=cb,
+                cancel_event=cancel,
+            )
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
+
+    # ------------------------------------------------------------------
+    # Actions: Retry Failed
+    # ------------------------------------------------------------------
+    def _refresh_failed_table(self) -> None:
+        self._failed_tab_ui.clear_rows()
+        try:
+            records = Dataminer.load_failed_records()
+        except RuntimeError as exc:
+            self._failed_tab_ui.show_recovery_error()
+            self._append_log("error", f"Unable to read failed-task queue: {exc}")
+            return
+        self._failed_tab_ui.show_records(records, _format_bytes)
+
+    def _clear_failed_list(self) -> None:
+        Dataminer.clear_failed_records()
+        self._refresh_failed_table()
+        self._append_log("info", "The failed download list (failed_tasks.json) was cleared.")
+
+    def _start_retry_failed(self) -> None:
+        try:
+            records = Dataminer.load_failed_records()
+        except RuntimeError as exc:
+            self._append_log("error", f"Cannot retry failed tasks: {exc}")
+            messagebox.showerror(
+                "Failed-task Queue Error",
+                f"The saved retry queue could not be read. Its original file was left untouched.\n\n{exc}\n\nRecover the file or explicitly clear it before retrying.",
+            )
+            return
+        if not records:
+            messagebox.showinfo("Empty", "No failed files were found in failed_tasks.json.")
+            return
+        run_settings = replace(self.settings)
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.retry_failed(
+                settings=run_settings, callbacks=cb, cancel_event=cancel
+            )
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
+
+    # ------------------------------------------------------------------
+    # Actions: Spine .skel Builder
+    # ------------------------------------------------------------------
+    def _start_download_spine_deps(self, uid: int) -> None:
+        run_settings = replace(self.settings)
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> DatamineSummary:
+            dm = self._get_dataminer(cb, cancel)
+            return dm.download_spine_dependencies(
+                uid, settings=run_settings, callbacks=cb, cancel_event=cancel
+            )
+
+        self._run_in_background(_task, on_done=self._on_pipeline_finished, show_log=True, pipeline_mode=True)
+
+    def _start_build_skel(self, uid: int) -> None:
+
+        def _task(cb: DatamineCallbacks, cancel: threading.Event) -> Path | None:
+            cb.on_stage(f"Building Spine .skel for Unit {uid}...")
+            dm = self._get_dataminer(cb, cancel)
+            return dm.get_skel(uid, on_log=cb.on_log)
+
+        def _done(path: Path | None) -> None:
+            self.progress_bar.configure(maximum=100, value=100)
+            if path is not None:
+                self.stage_var.set(f"Build complete: {path.name}")
+                messagebox.showinfo("Build Complete", f"The .skel file was created successfully:\n{path.resolve()}")
+            else:
+                self.stage_var.set("Unable to build .skel (see the log).")
+                messagebox.showwarning(
+                    "Build Failed",
+                    "Required .cysp files are missing or the Unit ID was not found. See the log for details.",
+                )
+
+        self._run_in_background(_task, on_done=_done, show_log=True)
+
+    # ------------------------------------------------------------------
+    # Miscellaneous Helpers
+    # ------------------------------------------------------------------
+    def _browse_output_dir(self) -> None:
+        chosen = filedialog.askdirectory(title="Select Output Folder")
+        if chosen:
+            self.set_output_dir.set(chosen)
+
+    def _browse_exe(self, target_var: tk.StringVar, tool_name: str) -> None:
+        chosen = filedialog.askopenfilename(
+            title=f"Select executable {tool_name}",
+            filetypes=[("Executable", "*.exe"), ("All Files", "*.*")],
+        )
+        if chosen:
+            target_var.set(chosen)
+
+    def _browse_typetree_file(self) -> None:
+        chosen = filedialog.askopenfilename(
+            title="Select TypeTree JSON or DummyDll File",
+            filetypes=[
+                ("TypeTree / DummyDll", "*.json *.dll"),
+                ("JSON TypeTree", "*.json"),
+                ("DummyDll", "*.dll"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if chosen:
+            self.set_typetree_path.set(chosen)
+
+    def _browse_typetree_folder(self) -> None:
+        chosen = filedialog.askdirectory(
+            title="Select TypeTree JSON or DummyDll Folder"
+        )
+        if chosen:
+            self.set_typetree_path.set(chosen)
+
+    def _clear_typetree_path(self) -> None:
+        self.set_typetree_path.set("")
+
+    def _open_output_folder(self, target_dir: Path | None = None) -> None:
+        try:
+            dest = target_dir if target_dir is not None else self.settings.resolve_output_dir()
+            _open_folder_in_os(dest)
+        except Exception as exc:
+            messagebox.showerror("Unable to Open Folder", str(exc))
+
+    def _explore_again_from_completion(self) -> None:
+        try:
+            if hasattr(self, "notebook") and hasattr(self, "download_tab"):
+                self.notebook.select(self.download_tab)
+        except tk.TclError:
+            pass
+
+    def _show_completion_dialog(
+        self,
+        summary: DatamineSummary,
+        *,
+        elapsed_seconds: float | None = None,
+    ) -> None:
+        existing = getattr(self, "_completion_dialog", None)
+        if existing is not None:
+            try:
+                existing.close()
+            except Exception:
+                pass
+            self._completion_dialog = None
+
+        output_dir = (
+            self.settings.resolve_output_dir()
+            if getattr(self, "settings", None) is not None
+            else None
+        )
+        self._completion_dialog = DownloadCompleteDialog(
+            self.root,
+            summary,
+            elapsed_seconds=elapsed_seconds,
+            output_dir=output_dir,
+            on_open_output=self._open_output_folder,
+            on_explore_again=self._explore_again_from_completion,
+            on_close_callback=lambda: setattr(self, "_completion_dialog", None),
+        )
+
+    def _get_tray_controller(self) -> TrayController:
+        ctrl = getattr(self, "_tray_controller", None)
+        if ctrl is None:
+            ctrl = TrayController(
+                on_enqueue_action=lambda action: self._queue_ui_event(action, None),
+            )
+            self._tray_controller = ctrl
+        return ctrl
+
+    def _is_window_minimized(self) -> bool:
+        try:
+            return str(self.root.state() or "").strip().casefold() == "iconic"
+        except Exception:
+            return False
+
+    def _consume_pending_completion_dialog(self) -> None:
+        if getattr(self, "_busy", False) or getattr(self, "_close_when_idle", False):
+            return
+        pending = getattr(self, "_pending_completion_data", None)
+        if pending is None:
+            return
+        self._pending_completion_data = None
+        pending_summary, pending_elapsed = pending
+        self._show_completion_dialog(pending_summary, elapsed_seconds=pending_elapsed)
+
+    def _on_root_unmapped(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.root:
+            return
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            footer.set_paused(True)
+
+    def _on_root_mapped(self, event: Any = None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self.root:
+            return
+        if getattr(self, "_in_tray", False) or self._is_window_minimized():
+            return
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            footer.set_paused(False)
+        self._consume_pending_completion_dialog()
+
+    def _minimize_to_tray(self) -> None:
+        tray = self._get_tray_controller()
+        if tray.show():
+            try:
+                self.root.withdraw()
+            except Exception:
+                self._in_tray = False
+                tray.stop()
+            else:
+                self._in_tray = True
+                footer = getattr(self, "_telemetry_footer", None)
+                if footer is not None:
+                    footer.set_paused(True)
+                if hasattr(self, "_append_log"):
+                    self._append_log(
+                        "info",
+                        "Kyouka minimized to the system tray. Use the tray icon to restore or exit.",
+                    )
+                return
+
+        self._in_tray = False
+        try:
+            self.root.iconify()
+        except Exception:
+            pass
+
+    def _restore_from_tray(self) -> None:
+        self._in_tray = False
+        tray = getattr(self, "_tray_controller", None)
+        if tray is not None:
+            tray.stop()
+        try:
+            self.root.deiconify()
+            if str(self.root.state() or "").strip().casefold() == "iconic":
+                self.root.state("normal")
+            self.root.lift()
+        except Exception:
+            pass
+        footer = getattr(self, "_telemetry_footer", None)
+        if footer is not None:
+            footer.set_paused(False)
+        self._consume_pending_completion_dialog()
+
+    def _set_preview_text(self, text: str) -> None:
+        self.preview_text.configure(state="normal")
+        self.preview_text.delete("1.0", "end")
+        self.preview_text.insert("1.0", text)
+        self.preview_text.configure(state="disabled")
+
+    def _append_log(self, level: str, message: str) -> None:
+        self._log_tab_ui.append(level, message)
+
+    def _clear_log(self) -> None:
+        if getattr(self, "_busy", False):
+            return
+        self._log_tab_ui.clear()
+
+    def _save_log(self) -> None:
+        dest = filedialog.asksaveasfilename(
+            title="Save Session Log",
+            defaultextension=".txt",
+            initialfile="kyouka_log.txt",
+            filetypes=[("Text File", "*.txt"), ("All Files", "*.*")],
+        )
+        if dest:
+            Path(dest).write_text(self._log_tab_ui.get_text(), encoding="utf-8")
+            self._append_log("success", f"Log saved to {dest}")
+
+    def _on_close(self, *, force_quit: bool = False) -> None:
+        if getattr(self, "_close_when_idle", False) and not force_quit:
+            return
+        busy = bool(getattr(self, "_busy", False))
+        minimize_on_close = bool(
+            getattr(getattr(self, "settings", None), "minimize_to_tray_on_close", False)
+        )
+        action = resolve_close_action(
+            busy=busy,
+            minimize_to_tray_on_close=minimize_on_close,
+            force_quit=force_quit,
+        )
+        if action == CLOSE_ACTION_MINIMIZE_TO_TRAY:
+            self._minimize_to_tray()
+            return
+        if action == CLOSE_ACTION_PROMPT_BUSY:
+            choice = messagebox.askyesnocancel(
+                "Task Still Running",
+                (
+                    "A download or conversion is still running.\n\n"
+                    "Yes: Minimize to tray and keep running\n"
+                    "No: Cancel active job and exit\n"
+                    "Cancel: Stay open and keep running"
+                ),
+                parent=self.root,
+            )
+            if choice is True:
+                self._minimize_to_tray()
+                return
+            if choice is None:
+                return
+            action = CLOSE_ACTION_CANCEL_AND_EXIT
+
+        self._closing = True
+        self._supersede_probe()
+        tray = getattr(self, "_tray_controller", None)
+        if tray is not None:
+            tray.stop()
+        self._in_tray = False
+
+        if action == CLOSE_ACTION_CANCEL_AND_EXIT:
+            if getattr(self, "_close_when_idle", False):
+                return
+            # Keep Tk alive while the worker observes cancellation, terminates
+            # any converter process tree, and flushes its final queue state.
+            self._close_when_idle = True
+            self._request_cancel()
+            self._wait_for_cancelled_task_before_close()
+            return
+
+        completion_dlg = getattr(self, "_completion_dialog", None)
+        if completion_dlg is not None:
+            try:
+                completion_dlg.close()
+            except Exception:
+                pass
+            self._completion_dialog = None
+        self.root.destroy()
+
+    def _wait_for_cancelled_task_before_close(self) -> None:
+        """Destroy the window only after the cancelled background task has drained."""
+        try:
+            if not self.root.winfo_exists():
+                return
+        except tk.TclError:
+            return
+
+        if not self._busy:
+            tray = getattr(self, "_tray_controller", None)
+            if tray is not None:
+                tray.stop()
+            self.root.destroy()
+            return
+
+        try:
+            self.root.after(100, self._wait_for_cancelled_task_before_close)
+        except tk.TclError:
+            return
+
+
+def launch_gui() -> None:
+    """Show the workspace immediately after local initialization."""
+    root = tk.Tk()
+    root.withdraw()
+    apply_window_icon(root)
+    splash = KyoukaSplashScreen(root, version=__version__)
+    splash.set_status("Preparing the asset workspace...", 0.08)
+    splash.process_events()
+    try:
+        app = KyoukaAssetExplorerApp(root)
+        root.update_idletasks()
+        splash.close()
+        root.deiconify()
+        root.lift()
+        root.after_idle(app._start_automatic_probe)
+        root.mainloop()
+    except Exception:
+        splash.close()
+        root.destroy()
+        raise
+
+
+# Backward-compatible name for scripts importing the previous GUI class.
+PAEStudioApp = KyoukaAssetExplorerApp
+
+
+if __name__ == "__main__":
+    launch_gui()
