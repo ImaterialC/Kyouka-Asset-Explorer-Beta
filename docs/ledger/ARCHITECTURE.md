@@ -99,12 +99,12 @@ Splash artwork convention: assets/Splash_1.jpg, Splash_2.jpg, and so on. assets/
 | :--- | :--- | :--- |
 | Launchers | priconne_asset_extractor.py, kyouka_asset_explorer.py, pae_gui.py | Dispatch GUI/CLI and preserve compatibility. |
 | GUI | src/gui.py | Tkinter tabs, controls, previews, result tables, queues, dialogs, background callbacks. |
-| CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries, and the local Parser Validation Lab entry point. |
+| CLI | src/cli.py | Interactive/non-interactive downloads, previews, presets, manifests, glossary, Spine builder, retries, local Parser Validation Lab, and headless `--update-master-db` JSON/check/force operations. |
 | Pipeline orchestration | src/dataminer.py | Coordinate CDN discovery, downloads, retries, extraction, indexing, and metadata cross-checks. |
 | Settings | src/config.py | Host/manifest enums, dependency detection, persistent settings, path migration, image-format allowlist. |
 | Path safety | src/path_safety.py | Output-root containment, cross-platform Windows path-component validation, and RFC 8089 SQLite file URI normalization via `build_sqlite_file_uri` for Windows extended-length paths. |
 | TruthVersion | src/version_finder.py | CDN version probing, fallback endpoint, per-host cache. |
-| Database update | src/db_updater.py | Fetch, validate, adopt, and atomically activate Master DB. |
+| Database update | src/db_updater.py | Return detailed Master DB update results; fetch, validate, adopt, and atomically activate databases under a bounded cross-process lock. |
 | SQLite access | src/mdb.py | Read-only SQLite wrapper, thread-safe query access, batched iteration. |
 | Metadata schema/search | src/metadata_catalog.py | Table groups, schema inspection, Japanese field discovery, audit, search, skill resolver, Unit browser. |
 | CDN metadata search | src/metadata_asset_links.py | Typed IDs, DB-derived search plans, manifest scoping, provenance-rich matches. |
