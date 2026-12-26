@@ -195,11 +195,11 @@ class PipelinedDataminerTests(unittest.TestCase):
                 integrity = raw_cleanup._local_file_integrity
                 digests = 0
 
-                def verify(*args, integrity=integrity, **kwargs):
+                def verify(*args, integrity=integrity, queue_path=queue, **kwargs):
                     nonlocal digests
                     digests += 1
                     if scenario == "during_digest" and digests == 2:
-                        def enqueue(queue_path=queue, raw_path=raw.raw_path):
+                        def enqueue(queue_path=queue_path, raw_path=raw.raw_path):
                             load_failed_records(queue_path)
                             save_failed_records(queue_path, [{"raw_path": raw_path}])
 
