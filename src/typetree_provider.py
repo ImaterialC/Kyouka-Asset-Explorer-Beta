@@ -575,6 +575,17 @@ def _cache_put(
         cache.popitem(last=False)
 
 
+def _digests_match(entries: Sequence[tuple[Path, int, str]]) -> bool:
+    """Check even in-place rewrites that preserve size and timestamps."""
+    for path, expected_size, expected_sha in entries:
+        size, sha, _ = _hash_and_read_bounded_file(
+            path, max_file_bytes=MAX_TYPETREE_FILE_BYTES, read_bytes=False
+        )
+        if (size, sha) != (expected_size, expected_sha):
+            return False
+    return bool(entries)
+
+
 def _stat_stamps_for_paths(paths: Sequence[Path]) -> tuple[tuple[str, int, int, int, int], ...] | None:
     stamps: list[tuple[str, int, int, int, int]] = []
     for path in paths:
@@ -615,7 +626,7 @@ class TypeTreeProvider:
     error: str = ""
     _json_definitions: Mapping[tuple[str, str], tuple[dict[str, Any], ...]] | None = None
     _dll_paths: tuple[Path, ...] = ()
-    _dll_digests: tuple[tuple[Path, int, str], ...] = ()
+    _file_digests: tuple[tuple[Path, int, str], ...] = ()
 
     def _create_generator_with_warnings(self, unity_version: str = "") -> tuple[Any | None, tuple[str, ...]]:
         if not self.active:
@@ -639,7 +650,7 @@ class TypeTreeProvider:
                 _cache_put(_GENERATOR_CACHE, cache_key, (gen, ()), MAX_TYPETREE_GENERATOR_CACHE_ENTRIES)
             return gen, ()
 
-        dll_entries = self._dll_digests or tuple((p, -1, "") for p in self._dll_paths)
+        dll_entries = self._file_digests or tuple((p, -1, "") for p in self._dll_paths)
         if self.mode == "dummydll" and dll_entries:
             from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator  # type: ignore[import]
 
@@ -667,7 +678,8 @@ class TypeTreeProvider:
                     cached = _GENERATOR_CACHE.get(cache_key)
                     if cached is not None:
                         _GENERATOR_CACHE.move_to_end(cache_key)
-                        return cached
+                if cached is not None and _digests_match(dll_entries):
+                    return cached
 
             generator = TypeTreeGenerator(target_unity_ver)
             total_bytes = 0
@@ -1049,7 +1061,8 @@ def load_typetree_provider(
                 cached_provider = _PROVIDER_CACHE.get(cache_key)
                 if cached_provider is not None:
                     _PROVIDER_CACHE.move_to_end(cache_key)
-                    return cached_provider
+            if cached_provider is not None and _digests_match(cached_provider._file_digests):
+                return cached_provider
 
         total_bytes = 0
         file_digests: list[tuple[str, int, str]] = []
@@ -1136,6 +1149,9 @@ def load_typetree_provider(
                 file_count=len(files),
                 definition_count=len(definitions),
                 _json_definitions=definitions,
+                _file_digests=tuple(
+                    (path, size, sha) for path, (_, size, sha) in zip(files, file_digests)
+                ),
             )
             post_stamps = _stat_stamps_for_paths(files)
             if post_stamps is not None and post_stamps == stat_stamps:
@@ -1193,6 +1209,7 @@ def load_typetree_provider(
             provider = TypeTreeProvider(
                 mode="dummydll",
                 status="unavailable_dependency",
+                _file_digests=tuple(dll_digests),
                 active=False,
                 typetree_path=str(root),
                 typetree_fingerprint=fp,
@@ -1215,7 +1232,7 @@ def load_typetree_provider(
                 unity_version=resolved_unity_ver,
                 file_count=len(files),
                 _dll_paths=files,
-                _dll_digests=tuple(dll_digests),
+                _file_digests=tuple(dll_digests),
             )
         post_stamps = _stat_stamps_for_paths(files)
         if post_stamps is not None and post_stamps == stat_stamps:

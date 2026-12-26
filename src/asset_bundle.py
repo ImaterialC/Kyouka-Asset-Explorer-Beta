@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-import json
 import threading
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from .abc.abstract_manifest_file import AbstractManifestFile
@@ -15,6 +14,7 @@ from .bundle_content_index import (
     classify_text_asset_name,
     sniff_text_asset_payload,
 )
+from .coneshell_v3 import SQLITE_MAGIC, V3_MAGIC
 from .config import AssetType, BundleType, Config, RuntimeSettings, configure_unitypy
 from .derivative_layout import batch_derivative_claims
 from .files import BundleFile, FileContainer
@@ -40,6 +40,47 @@ from .unity_text import (
 MAX_BUNDLE_INSPECTION_OBJECTS = 100_000
 MAX_BUNDLE_JAPANESE_TEXT_FIELDS = 100_000
 MAX_BUNDLE_JAPANESE_TEXT_BYTES = 64 * 1024 * 1024
+
+
+V2_MAGIC = 0x02007ADA  # Little-endian wire bytes: DA 7A 00 02
+V4_MAGIC = 0x04007ADA  # Little-endian wire bytes: DA 7A 00 04
+CDB_0004_MAGIC = 0xB86F4E76  # Little-endian wire bytes: 76 4E 6F B8
+_NON_UNITY_SUFFIXES = (".cdb", ".sig", ".db", ".sqlite", ".sqlite3", ".db3")
+
+
+def _sniff_forbidden_magic(path: Path) -> str | None:
+    """Inspect leading file magic bytes before calling UnityPy.load()."""
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(16)
+    except OSError as exc:
+        return f"header_read_error:{type(exc).__name__}"
+    if header.startswith(SQLITE_MAGIC):
+        return "forbidden_magic:sqlite3"
+    if len(header) >= 4:
+        magic_le = int.from_bytes(header[:4], "little")
+        if magic_le == V2_MAGIC:
+            return "forbidden_magic:coneshell_v2"
+        if magic_le == V3_MAGIC:
+            return "forbidden_magic:coneshell_v3"
+        if magic_le == V4_MAGIC:
+            return "forbidden_magic:coneshell_v4"
+        if magic_le == CDB_0004_MAGIC:
+            return "forbidden_magic:cdb_0004"
+    return None
+
+
+def _validate_unity_bundle_input(path: Path, raw_path: str = "") -> None:
+    names = (path.name, PurePosixPath(raw_path.replace("\\", "/")).name)
+    reason = None
+    if any(name.casefold().endswith(_NON_UNITY_SUFFIXES) for name in names):
+        reason = "forbidden extension"
+    elif path.is_file():
+        reason = _sniff_forbidden_magic(path)
+    elif path.exists():
+        reason = "not a regular file"
+    if reason:
+        raise ValueError(f"Refusing to load non-Unity file with UnityPy ({reason}): {path.name}")
 
 
 class BundleInspectionLimitError(RuntimeError):
@@ -101,6 +142,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         cls, file_path: Path | str, *, base_dir: Path | None = None
     ) -> "AssetBundle":
         p = Path(file_path)
+        _validate_unity_bundle_input(p)
         size = p.stat().st_size if p.exists() else 0
         resolved_base = base_dir if base_dir is not None else p.parent
         return cls(p.name, "", size, base_dir=resolved_base, local_path=p)
@@ -217,6 +259,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
             raise ValueError("max_objects must be at least 1.")
         if auto_download and self._local_override is None:
             self.download()
+        _validate_unity_bundle_input(self.path, self.raw_path)
         env = unitypy.load(str(self.path))
         try:
             return self._collect_bundle_files_from_env(
@@ -278,6 +321,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
         extracted_text_bytes = 0
         if cancel_event is not None and cancel_event.is_set():
             raise ExternalProcessCancelledError("Bundle inspection cancelled.")
+        _validate_unity_bundle_input(self.path, self.raw_path)
         env = unitypy.load(str(self.path))
         try:
             if typetree_path is not None and str(typetree_path).strip():
@@ -507,13 +551,10 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
                             )
                             japanese_texts = text_result.fields
                             malformed_json_note = ""
-                            if sniffed_kind == TextAssetPayloadKind.JSON and decoded_payload:
-                                try:
-                                    json.loads(decoded_payload)
-                                except (json.JSONDecodeError, UnicodeError, ValueError):
-                                    malformed_json_note = (
-                                        "Malformed JSON TextAsset; fell back to raw UTF-8 text."
-                                    )
+                            if text_result.json_error == "malformed_json":
+                                malformed_json_note = (
+                                    "Malformed JSON TextAsset; fell back to raw UTF-8 text."
+                                )
                             if text_result.truncated or malformed_json_note:
                                 content_parse_status = "partial"
                                 if text_result.truncated:
@@ -720,6 +761,7 @@ class AssetBundle(AbstractManifestFile, FileContainer[BundleFile]):
 
         env: Any = None
         try:
+            _validate_unity_bundle_input(self.path, self.raw_path)
             env = unitypy.load(str(self.path))
             raw_tt_path = (
                 str(getattr(settings, "typetree_path", "") or "").strip()

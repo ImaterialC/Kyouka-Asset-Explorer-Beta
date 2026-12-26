@@ -584,14 +584,44 @@ def _sqlite_uri(path: Path) -> str:
     return build_sqlite_file_uri(path, mode="ro", immutable=True)
 
 
+def _same_file_snapshot(before: os.stat_result, after: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(after.st_mode)
+        and os.path.samestat(before, after)
+        and before.st_size == after.st_size
+        and before.st_mtime_ns == after.st_mtime_ns
+        and before.st_ctime_ns == after.st_ctime_ns
+    )
+
+
 def validate_obfuscated_sqlite(path: Path, limits: ReadLimits) -> dict[str, Any]:
     """Validate decoded SQLite bytes read-only with bounded query work and schema sizes."""
     try:
-        size = path.stat().st_size
+        _reject_link_components(path)
+        before = path.lstat()
+        if _is_reparse_or_symlink(path) or not stat.S_ISREG(before.st_mode):
+            raise CdbError("output_integrity", "Expected a regular staged SQLite file.")
+        size = before.st_size
         if size < len(SQLITE_MAGIC) or size > limits.max_output_bytes:
             raise CdbError("sqlite_validation", "Staged SQLite size is outside configured limits.")
-        with path.open("rb") as stream:
-            if stream.read(len(SQLITE_MAGIC)) != SQLITE_MAGIC:
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            # Windows can report different ctime values for a path and its open
+            # descriptor. Compare ctime within each stat view.
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or not os.path.samestat(before, opened)
+                or before.st_size != opened.st_size
+                or before.st_mtime_ns != opened.st_mtime_ns
+                or (os.name != "nt" and before.st_ctime_ns != opened.st_ctime_ns)
+                or not _same_file_snapshot(before, path.lstat())
+            ):
+                raise CdbError("output_integrity", "SQLite file changed before validation.")
+            magic = stream.read(len(SQLITE_MAGIC))
+            if not _same_file_snapshot(opened, os.fstat(stream.fileno())):
+                raise CdbError("output_integrity", "SQLite file changed while reading its header.")
+            if magic != SQLITE_MAGIC:
                 raise CdbError("sqlite_validation", "Decrypted payload is not a SQLite 3 database.")
         connection = sqlite3.connect(_sqlite_uri(path), uri=True)
         progress_ticks = 0
@@ -670,6 +700,8 @@ def validate_obfuscated_sqlite(path: Path, limits: ReadLimits) -> dict[str, Any]
         finally:
             connection.set_progress_handler(None, 0)
             connection.close()
+            if _is_reparse_or_symlink(path) or not _same_file_snapshot(before, path.lstat()):
+                raise CdbError("output_integrity", "SQLite file changed during validation.")
     except CdbError:
         raise
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
@@ -751,18 +783,7 @@ def _atomic_promote(
         current_stat = staged_path.lstat()
         if (
             _is_reparse_or_symlink(staged_path)
-            or not stat.S_ISREG(current_stat.st_mode)
-            or not os.path.samestat(expected_staged_stat, current_stat)
-            or (
-                expected_staged_stat.st_size,
-                expected_staged_stat.st_mtime_ns,
-                expected_staged_stat.st_ctime_ns,
-            )
-            != (
-                current_stat.st_size,
-                current_stat.st_mtime_ns,
-                current_stat.st_ctime_ns,
-            )
+            or not _same_file_snapshot(expected_staged_stat, current_stat)
         ):
             raise CdbError(
                 "atomic_output_write",
@@ -1010,6 +1031,11 @@ def inspect_cdb_v3(
             stream.write(decoded)
             stream.flush()
             os.fsync(stream.fileno())
+            written_fd_stat = os.fstat(stream.fileno())
+        # Windows may finalize write timestamps only after closing the writer.
+        written_stat = staged_output.lstat()
+        if not os.path.samestat(written_fd_stat, written_stat):
+            raise CdbError("output_integrity", "Staged SQLite file replaced after writing.")
         # Validate the staged database first, then hash the exact staged file
         # bytes (not merely the in-memory plaintext) that will be promoted.
         sqlite_summary = validate_obfuscated_sqlite(staged_output, limits)
@@ -1019,6 +1045,10 @@ def inspect_cdb_v3(
 
         staged_size, output_sha256 = _hash_staged_file(staged_output, limits)
         staged_stat = staged_output.lstat()
+        if not _same_file_snapshot(written_stat, staged_stat):
+            raise CdbError("output_integrity", "Staged SQLite file changed before hashing completed.")
+        if output_sha256 != hashlib.sha256(decoded).hexdigest():
+            raise CdbError("output_integrity", "Staged SQLite bytes differ from decoded payload.")
         if staged_size != len(decoded):
             raise CdbError("output_integrity", "Staged output size differs from authenticated decoded payload size.")
         report["output"] = {

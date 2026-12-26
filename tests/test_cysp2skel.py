@@ -89,6 +89,36 @@ def _make_skeleton_fixture(
 
 
 class CyspAnimationCountTests(unittest.TestCase):
+    def test_base_part_cannot_escape_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "cysp"
+            root.mkdir()
+            _write_cysp(root / "000000_CHARA_BASE.cysp", 0)
+            outside = Path(td) / "outside.cysp"
+            _write_cysp(outside, 1)
+            try:
+                (root / "000000_DEAR.cysp").symlink_to(outside)
+            except OSError as exc:
+                self.skipTest(str(exc))
+            with self.assertRaisesRegex(ValueError, "outside"):
+                Cysp2Skel(root, object()).get_default_base()
+
+    def test_file_and_aggregate_caps_include_cached_base(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_skeleton_fixture(root, base_count=0, common_count=0, unit_count=0)
+            converter = Cysp2Skel(root, object())
+            with patch("src.cysp2skel.MAX_CYSP_FILE_BYTES", 35), self.assertRaisesRegex(
+                ValueError, "byte limit"
+            ):
+                converter.get_default_base()
+            converter.get_default_base()
+            units = {"100101": {"motion_type": "1", "prefab_id": "100101"}}
+            with patch.object(Cysp2Skel, "_unit_class_data", units), patch(
+                "src.cysp2skel.MAX_CYSP_TOTAL_BYTES", 145
+            ), self.assertRaisesRegex(ValueError, "byte limit"):
+                converter.get_skeleton_buffer(100101)
+
     def test_base_animation_count_accepts_the_one_byte_maximum(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -161,9 +191,10 @@ class CyspAnimationCountTests(unittest.TestCase):
                 }
             }
 
-            with patch.object(Cysp2Skel, "_unit_class_data", unit_data):
-                with self.assertRaisesRegex(ValueError, r"256.*0 through 255"):
-                    converter.get_skeleton_buffer(100101)
+            with patch.object(
+                Cysp2Skel, "_unit_class_data", unit_data
+            ), self.assertRaisesRegex(ValueError, r"256.*0 through 255"):
+                converter.get_skeleton_buffer(100101)
 
 
 

@@ -920,6 +920,8 @@ class DatabaseUpdaterTests(unittest.TestCase):
                 encoding="utf-8",
             )
             previous_sidecar = updater.meta_path.read_bytes()
+            victim = root / "victim"
+            victim.write_bytes(b"keep")
             database_bytes = source_path.read_bytes()
             headers = {
                 "Content-Disposition": 'attachment; filename="PriconneMasterDatabase_10071809.db"',
@@ -938,15 +940,26 @@ class DatabaseUpdaterTests(unittest.TestCase):
                     raise PermissionError("simulated metadata activation failure")
                 return real_replace(source, destination_path)
 
-            with (
-                patch("src.db_updater._open_https_url", return_value=FakeResponse(headers, database_bytes)),
-                patch("src.db_updater.os.replace", side_effect=fail_sidecar_replace),
-            ):
-                with self.assertRaisesRegex(DatabaseUpdateError, "previous database was restored"):
-                    updater.download_and_install(remote=remote)
+            for link in ("hardlink_to", "symlink_to"):
+                with self.subTest(link=link):
+                    updater.backup_path.unlink(missing_ok=True)
+                    try:
+                        getattr(updater.backup_path, link)(victim)
+                    except OSError as exc:
+                        if link == "symlink_to":
+                            self.skipTest(str(exc))
+                        raise
+                    with (
+                        patch("src.db_updater._open_https_url", return_value=FakeResponse(headers, database_bytes)),
+                        patch("src.db_updater.os.replace", side_effect=fail_sidecar_replace),
+                    ):
+                        with self.assertRaisesRegex(DatabaseUpdateError, "previous database was restored"):
+                            updater.download_and_install(remote=remote)
 
-            self.assertEqual(destination.read_bytes(), previous_database)
-            self.assertEqual(updater.meta_path.read_bytes(), previous_sidecar)
+                    self.assertEqual(destination.read_bytes(), previous_database)
+                    self.assertEqual(victim.read_bytes(), b"keep")
+                    self.assertEqual(updater.backup_path.read_bytes(), previous_database)
+                    self.assertEqual(updater.meta_path.read_bytes(), previous_sidecar)
             self.assertTrue(DatabaseUpdater.validate_database_file(destination).valid)
             self.assertEqual(
                 list(destination.parent.glob(f".{destination.name}.*.downloading")),

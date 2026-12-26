@@ -1,10 +1,37 @@
 from __future__ import annotations
 
+import os
+import stat
 from io import BufferedReader, BytesIO, RawIOBase
 from pathlib import Path
 from typing import cast
 
 from .mdb import MDB
+
+# Charge whole CYSP inputs, including animation tables, across base and battle parts.
+MAX_CYSP_FILE_BYTES = 32 * 1024 * 1024
+MAX_CYSP_TOTAL_BYTES = 64 * 1024 * 1024
+
+
+def _read_cysp_part(path: Path, used: int, animations: int) -> tuple[bytes, int, int]:
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"CYSP input is not a regular file: {path.name}")
+    if before.st_size > MAX_CYSP_FILE_BYTES or used + before.st_size > MAX_CYSP_TOTAL_BYTES:
+        raise ValueError(f"CYSP byte limit exceeded by {path.name}")
+    with path.open("rb") as stream:
+        if not os.path.samestat(before, os.fstat(stream.fileno())):
+            raise ValueError(f"CYSP input changed during open: {path.name}")
+        stream.seek(12)
+        count = _read_cysp_animation_table(stream, source=path.name)
+        _encode_animation_count(animations + count, context=path.name)
+        remaining = before.st_size - stream.tell()
+        if remaining < 0:
+            raise ValueError(f"CYSP input changed during read: {path.name}")
+        payload = stream.read(remaining + 1)
+        if len(payload) != remaining:
+            raise ValueError(f"CYSP input changed during read: {path.name}")
+    return payload, count, used + before.st_size
 
 
 class Cysp2Skel:
@@ -14,6 +41,8 @@ class Cysp2Skel:
         "_cysp_dir",
         "mdb",
         "_current_base",
+        "_base_bytes",
+        "_default_base_bytes",
         "_current_base_animation_count",
         "_current_animation_count_index",
         "_default_base",
@@ -25,6 +54,7 @@ class Cysp2Skel:
     def __init__(self, cysp_dir: str | Path, mdb: MDB) -> None:
         self._cysp_dir = Path(cysp_dir)
         self.mdb = mdb
+        self._base_bytes = self._default_base_bytes = 0
         self._current_base: BufferedReader | None = None
         self._current_base_animation_count: int = 0
         self._current_animation_count_index: int = 0
@@ -58,44 +88,30 @@ class Cysp2Skel:
         return candidate
 
     def _get_base(self, str_id: str) -> RawIOBase:
-        base_file = self._cysp_dir / f"{str_id}_CHARA_BASE.cysp"
-        if not base_file.exists():
-            raise FileNotFoundError(
-                f"Required file not found: {base_file}. "
-                "Download the Spine assets '000000', 'common', and the target unit first (with Text conversion enabled)."
-            )
-
-        files: list[str] = [
-            f"{str_id}_{name}.cysp"
-            for name in [
-                "CHARA_BASE",
-                "DEAR",
-                "NO_WEAPON",
-                "POSING",
-                "RACE",
-                "RUN_JUMP",
-                "SMILE",
-            ]
-        ]
-
-        paths: list[Path] = [self._cysp_dir / file for file in files]
-
+        parts = ("CHARA_BASE", "DEAR", "NO_WEAPON", "POSING", "RACE", "RUN_JUMP", "SMILE")
         self._current_base_animation_count = 0
-        self._current_animation_count_index = 0
+        self._base_bytes = 0
         base = BytesIO()
-        for file in paths:
+        for part in parts:
+            path = self._resolve_cysp_input_path(str_id, f"_{part}.cysp", field_name="base ID")
             try:
-                with file.open("rb") as f:
-                    f.seek(12)
-                    count = _read_cysp_animation_table(f, source=file.name)
-                    base.write(f.read())
-                    if "CHARA_BASE.cysp" in file.name:
-                        self._current_animation_count_index = base.tell()
-                        base.write(b"\0")
-                    else:
-                        self._current_base_animation_count += count
-            except FileNotFoundError:
-                pass
+                payload, count, self._base_bytes = _read_cysp_part(
+                    path, self._base_bytes, self._current_base_animation_count
+                )
+            except FileNotFoundError as exc:
+                if part != "CHARA_BASE":
+                    continue
+                raise FileNotFoundError(
+                    f"Required file not found: {path}. "
+                    "Download the Spine assets '000000', 'common', and the target unit first "
+                    "(with Text conversion enabled)."
+                ) from exc
+            base.write(payload)
+            if part == "CHARA_BASE":
+                self._current_animation_count_index = base.tell()
+                base.write(bytes(1))
+            else:
+                self._current_base_animation_count += count
         base.seek(self._current_animation_count_index)
         base.write(
             _encode_animation_count(
@@ -110,11 +126,13 @@ class Cysp2Skel:
         """Return the default base cached for this output directory instance."""
         if self._default_base is not None:
             self._default_base.seek(0)
+            self._base_bytes = self._default_base_bytes
             self._current_base_animation_count = self._default_base_animation_count
             self._current_animation_count_index = self._default_animation_count_index
             return self._default_base
 
         self._default_base = BufferedReader(self._get_base("000000"))
+        self._default_base_bytes = self._base_bytes
         self._default_base_animation_count = self._current_base_animation_count
         self._default_animation_count_index = self._current_animation_count_index
         return self._default_base
@@ -216,15 +234,13 @@ class Cysp2Skel:
 
         skel = BytesIO()
         skel.write(self._current_base.read())
-        class_animation_count = 0
+        used = self._base_bytes
+        anim_count = self._current_base_animation_count
         for file in paths:
-            with file.open("rb") as f:
-                f.seek(12)
-                count = _read_cysp_animation_table(f, source=file.name)
-                skel.write(f.read())
-                class_animation_count += count
+            payload, count, used = _read_cysp_part(file, used, anim_count)
+            skel.write(payload)
+            anim_count += count
         skel.seek(self._current_animation_count_index)
-        anim_count = self._current_base_animation_count + class_animation_count
         skel.write(
             _encode_animation_count(
                 anim_count,
@@ -260,6 +276,7 @@ def _read_cysp_animation_count(input: BufferedReader, *, source: str) -> int:
 def _read_cysp_animation_table(input: BufferedReader, *, source: str) -> int:
     """Validate the declared animation table fits in the source CYSP file."""
     count = _read_cysp_animation_count(input, source=source)
+    _encode_animation_count(count, context=source)
     required_offset = (count + 1) * 32
     input.seek(0, 2)
     file_size = input.tell()

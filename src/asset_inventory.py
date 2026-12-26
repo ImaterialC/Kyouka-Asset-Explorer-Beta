@@ -107,7 +107,7 @@ def _local_file_integrity(
         return 0, "", ""
 
     before = path.stat()
-    md5 = hashlib.md5()
+    md5 = hashlib.md5(usedforsecurity=False)
     sha256 = hashlib.sha256()
     actual_size = 0
     with path.open("rb") as stream:
@@ -1045,7 +1045,7 @@ class AssetInventory:
                 """
                 SELECT
                     t.field_path, t.source_text,
-                    o.path_id, o.object_type, o.object_name, o.container,
+                    o.object_index, o.path_id, o.object_type, o.object_name, o.container,
                     o.script_name, o.script_namespace, o.script_assembly,
                     o.content_parser, o.content_parse_status, o.content_parse_error,
                     o.text_truncated, o.text_truncation_reason, o.payload_kind,
@@ -1069,6 +1069,7 @@ class AssetInventory:
                         f"manifest={values['manifest_name']}; "
                         f"path={values['raw_path']}; "
                         f"pool_token={values['pool_token']}; "
+                        f"object_index={values['object_index']}; "
                         f"path_id={values['path_id']}; "
                         f"object_type={values['object_type']}"
                     )
@@ -1085,6 +1086,7 @@ class AssetInventory:
                         "local_sha256": values["local_sha256"],
                         "bundle_size": values["expected_size"],
                         "local_path": values["local_path"],
+                        "object_index": values["object_index"],
                         "path_id": values["path_id"],
                         "object_type": values["object_type"],
                         "object_name": values["object_name"],

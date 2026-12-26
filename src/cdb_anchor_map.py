@@ -295,7 +295,7 @@ def _load_v1_schemas(cursor: sqlite3.Cursor) -> list[_TableSchema]:
     table_names = [
         str(row[0])
         for row in cursor.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'v1_%' ORDER BY name"
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'v1!_%' ESCAPE '!' ORDER BY name"
         ).fetchall()
     ]
     schemas: list[_TableSchema] = []
@@ -308,7 +308,7 @@ def _load_v1_schemas(cursor: sqlite3.Cursor) -> list[_TableSchema]:
             for r in sorted((r for r in pragma_rows if int(r[5] or 0) > 0), key=lambda r: int(r[5]))
         )
         all_cols = tuple(str(r[1]) for r in pragma_rows)
-        col_types = {str(r[1]): str(r[2] or "TEXT").upper() or "TEXT" for r in pragma_rows}
+        col_types = {str(r[1]): str(r[2] or "").strip().upper() or "BLOB" for r in pragma_rows}
         schemas.append(
             _TableSchema(
                 table_name=table_name,

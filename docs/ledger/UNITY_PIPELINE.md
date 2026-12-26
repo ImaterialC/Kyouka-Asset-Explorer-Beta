@@ -2,6 +2,10 @@
 
 ## Content-aware Unity inspection and extraction
 
+Local Unity loading checks an explicit non-Unity extension denylist and rejects SQLite, Coneshell, and CDB magic before calling UnityPy. Extensionless CDN bundles remain supported. TextAsset JSON fallback uses one bounded parse and reports partial extraction when invalid nested values are skipped. Story command walking enforces per-command and total argument limits, with exact-limit input reported as complete. TypeTree provider reuse revalidates file content before accepting a cached fingerprint.
+
+CYSP conversion resolves parts beneath the configured root, validates regular-file identity across open/read, and charges full file sizes including cached bases against aggregate limits. Animation counts are checked before payload reads.
+
 ### Unity object inspection
 
 **src/asset_bundle.py** uses UnityPy.load on a local bundle. `inspect_bundle_details` collects supported serialized object metadata and content summaries. Supported categories include TextAsset, Texture2D, Sprite, MonoBehaviour, and ScriptableObject. The inventory stores metadata and Japanese text fields, not raw object payloads.

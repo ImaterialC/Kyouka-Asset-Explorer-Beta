@@ -1,6 +1,6 @@
 # Kyouka Asset Explorer — Technical Ledger
 
-**Ledger revision:** 1.0.145
+**Ledger revision:** 1.0.146
 **Application version:** `src/__init__.py` is authoritative.  
 **Repository:** `ImaterialC/Kyouka-Asset-Explorer-Beta`
 
@@ -24,6 +24,8 @@ The ledger records **current implementation contracts**: architecture, module bo
 Do not add wishlists, speculative ideas, current bug backlogs, or narratives of old defects to this ledger. Keep historical material in the history archive and verify current behavior against source and tests.
 
 ## Current revision
+
+**1.0.146 — Unity/G-07, parser, CYSP, and CDB safety.** Local Unity entry points reject forbidden extensions and container magic before UnityPy; Story and JSON traversal budgets stop before excess decoding; CYSP reads enforce containment and byte/count limits; SQLite validation and staged promotion bind file identity and digest. See [Unity pipeline](docs/ledger/UNITY_PIPELINE.md) and [Master DB](docs/ledger/MASTER_DB.md).
 
 **1.0.144 — Headless Master DB update CLI.** `ensure_latest_detailed()` returns structured update results; `--update-master-db` supports JSON output, force, check-only, and bounded lock waits. See [Master DB](docs/ledger/MASTER_DB.md#headless-master-db-update-contract).
 

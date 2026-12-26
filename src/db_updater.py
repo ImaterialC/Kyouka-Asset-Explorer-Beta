@@ -466,6 +466,24 @@ def _master_db_update_lock(
         _MASTER_DB_UPDATE_THREAD_LOCK.release()
 
 
+def _write_atomic_backup(source: Path, backup_path: Path) -> None:
+    """Replace the backup entry without ever opening a planted link for writing."""
+    if backup_path.is_dir():
+        raise IsADirectoryError(backup_path)
+    fd, name = tempfile.mkstemp(
+        prefix=f".{backup_path.name}.", suffix=".bak.tmp", dir=backup_path.parent
+    )
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as dst, source.open("rb") as src:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+            dst.flush()
+            os.fsync(dst.fileno())
+        os.replace(staged, backup_path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def _create_unique_staging_path(destination: Path, *, suffix: str) -> Path:
     """Create a unique staging file next to its destination for atomic promotion."""
     descriptor, filename = tempfile.mkstemp(
@@ -1806,7 +1824,7 @@ class DatabaseUpdater:
                     if self.validate_database_file(
                         self.db_path, min_tables=MIN_DERIVED_TABLES
                     ).valid:
-                        shutil.copy2(self.db_path, self.backup_path)
+                        _write_atomic_backup(self.db_path, self.backup_path)
                 except OSError:
                     pass
             if previous_prov_exists:
@@ -2055,7 +2073,7 @@ class DatabaseUpdater:
                 _raise_if_cancelled(cancel_event)
                 if previous_database_exists:
                     # Keep the old, known-good database as the user's recovery backup.
-                    shutil.copy2(self.db_path, self.backup_path)
+                    _write_atomic_backup(self.db_path, self.backup_path)
                 _raise_if_cancelled(cancel_event)
                 os.replace(temporary, self.db_path)
                 try:

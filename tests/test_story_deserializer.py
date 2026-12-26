@@ -3,11 +3,38 @@ from __future__ import annotations
 import base64
 import struct
 import unittest
+from unittest.mock import patch
 
+import src.story_deserializer as story
 from src.story_deserializer import CommandId, deserialize_story, deserialize_story_raw
 
 
 class StoryDeserializerTruncationTests(unittest.TestCase):
+    def test_streaming_argument_and_field_caps_stop_before_excess_decodes(self) -> None:
+        arg = struct.pack(">i", 4) + b"eA=="
+        opcode = struct.pack(">H", CommandId.PRINT.value)
+        one = opcode + arg + bytes(4)
+        many = opcode + arg * 5000 + bytes(4)
+        for data, limits, calls, reason in (
+            (many, {"max_arguments_per_command": 64}, 64, "max_arguments"),
+            (one + many, {"max_total_arguments": 3}, 3, "max_arguments"),
+            (many, {"max_fields": 1}, 2, "max_fields"),
+        ):
+            with patch.object(story, "_decode_story_argument_strict",
+                              wraps=story._decode_story_argument_strict) as decode:
+                result = story.extract_story_command_texts(
+                    data, collect_commands=False, include_non_japanese=True, **limits
+                )
+            self.assertEqual(decode.call_count, calls)
+            self.assertEqual(result.truncation_reasons, (reason,))
+            self.assertFalse(result.total_commands_exact)
+            self.assertFalse(result.commands)
+        exact = story.extract_story_command_texts(
+            one, max_arguments_per_command=1, max_total_arguments=1, max_fields=1,
+            include_non_japanese=True, collect_commands=False,
+        )
+        self.assertFalse(exact.truncated)
+
     def test_truncated_positive_argument_length_raises_instead_of_dropping_command(self) -> None:
         # Command 6 is PRINT. The argument declares five bytes but only two remain.
         sample = struct.pack(">H", CommandId.PRINT.value)

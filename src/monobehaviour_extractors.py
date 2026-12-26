@@ -383,7 +383,7 @@ def _read_linked_material_meta(
         return None
     if pptr_key in cache:
         return cache[pptr_key]
-    mat_obj = raw_objects.get(pptr_key) or raw_objects.get(("", pptr_key[1]))
+    mat_obj = raw_objects.get(pptr_key)
     if mat_obj is None:
         cache[pptr_key] = None
         return None
@@ -430,7 +430,7 @@ def _read_linked_gameobject_meta(
         return None
     if pptr_key in cache:
         return cache[pptr_key]
-    go_obj = raw_objects.get(pptr_key) or raw_objects.get(("", pptr_key[1]))
+    go_obj = raw_objects.get(pptr_key)
     if go_obj is None:
         cache[pptr_key] = None
         return None
@@ -1392,10 +1392,7 @@ def _derive_prospective_uiatlas_meta(
 
     main_tex_obj: Any = None
     if mat_meta is not None and mat_meta.main_tex_key is not None:
-        main_tex_obj = (
-            raw_objects.get(mat_meta.main_tex_key)
-            or raw_objects.get(("", mat_meta.main_tex_key[1]))
-        )
+        main_tex_obj = raw_objects.get(mat_meta.main_tex_key)
     main_tex_name = _peek_object_name(main_tex_obj) if main_tex_obj is not None else ""
 
     sole_tex_obj = texture_objects[0] if len(texture_objects) == 1 else None
@@ -1506,10 +1503,7 @@ def _build_uiatlas_payload(
     # Resolve Texture2D via material._MainTex first, before naming fallback.
     resolved_tex: _TextureInfo | None = None
     if mat_meta is not None and mat_meta.main_tex_key is not None:
-        resolved_tex = (
-            textures_by_key.get(mat_meta.main_tex_key)
-            or textures_by_key.get(("", mat_meta.main_tex_key[1]))
-        )
+        resolved_tex = textures_by_key.get(mat_meta.main_tex_key)
 
     explicit_name = _bounded_str(
         tree.get("m_Name") or _mapping_or_attr(data, "m_Name", ""),
@@ -1817,7 +1811,7 @@ def extract_monobehaviour_structures(
 
     monobehaviours: list[tuple[int, Any]] = []
     raw_objects: dict[tuple[str, int], Any] = {}
-    texture_objects: list[Any] = []
+    texture_objects: dict[str, list[Any]] = {}
     hierarchy_resolver = UnityHierarchyResolver()
 
     inspected = 0
@@ -1838,33 +1832,30 @@ def extract_monobehaviour_structures(
         path_id = _object_path_id(obj)
         if path_id:
             raw_objects[(sf_name, path_id)] = obj
-            raw_objects.setdefault(("", path_id), obj)
         if obj_type == "MonoBehaviour":
             monobehaviours.append((inspected, obj))
         elif obj_type == "Texture2D":
-            texture_objects.append(obj)
+            texture_objects.setdefault(sf_name, []).append(obj)
         elif obj_type in {"GameObject", "Transform", "RectTransform"}:
             hierarchy_resolver.register_object(obj)
 
     if not monobehaviours:
         return 0, 0, errors
 
-    textures_loaded = False
+    textures_loaded: set[str] = set()
     textures_by_key: dict[tuple[str, int], _TextureInfo] = {}
-    textures_list: list[_TextureInfo] = []
+    textures_list: dict[str, list[_TextureInfo]] = {}
 
-    def _ensure_textures_loaded() -> None:
-        nonlocal textures_loaded
-        if textures_loaded:
+    def _ensure_textures_loaded(sf: str) -> None:
+        if sf in textures_loaded:
             return
-        textures_loaded = True
-        for tex_obj in texture_objects:
+        textures_loaded.add(sf)
+        for tex_obj in texture_objects.get(sf, []):
             tex_info = _read_texture_info(tex_obj)
             if tex_info is not None:
-                textures_list.append(tex_info)
+                textures_list.setdefault(sf, []).append(tex_info)
                 if tex_info.path_id:
                     textures_by_key[(tex_info.sf_name, tex_info.path_id)] = tex_info
-                    textures_by_key.setdefault(("", tex_info.path_id), tex_info)
 
     should_overwrite = settings.overwrite if settings is not None else False
     material_cache: dict[tuple[str, int], _LinkedObjectMeta | None] = {}
@@ -2007,7 +1998,7 @@ def extract_monobehaviour_structures(
                     sf_name=sf_name,
                     mb_container=mb_container,
                     raw_objects=raw_objects,
-                    texture_objects=texture_objects,
+                    texture_objects=texture_objects.get(sf_name, []),
                     material_cache=material_cache,
                     gameobject_cache=gameobject_cache,
                 )
@@ -2062,7 +2053,7 @@ def extract_monobehaviour_structures(
                         skipped += 1
                         continue
 
-            _ensure_textures_loaded()
+            _ensure_textures_loaded(sf_name)
             built = _build_uiatlas_payload(
                 tree=tree,
                 data=data,
@@ -2071,7 +2062,7 @@ def extract_monobehaviour_structures(
                 path_id=path_id,
                 raw_objects=raw_objects,
                 textures_by_key=textures_by_key,
-                textures_list=textures_list,
+                textures_list=textures_list.get(sf_name, []),
                 material_cache=material_cache,
                 gameobject_cache=gameobject_cache,
                 on_log=on_log,

@@ -109,6 +109,23 @@ class TypeTreeProviderTests(unittest.TestCase):
             self.assertIsNotNone(gen.get_nodes_up("Assembly-CSharp.dll", "Elements.CustomUILabel"))
             self.assertIsNotNone(gen.get_nodes_up("Assembly-CSharp", "Elements.CustomUILabel"))
 
+    def test_same_stamp_provider_rewrite_refreshes_definitions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "types.json"
+            data = json.dumps({"definitions": [{
+                "assembly": "Assembly-CSharp", "fullname": "Elements.Label",
+                "nodes": _sample_nodes("old"),
+            }]}).encode()
+            path.write_bytes(data)
+            before = load_typetree_provider(path, strict=True)
+            self.assertIs(before, load_typetree_provider(path, strict=True))
+            stamp = path.stat()
+            path.write_bytes(data.replace(b'"old"', b'"new"'))
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            after = load_typetree_provider(path, strict=True)
+            self.assertNotEqual(before.typetree_fingerprint, after.typetree_fingerprint)
+            self.assertEqual(next(iter(after._json_definitions.values()))[-1]["m_Name"], "new")
+
     def test_json_provider_rejects_duplicate_definitions_and_invalid_nodes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             dup_path = Path(td) / "dup.json"

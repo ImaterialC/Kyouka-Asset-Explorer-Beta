@@ -372,6 +372,8 @@ def extract_story_command_texts(
     max_fields: int | None = None,
     max_text_length: int | None = None,
     collect_commands: bool = True,
+    max_arguments_per_command: int | None = 1_024,
+    max_total_arguments: int | None = 2_000_000,
 ) -> StoryTextExtractionResult:
     """Stream-parse binary Story payloads losslessly under explicit bounds.
 
@@ -399,6 +401,7 @@ def extract_story_command_texts(
     structural_warnings: list[str] = []
     truncation_reasons: set[str] = set()
 
+    total_arguments = 0
     total_commands = 0
     total_commands_exact = True
     japanese_command_count = 0
@@ -435,6 +438,9 @@ def extract_story_command_texts(
         terminator_seen = False
         malformed_record = False
         arg_idx = 0
+        jp_arg_indices: list[int] = []
+        has_japanese = False
+        emitted_in_cmd = 0
 
         while fs + 4 <= total_len:
             length_offset = fs
@@ -452,23 +458,32 @@ def extract_story_command_texts(
                 _add_structural_warning(msg)
                 malformed_record = True
                 break
+            if (
+                max_arguments_per_command is not None and arg_idx >= max_arguments_per_command
+            ) or (max_total_arguments is not None and total_arguments >= max_total_arguments):
+                truncation_reasons.add("max_arguments")
+                total_commands_exact = False
+                stop_stream = True
+                break
+            total_arguments += 1
             if fs + length > total_len:
-                remaining_bytes = bytes(view[fs:total_len])
                 msg = (
                     f"eof_mid_record: command[{total_commands}] (id={raw_index}) "
                     f"at offset {fs}: declared {length} byte(s), "
-                    f"only {len(remaining_bytes)} remain"
+                    f"only {total_len - fs} remain"
                 )
                 record_warnings.append(msg)
                 _add_structural_warning(msg)
-                raw_anomalies.append((arg_idx, remaining_bytes.hex()))
+                if collect_commands and (max_raw_arg_bytes is None or total_len - fs <= max_raw_arg_bytes):
+                    raw_anomalies.append((arg_idx, view[fs:total_len].hex()))
                 fs = total_len
                 malformed_record = True
                 break
 
             if max_raw_arg_bytes is not None and length > max_raw_arg_bytes:
                 fs += length
-                decoded_args.append("")
+                if collect_commands:
+                    decoded_args.append("")
                 oversized_text_count += 1
                 truncation_reasons.add("max_text_length")
                 arg_idx += 1
@@ -477,16 +492,44 @@ def extract_story_command_texts(
             arg_bytes = bytes(view[fs : fs + length])
             fs += length
             text, arg_warnings, had_anomaly = _decode_story_argument_strict(arg_bytes)
-            decoded_args.append(text)
-            if arg_warnings:
-                for warning_code in arg_warnings:
-                    record_warnings.append(f"arg[{arg_idx}]:{warning_code}")
-                    decode_warning_count += 1
-            if had_anomaly:
-                raw_anomalies.append((arg_idx, arg_bytes.hex()))
+            decode_warning_count += len(arg_warnings)
+            if collect_commands:
+                decoded_args.append(text)
+                record_warnings.extend(f"arg[{arg_idx}]:{code}" for code in arg_warnings)
+                if had_anomaly:
+                    raw_anomalies.append((arg_idx, arg_bytes.hex()))
+            current_arg_idx = arg_idx
             arg_idx += 1
+            is_jp = contains_japanese_text(text)
+            if is_jp:
+                has_japanese = True
+                if collect_commands:
+                    jp_arg_indices.append(current_arg_idx)
+            if stop_stream or not (is_jp or (include_non_japanese and text)):
+                continue
+            if text_limit is not None and len(text) > text_limit:
+                oversized_text_count += 1
+                truncation_reasons.add("max_text_length")
+                continue
+            if field_limit is not None and len(text_fields) >= field_limit:
+                truncation_reasons.add("max_fields")
+                total_commands_exact = False
+                stop_stream = True
+                if collect_commands:
+                    # Finish this bounded record for lossless command consumers.
+                    continue
+                break
+            text_fields.append(
+                UnityTextField(
+                    field_path=f"story[{total_commands}].arguments[{current_arg_idx}]",
+                    source_text=text,
+                )
+            )
+            emitted_in_cmd += 1
 
-        if not terminator_seen and not malformed_record:
+        if stop_stream and not emitted_in_cmd and ("max_fields" in truncation_reasons or not arg_idx):
+            break
+        if not stop_stream and not terminator_seen and not malformed_record:
             remaining = total_len - fs
             if 0 < remaining < 4:
                 msg = (
@@ -504,7 +547,7 @@ def extract_story_command_texts(
                 record_warnings.append(msg)
                 _add_structural_warning(msg)
 
-        if not decoded_args and not terminator_seen and not malformed_record:
+        if not arg_idx and not terminator_seen and not malformed_record:
             # Bare 2-byte trailing opcode with no arguments and no terminator.
             break
 
@@ -514,38 +557,6 @@ def extract_story_command_texts(
             cmd_id_enum = CommandId.UNKNOWN
         cmd_name = cmd_id_enum.name
         is_unknown = cmd_id_enum == CommandId.UNKNOWN or cmd_name.startswith("UNKNOWN_")
-
-        jp_arg_indices: list[int] = []
-        hit_field_limit = False
-        emitted_in_cmd = 0
-        for current_arg_idx, arg_text in enumerate(decoded_args):
-            is_jp = contains_japanese_text(arg_text)
-            if is_jp:
-                jp_arg_indices.append(current_arg_idx)
-            wants_emit = is_jp or (include_non_japanese and arg_text != "")
-            if not wants_emit:
-                continue
-            if text_limit is not None and len(arg_text) > text_limit:
-                oversized_text_count += 1
-                truncation_reasons.add("max_text_length")
-                continue
-            if field_limit is not None and len(text_fields) >= field_limit:
-                truncation_reasons.add("max_fields")
-                total_commands_exact = False
-                hit_field_limit = True
-                break
-            text_fields.append(
-                UnityTextField(
-                    field_path=f"story[{total_commands}].arguments[{current_arg_idx}]",
-                    source_text=arg_text,
-                )
-            )
-            emitted_in_cmd += 1
-
-        if hit_field_limit:
-            stop_stream = True
-            if emitted_in_cmd == 0:
-                break
 
         command_key = f"{cmd_id_enum.value}:{cmd_name}"
         if command_key in command_id_counts:
@@ -563,7 +574,7 @@ def extract_story_command_texts(
             else:
                 command_id_counts_truncated = True
 
-        if jp_arg_indices:
+        if has_japanese:
             japanese_command_count += 1
 
         if collect_commands:
