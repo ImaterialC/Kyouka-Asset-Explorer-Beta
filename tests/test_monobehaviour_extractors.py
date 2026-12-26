@@ -19,7 +19,10 @@ from src.asset_bundle import AssetBundle
 from src.bundle_content_index import BundleContentProfile
 from src.config import DownloadMode, RuntimeSettings
 from src.derivative_layout import DERIVATIVE_LAYOUT_FILENAME
-from src.monobehaviour_extractors import extract_lipsyncothers_records
+from src.monobehaviour_extractors import (
+    extract_lipsyncothers_records,
+    extract_monobehaviour_structures,
+)
 
 
 def _make_monoscript(
@@ -363,7 +366,7 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
                 "Texture2D",
                 "SharedAtlas",
                 path_id=10,
-                container="assets/_elementsresources/resources/atlasngui/shared/sharedatlas.png",
+                # Use the bundle directory for both atlas outputs so their names collide.
                 assets_file=SimpleNamespace(name="CAB-1"),
                 tex_width=256,
                 tex_height=256,
@@ -466,6 +469,37 @@ class MonoBehaviourExtractorTests(unittest.TestCase):
             warn_msgs = [msg for lvl, msg in logs if lvl == "warn"]
             self.assertEqual(len(warn_msgs), 2)
             self.assertTrue(all(len(msg) <= 300 for msg in warn_msgs))
+
+    def test_atlas_ignores_foreign_material_and_same_named_texture(self) -> None:
+        other = SimpleNamespace(name="CAB-B")
+        atlas = FakeUnityObject(
+            "MonoBehaviour", "OrphanAtlas", path_id=50, script_name="UIAtlas",
+            assets_file=SimpleNamespace(name="CAB-A"),
+            typetree={
+                "m_Name": "OrphanAtlas", "material": {"m_FileID": 0, "m_PathID": 20},
+                "mSprites": [_sprite("btn", 10, 20, 30, 40)],
+            },
+        )
+        material = FakeUnityObject(
+            "Material", "Other", path_id=20, assets_file=other,
+            typetree={"m_SavedProperties": {"m_TexEnvs": [
+                ("_MainTex", {"m_Texture": {"m_FileID": 0, "m_PathID": 10}})
+            ]}},
+        )
+        texture = FakeUnityObject(
+            "Texture2D", "OrphanAtlas", path_id=10, assets_file=other, tex_width=64, tex_height=64,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            result = extract_monobehaviour_structures(
+                env=FakeUnityEnvironment([atlas, material, texture]), bundle_name="atlas.unity3d",
+                bundle_path=root / "atlas.unity3d", bundle_raw_path="a/atlas.unity3d", base_dir=root,
+                settings=RuntimeSettings(output_dir=str(root), enable_convert=True, convert_images=True),
+            )
+            self.assertEqual(result, (1, 0, []))
+            payload = json.loads(next(root.rglob("*.atlas.json")).read_text(encoding="utf-8"))
+            self.assertIsNone(payload["texture_name"])
+            self.assertEqual(material.read_calls, 0)
 
     def test_missing_texture_dimensions_emits_null_dims_and_derived_uv(self) -> None:
         with tempfile.TemporaryDirectory() as td:

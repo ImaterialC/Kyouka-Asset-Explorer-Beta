@@ -5,7 +5,7 @@ import inspect
 import json
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .asset_inventory import UnityTextField
@@ -58,6 +58,7 @@ class TextExtractionResult:
     visited_nodes: int = 0
     oversized_text_count: int = 0
     depth_truncated_count: int = 0
+    json_error: str = ""
 
 
 def bounded_field_path(path: str, max_len: int = 600) -> str:
@@ -224,6 +225,33 @@ def decode_text_asset_payload(value: Any) -> str | None:
     return None
 
 
+def safe_parse_json_text(decoded: str, *, max_depth: int) -> tuple[Any, str]:
+    """Leave shallow truncation to the walker, but bound decoder recursion separately."""
+    cap = min(256, max(64, int(max_depth) + 8))
+    depth = 0
+    quoted = escaped = False
+    for char in decoded:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted:
+            if char in "[{":
+                depth += 1
+                if depth > cap:
+                    return None, "json_depth_limit"
+            elif char in "]}":
+                depth -= 1
+    try:
+        return json.loads(decoded), ""
+    except (RecursionError, MemoryError):
+        return None, "json_depth_limit"
+    except ValueError:
+        return None, "malformed_json"
+
+
 def extract_text_asset_fields_detailed(
     value: Any,
     *,
@@ -234,12 +262,9 @@ def extract_text_asset_fields_detailed(
     decoded = decode_text_asset_payload(value)
     if not decoded:
         return TextExtractionResult(fields=())
-    stripped = decoded.lstrip()
-    if stripped.startswith(("{", "[")):
-        try:
-            payload = json.loads(decoded)
-        except (json.JSONDecodeError, UnicodeError, ValueError):
-            payload = None
+    error = ""
+    if decoded.lstrip().startswith(("{", "[")):
+        payload, error = safe_parse_json_text(decoded, max_depth=bounds.max_depth)
         if isinstance(payload, (Mapping, list, tuple)):
             json_result = extract_japanese_text_fields_detailed(
                 payload,
@@ -249,11 +274,17 @@ def extract_text_asset_fields_detailed(
             )
             if json_result.fields or json_result.truncated or not contains_japanese_text(decoded):
                 return json_result
-    return extract_japanese_text_fields_detailed(
+    result = extract_japanese_text_fields_detailed(
         {"m_Script": decoded},
         bounds=bounds,
         include_non_japanese=include_non_japanese,
     )
+    if error == "json_depth_limit":
+        return replace(
+            result, truncated=True, json_error=error,
+            truncation_reasons=(*result.truncation_reasons, error),
+        )
+    return replace(result, json_error=error) if error else result
 
 
 def extract_text_asset_fields(

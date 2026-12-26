@@ -30,6 +30,9 @@ from src.bundle_content_index import (
     classify_text_asset_name,
     sniff_text_asset_payload,
 )
+from src.config import ManifestType
+from src.files import CdbFile
+from src.manifests.manifest import Manifest
 from src.coneshell_v3 import ReadLimits, SQLITE_MAGIC, V3_MAGIC
 from src.monobehaviour_extractors import (
     MAX_SUBTITLE_RECORDS,
@@ -290,6 +293,60 @@ class StoryDeserializerStreamingTests(unittest.TestCase):
 
 
 class UnityTextBoundsAndTypeTreeTests(unittest.TestCase):
+    def test_non_unity_manifest_routes_and_load_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch("src.asset_bundle.UnityPy") as unity:
+            root = Path(td)
+            names = ("other.CdB", "other.cdb.sig", "other.SIG")
+            manifest = Manifest("test_assetmanifest", "pool", 1, ManifestType.ASSET, base_dir=root)
+            manifest.path.parent.mkdir(parents=True, exist_ok=True)
+            manifest.path.write_text(
+                "".join(f"a/{name},{'a' * 32},09a0933e0a0055cd,0,4\n" for name in names),
+                encoding="utf-8",
+            )
+            with mock.patch.object(Manifest, "download"):
+                self.assertEqual([type(item) for item in manifest._read()], [CdbFile] * 3)
+            for name in (*names, "x.db", "x.sqlite", "x.db3", "x.sqlite3"):
+                with self.assertRaisesRegex(ValueError, "non-Unity"):
+                    AssetBundle.from_local(root / name)
+            path = root / "mask.unity3d"
+            path.write_bytes(b"fake")
+            with self.assertRaisesRegex(ValueError, "non-Unity"):
+                AssetBundle("a/x.sig", "tok", local_path=path)._read(auto_download=False)
+            bundle = AssetBundle.from_local(path)
+            for magic in (SQLITE_MAGIC, *(struct.pack("<I", n) for n in (
+                V2_MAGIC, V3_MAGIC, V4_MAGIC, CDB_0004_MAGIC
+            ))):
+                path.write_bytes(magic)
+                with self.assertRaisesRegex(ValueError, "non-Unity"):
+                    bundle._read()
+                with self.assertRaisesRegex(ValueError, "non-Unity"):
+                    bundle.inspect_bundle_details()
+                self.assertIn("non-Unity", bundle.extract_matching()[2][0])
+            unity.load.assert_not_called()
+
+    def test_deep_json_is_partial_and_extensionless_bundle_keeps_sibling(self) -> None:
+        deep = "[" * 10000 + "0" + "]" * 10000
+        with mock.patch("src.unity_text.json.loads", side_effect=AssertionError):
+            result = extract_text_asset_fields_detailed(deep, include_non_japanese=True)
+        self.assertTrue(result.truncated)
+        self.assertIn("json_depth_limit", result.truncation_reasons)
+        quoted = json.dumps({"t": '"\\' + "[" * 500 + JP_HELLO}, ensure_ascii=False)
+        objects = [
+            _make_fake_object(
+                obj_type="TextAsset", path_id=i, data={"m_Name": "text.json", "m_Script": text}
+            )
+            for i, text in enumerate((deep, quoted), 1)
+        ]
+        with tempfile.TemporaryDirectory() as td, mock.patch("src.asset_bundle.UnityPy") as unity:
+            path = Path(td) / "extensionless"
+            path.write_bytes(b"fake-bundle")
+            unity.load.return_value = SimpleNamespace(objects=objects)
+            summary, rows = AssetBundle.from_local(path).inspect_bundle_details()
+            self.assertEqual(summary.scan_status, "partial")
+            self.assertEqual(rows[0].content_parse_status, "partial")
+            self.assertIn("json_depth_limit", rows[0].text_truncation_reason)
+            self.assertEqual(rows[1].japanese_texts[0].field_path, "m_Script.t")
+
     def test_exact_vs_overflow_bounds_and_full_path_identity(self) -> None:
         # Exact field limit == 2 -> truncated False
         exact = extract_japanese_text_fields_detailed(

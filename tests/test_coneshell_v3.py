@@ -109,7 +109,7 @@ def make_sqlite_bytes(tmp_path: Path) -> bytes:
     try:
         connection.execute("CREATE TABLE v1_fixture (id INTEGER PRIMARY KEY, text TEXT)")
         connection.execute("CREATE INDEX ix_v1_fixture_text ON v1_fixture(text)")
-        connection.execute("INSERT INTO v1_fixture(text) VALUES (?)", ("ヒヨリ",))
+        connection.execute("INSERT INTO v1_fixture(text) VALUES (?)", ("\u30d2\u30e8\u30ea",))
         connection.execute("ANALYZE")
         connection.commit()
     finally:
@@ -472,7 +472,7 @@ class ConeshellV3ReaderTests(unittest.TestCase):
             database = make_sqlite_bytes(tmp_path)
             source = tmp_path / "input.cdb"
             cert = tmp_path / "cert.bin"
-            output_name = "Unicode 空白 # output.sqlite" if os.name == "nt" else "Unicode 空白 #? output.sqlite"
+            output_name = "Unicode \u7a7a\u767d # output.sqlite" if os.name == "nt" else "Unicode \u7a7a\u767d #? output.sqlite"
             output = tmp_path / output_name
             source.write_bytes(make_v3_cdb(database, self.private_key))
             cert.write_bytes(self.certificate)
@@ -803,6 +803,25 @@ class ConeshellV3ReaderTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as exc:
                 cv.main(["--not-an-option"])
         self.assertEqual(exc.exception.code, 64)
+
+    def test_same_bytes_staged_file_replacement_blocks_promotion(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            payload = make_sqlite_bytes(root)
+            source, output = root / "input.cdb", root / "output.sqlite"
+            source.write_bytes(make_v3_cdb(payload, self.private_key))
+            hash_file = cv._hash_staged_file
+
+            def swap(path, limits):
+                other = root / "other.sqlite"
+                other.write_bytes(payload)
+                os.replace(other, path)
+                return hash_file(path, limits)
+
+            with patch.object(cv, "_hash_staged_file", swap):
+                report = cv.inspect_cdb_v3(source, output, skip_signature=True)
+            self.assertEqual(report["first_failed_stage"], "output_integrity")
+            self.assertFalse(output.exists())
 
     def test_staged_output_is_hashed_from_disk_before_promotion(self) -> None:
         with tempfile.TemporaryDirectory() as td:

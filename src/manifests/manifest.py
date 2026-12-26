@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path, PurePosixPath
 
 from ..abc.abstract_manifest_file import AbstractManifestFile
@@ -13,11 +12,6 @@ from .abstract_manifest import AbstractManifest, parse_manifest_row
 
 
 _LOGGER = logging.getLogger(__name__)
-
-_CDB_RAW_TARGET = re.compile(
-    r"^masterdata_master_.*\.cdb(?:\.sig)?$",
-    re.IGNORECASE,
-)
 
 
 class Manifest(
@@ -76,7 +70,7 @@ class Manifest(
                 continue
             path, content_md5, pool_token, size = parsed
             basename = PurePosixPath(path.replace("\\", "/")).name
-            if _CDB_RAW_TARGET.fullmatch(basename):
+            if basename.casefold().endswith((".cdb", ".sig")):
                 try:
                     files.append(
                         CdbFile(

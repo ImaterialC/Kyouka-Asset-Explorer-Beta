@@ -262,6 +262,22 @@ class AssetInventoryTests(unittest.TestCase):
                 ["original_index"],
             )
 
+    def test_duplicate_cab_path_ids_have_distinct_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            inventory = AssetInventory(root / "inventory.sqlite3")
+            record = UnityObjectRecord(
+                path_id=7, object_type="TextAsset",
+                japanese_texts=(UnityTextField("m_Script", "\u30ad"),),
+            )
+            inventory.index_bundle(
+                truth_version=1, manifest_name="m", raw_path="a/sample",
+                original_name="sample", content_hash="token", expected_size=4,
+                local_path=root / "sample", objects=[record, record],
+            )
+            entries = list(inventory.iter_japanese_text_entries())
+            self.assertEqual(len({entry["entry_id"] for entry in entries}), 2)
+
     def test_indexes_and_exports_japanese_fields_with_exact_unity_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

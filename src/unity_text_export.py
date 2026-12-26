@@ -18,7 +18,6 @@ import hashlib
 import json
 import os
 import stat
-import struct
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -28,9 +27,19 @@ from typing import Any, TextIO
 
 from . import __version__
 from .asset_bundle import (
+    CDB_0004_MAGIC as CDB_0004_MAGIC,  # noqa: PLC0414
+)
+from .asset_bundle import (
     MAX_BUNDLE_JAPANESE_TEXT_BYTES,
     BundleInspectionLimitError,
     _get_unitypy,
+    _sniff_forbidden_magic,
+)
+from .asset_bundle import (
+    V2_MAGIC as V2_MAGIC,  # noqa: PLC0414
+)
+from .asset_bundle import (
+    V4_MAGIC as V4_MAGIC,  # noqa: PLC0414
 )
 from .bundle_content_index import (
     BundleContentProfile,
@@ -42,8 +51,6 @@ from .cdb_full_extract import _sanitize_no_jp
 from .coneshell_v3 import (
     CdbError,
     ReadLimits,
-    SQLITE_MAGIC,
-    V3_MAGIC,
     _atomic_promote,
     _canonical,
     _ensure_distinct_paths,
@@ -88,9 +95,6 @@ FORBIDDEN_NON_UNITY_EXTENSIONS = frozenset(
     {".cdb", ".sig", ".db", ".sqlite", ".sqlite3", ".db3"}
 )
 VALID_EXPORT_FORMATS = frozenset({"csv", "tsv", "json", "all"})
-V2_MAGIC = 0x02007ADA  # Little-endian wire bytes: DA 7A 00 02
-V4_MAGIC = 0x04007ADA  # Little-endian wire bytes: DA 7A 00 04
-CDB_0004_MAGIC = 0xB86F4E76  # Little-endian wire bytes: 76 4E 6F B8
 _MAX_UNPARSED_CLASS_KEYS = 100
 
 
@@ -189,28 +193,6 @@ def _check_non_unity_extension(path: Path) -> str | None:
         return f"forbidden_extension:{suffix}"
     if suffix not in ALLOWED_UNITY_EXTENSIONS:
         return f"unsupported_extension:{suffix or '(none)'}"
-    return None
-
-
-def _sniff_forbidden_magic(path: Path) -> str | None:
-    """Inspect leading file magic bytes before calling UnityPy.load()."""
-    try:
-        with path.open("rb") as stream:
-            header = stream.read(16)
-    except OSError as exc:
-        return f"header_read_error:{type(exc).__name__}"
-    if header.startswith(SQLITE_MAGIC):
-        return "forbidden_magic:sqlite3"
-    if len(header) >= 4:
-        magic_le = int(struct.unpack("<I", header[:4])[0])
-        if magic_le == V2_MAGIC:
-            return "forbidden_magic:coneshell_v2"
-        if magic_le == V3_MAGIC:
-            return "forbidden_magic:coneshell_v3"
-        if magic_le == V4_MAGIC:
-            return "forbidden_magic:coneshell_v4"
-        if magic_le == CDB_0004_MAGIC:
-            return "forbidden_magic:cdb_0004"
     return None
 
 
@@ -1168,16 +1150,13 @@ def export_unity_bundle_texts(
                                     text_decode_failures += 1
                                     bundle_status = "partial"
                                 continue
-                            if sniffed == TextAssetPayloadKind.JSON and decoded_text:
-                                try:
-                                    json.loads(decoded_text)
-                                except (json.JSONDecodeError, UnicodeError, ValueError):
-                                    bundle_status = "partial"
                             ta_res = extract_text_asset_fields_detailed(
                                 decoded_text,
                                 bounds=CORPUS_EXTRACTION_BOUNDS,
                                 include_non_japanese=include_non_japanese,
                             )
+                            if ta_res.json_error:
+                                bundle_status = "partial"
                             if ta_res.truncated:
                                 truncated_objects += 1
                                 truncation_reasons_set.update(ta_res.truncation_reasons)

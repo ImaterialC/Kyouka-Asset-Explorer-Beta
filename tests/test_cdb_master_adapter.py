@@ -18,6 +18,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 import src.cdb_anchor_map as cam
 import src.cdb_master_adapter as cma
 import src.cli as cli_module
@@ -59,6 +61,8 @@ from src.metadata_catalog import MetadataCatalog
 from tests.test_coneshell_v3 import (
     REAL_0003_CDB,
     _resolve_cdb_sample_path,
+    make_sqlite_bytes,
+    make_v3_cdb,
 )
 
 SKILL_EXTENSIONS = {
@@ -553,6 +557,47 @@ def _build_synthetic_obfuscated_db(
 
 
 class CdbMasterAdapterTests(unittest.TestCase):
+    def test_literal_v1_prefix_and_untyped_projection_preserve_integer(self) -> None:
+        with closing(sqlite3.connect(":memory:")) as src, closing(sqlite3.connect(":memory:")) as dst:
+            src.execute("CREATE TABLE v1_fixture(id INTEGER PRIMARY KEY, val)")
+            src.execute("INSERT INTO v1_fixture VALUES(1, 42)")
+            src.execute("CREATE TABLE v1X_decoy(id INTEGER)")
+            schema, = cam._load_v1_schemas(src.cursor())
+            self.assertEqual(schema.col_types["val"], "BLOB")
+            spec = TableAnchorSpec(
+                logical_name="sample", category="test", min_cols=2, min_int_cols=1,
+                min_text_cols=0, pk_arity=1, key_column="id", primary_anchor_key="id",
+                primary_anchor_text="val", export_fields=(), column_anchors={},
+            )
+            cma._copy_projection(src, dst, spec, {
+                "canonical_table": schema.table_name, "columns": {"id": "id", "val": "val"},
+                "column_types": schema.col_types, "pk_cols": schema.pk_cols, "row_count": 1,
+            })
+            self.assertEqual(dst.execute("SELECT val, typeof(val) FROM sample").fetchone(), (42, "integer"))
+
+    def test_rejects_replaced_then_restored_cdb_without_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source, target = root / "input.cdb", root / "derived.db"
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            original = make_v3_cdb(make_sqlite_bytes(root), key)
+            source.write_bytes(original)
+            inspect = cma.inspect_cdb_v3
+
+            def swapped(*args, **kwargs):
+                alternate = bytearray(original)
+                alternate[60] ^= 1  # Signature is skipped, decoded SQLite stays identical.
+                source.write_bytes(alternate)
+                try:
+                    return inspect(*args, **kwargs)
+                finally:
+                    source.write_bytes(original)
+
+            with patch.object(cma, "inspect_cdb_v3", swapped), self.assertRaises(cma.CdbMasterAdapterError) as caught:
+                cma.build_derived_master_db(source, target, skip_signature=True)
+            self.assertEqual(caught.exception.stage, "input_immutability")
+            self.assertFalse(target.exists())
+
     def test_sources_and_adapter_contain_zero_japanese_dialogue(self) -> None:
         japanese_re = re.compile(
             r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\uff66-\uff9d]"
@@ -1494,8 +1539,8 @@ class CdbMasterAdapterTests(unittest.TestCase):
             "BLOB": "BLOB",
             "DECIMAL(10, 2)": "NUMERIC",
             "NUMERIC": "NUMERIC",
-            "": "TEXT",
-            None: "TEXT",
+            "": "BLOB",
+            None: "BLOB",
             "$$$": "TEXT",
             "PRIMARY KEY": "TEXT",
         }
@@ -1836,6 +1881,22 @@ class CdbMasterAdapterTests(unittest.TestCase):
                 local_val = DatabaseUpdater.validate_database_file(derived_target)
                 self.assertTrue(local_val.valid)
                 self.assertFalse(updater._needs_update(remote, local_val))
+
+                previous = derived_target.read_bytes()
+                victim = derived_target.with_name("victim")
+                victim.write_bytes(b"keep")
+                for link in ("hardlink_to", "symlink_to"):
+                    with self.subTest(link=link):
+                        updater.backup_path.unlink(missing_ok=True)
+                        try:
+                            getattr(updater.backup_path, link)(victim)
+                        except OSError as exc:
+                            if link == "symlink_to":
+                                self.skipTest(str(exc))
+                            raise
+                        updater._download_and_install_official_cdb_locked(remote, force=True)
+                        self.assertEqual(victim.read_bytes(), b"keep")
+                        self.assertEqual(updater.backup_path.read_bytes(), previous)
 
                 # Missing cdb_master_provenance.json must force update.
                 prov_path = derived_target.with_name(cma.MASTER_CDB_PROVENANCE_FILENAME)

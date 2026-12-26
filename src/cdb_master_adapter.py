@@ -127,7 +127,7 @@ def _normalize_sqlite_type_affinity(declared_type: str | None) -> str:
     """
     raw = str(declared_type or "").strip().upper()
     if not raw:
-        return "TEXT"
+        return "BLOB"
     leading_segment = re.split(r"[^A-Z0-9_\s]+", raw, maxsplit=1)[0].strip()
     if not leading_segment:
         return "TEXT"
@@ -813,7 +813,14 @@ def build_derived_master_db(
                     stage=str(cdb_report.get("first_failed_stage") or "cdb_decode"),
                     code=decryption_outcome,
                 )
-            source_cdb_sha256 = str((cdb_report.get("input") or {}).get("sha256") or input_sha256_before)
+            source_cdb_sha256 = str(
+                (cdb_report.get("input") or {}).get("sha256") or ""
+            ).strip().casefold()
+            if source_cdb_sha256 != input_sha256_before:
+                raise CdbMasterAdapterError(
+                    "CDB source file changed between initial hash and V3 reader open.",
+                    stage="input_immutability",
+                )
             decoded_sqlite_sha256 = str((cdb_report.get("output") or {}).get("sha256") or "")
             warnings.extend(str(w) for w in cdb_report.get("warnings") or ())
             active_sqlite_path = decoded_sqlite_path
